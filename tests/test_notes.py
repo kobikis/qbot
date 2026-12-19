@@ -287,3 +287,17 @@ def test_an_interrupted_file_write_leaves_no_note_naming_a_missing_file(
 def test_without_a_session_notes_are_out_of_reach(client: TestClient) -> None:
     assert client.get("/api/notes").status_code == 401
     assert client.post("/api/notes", json={"title": "x", "text": ""}).status_code == 401
+
+
+def test_a_note_can_hold_at_most_50_attachments(owner: TestClient, settings: Settings) -> None:
+    note = _create(owner, "Album")
+    for n in range(50):
+        assert _attach(owner, note["id"], f"p{n}.png", PNG).status_code == 201
+
+    response = _attach(owner, note["id"], "one-more.png", PNG)
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "A Note can have at most 50 Attachments: remove one first."
+    }
+    assert len(_files(settings)) == 50

@@ -5,8 +5,9 @@ Only the Owner adds or changes a Note (software-factory ADR-0021): these writes 
 the Owner's API only, never from a gateway tool. The agent only searches
 (`qbot.notes.gateway_tools`).
 
-Each change is one transaction that also rewrites the Note's search entry (`qbot.notes.search`),
-so the index never disagrees with the Note. A change that can't be done raises `NoteError` with
+Each change is one write transaction (`Database.write`, holding the write lock from its start)
+that also rewrites the Note's search entry (`qbot.notes.search`), so the index never disagrees
+with the Note. A change that can't be done raises `NoteError` with
 the Owner's words.
 """
 
@@ -185,7 +186,7 @@ class Notes:
         """Several new Notes in one transaction (an import, or a test's fixture)."""
         made: list[Note] = []
         now = self._now()
-        with self._database.connect() as db:
+        with self._database.write() as db:
             for title, text in notes:
                 note = Note(uuid.uuid4().hex, _check_title(title), _check_text(text), now, now, ())
                 db.execute(
@@ -206,7 +207,7 @@ class Notes:
         captions: Mapping[str, str] | None = None,
     ) -> Note:
         """Changes what is given; what is left out stays. `captions` by Attachment id."""
-        with self._database.connect() as db:
+        with self._database.write() as db:
             note = self._one(db, note_id)
             ids = {a.id for a in note.attachments}
             for attachment_id, caption in (captions or {}).items():
@@ -230,7 +231,7 @@ class Notes:
             return changed
 
     def delete(self, note_id: str) -> None:
-        with self._database.connect() as db:
+        with self._database.write() as db:
             note = self._one(db, note_id)
             search.remove(db, note_id)
             db.execute("DELETE FROM notes WHERE id = ?", (note_id,))
@@ -247,14 +248,17 @@ class Notes:
             raise NoteError(413 if len(data) > 25 * 1024 * 1024 else 415, refusal)
         caption = _check_caption(caption)
         attachment_id = uuid.uuid4().hex
-        with self._database.connect() as db:
-            note = self._one(db, note_id)
-            if len(note.attachments) >= MAX_ATTACHMENTS:
-                raise NoteError(
-                    422, f"A Note can have at most {MAX_ATTACHMENTS} Attachments: remove one first."
-                )
-            self.files.write(attachment_id, data)
-            try:
+        # The file is written whole first, outside the write lock; the row naming it comes after.
+        self.get(note_id)
+        self.files.write(attachment_id, data)
+        try:
+            with self._database.write() as db:
+                note = self._one(db, note_id)
+                if len(note.attachments) >= MAX_ATTACHMENTS:
+                    raise NoteError(
+                        422,
+                        f"A Note can have at most {MAX_ATTACHMENTS} Attachments: remove one first.",
+                    )
                 db.execute(
                     "INSERT INTO note_attachments "
                     "(id, note_id, position, name, kind, mime_type, size, caption) "
@@ -274,13 +278,13 @@ class Notes:
                 db.execute("UPDATE notes SET updated_at = ? WHERE id = ?", (self._now(), note_id))
                 changed = self._one(db, note_id)
                 _reindex(db, changed)
-            except BaseException:
-                self.files.remove(attachment_id)
-                raise
-            return changed
+        except BaseException:
+            self.files.remove(attachment_id)
+            raise
+        return changed
 
     def detach(self, note_id: str, attachment_id: str) -> Note:
-        with self._database.connect() as db:
+        with self._database.write() as db:
             note = self._one(db, note_id)
             if attachment_id not in {a.id for a in note.attachments}:
                 raise NoteError(404, NO_SUCH_ATTACHMENT)
