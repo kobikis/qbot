@@ -62,5 +62,23 @@ jobs:
             web/test-results
           retention-days: 7
 
-  # The agent image's build-and-smoke job (#4) goes here: it builds the image and runs a smoke Task
-  # against a fake model server through the gateway.
+  # The agent's image (#4): built as `make agent-image` builds it, then one Task runs in it, locked
+  # down on its internal network, against a fake model server through the gateway
+  # (tests/agent_smoke.py). No secret is involved: the "Owner key" is a fake one.
+  agent-image:
+    name: agent image build + smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.13"
+          enable-cache: true
+
+      - name: Build the agent's image
+        run: make agent-image
+
+      - name: Run a smoke Task in it through the gateway
+        run: make agent-smoke

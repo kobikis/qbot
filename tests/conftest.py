@@ -11,6 +11,12 @@ from support.fakes import MemorySecretStore
 
 
 @pytest.fixture
+def anyio_backend() -> str:
+    """`@pytest.mark.anyio` tests run on asyncio, as the app does."""
+    return "asyncio"
+
+
+@pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(data_dir=tmp_path / "data", web_dist=tmp_path / "no-ui")
 

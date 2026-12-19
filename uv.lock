@@ -969,6 +969,7 @@ source = { editable = "." }
 dependencies = [
     { name = "deepagents" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "langchain" },
     { name = "langchain-anthropic" },
     { name = "langchain-core" },
@@ -982,7 +983,6 @@ dependencies = [
 dev = [
     { name = "cbor2" },
     { name = "cryptography" },
-    { name = "httpx" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "ruff" },
@@ -992,6 +992,7 @@ dev = [
 requires-dist = [
     { name = "deepagents", specifier = "==0.7.53" },
     { name = "fastapi", specifier = "==0.168.1" },
+    { name = "httpx", specifier = "==0.29.0" },
     { name = "langchain", specifier = "==1.7.0" },
     { name = "langchain-anthropic", specifier = "==1.9.1" },
     { name = "langchain-core", specifier = "==1.9.5" },
@@ -1005,7 +1006,6 @@ requires-dist = [
 dev = [
     { name = "cbor2", specifier = "==6.3.0" },
     { name = "cryptography", specifier = "==51.0.1" },
-    { name = "httpx", specifier = "==0.29.0" },
     { name = "pyright", specifier = "==1.1.414" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.7" },

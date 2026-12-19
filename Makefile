@@ -69,11 +69,24 @@ web: $(WEB_STAMP) ## Build the UI into web/dist, which the app serves
 e2e: $(PY_STAMP) web ## Playwright against the app on QBOT_E2E_PORT, serving the built UI
 	$(NPM) run e2e
 
+##@ The agent's image (needs Docker; tests never build or run it)
+
+AGENT_IMAGE := qbot-agent
+
+.PHONY: agent-image
+agent-image: $(PY_STAMP) ## Build the agent's image (qbot-agent), labelled with the hash of its code
+	docker build --file docker/agent.Dockerfile --tag $(AGENT_IMAGE) \
+		--label qbot.agent-code=$$($(UV) python -m qbot.container.code_hash) .
+
+.PHONY: agent-smoke
+agent-smoke: $(PY_STAMP) ## One Task in the built image, through the gateway, against a fake model server
+	$(UV) python tests/agent_smoke.py
+
 ##@ Run
 
 .PHONY: dev
-dev: $(PY_STAMP) $(WEB_STAMP) ## FastAPI with reload on QBOT_DEV_API_PORT, and Vite on QBOT_DEV_PORT proxying /api to it (open http://localhost:QBOT_DEV_PORT)
-	@QBOT_PORT=$(QBOT_DEV_API_PORT) QBOT_UI_PORT=$(QBOT_DEV_PORT) QBOT_DATA_DIR=$(QBOT_DEV_DATA_DIR) \
+dev: $(PY_STAMP) $(WEB_STAMP) ## FastAPI with reload on QBOT_DEV_API_PORT (the agent in-process on the fake model), and Vite on QBOT_DEV_PORT proxying /api to it (open http://localhost:QBOT_DEV_PORT)
+	@QBOT_PORT=$(QBOT_DEV_API_PORT) QBOT_UI_PORT=$(QBOT_DEV_PORT) QBOT_DATA_DIR=$(QBOT_DEV_DATA_DIR) QBOT_AGENT=fake \
 		$(UV) uvicorn qbot.app:create_app --factory --reload --reload-dir src \
 		--host 127.0.0.1 --port $(QBOT_DEV_API_PORT) & api=$$!; \
 	trap 'kill $$api 2>/dev/null' EXIT; \

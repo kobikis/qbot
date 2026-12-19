@@ -30,7 +30,8 @@ make dev     # FastAPI with reload, plus Vite with hot reload proxying /api to i
 make check   # ruff, pyright, tsc, pytest, Vitest and Playwright: run before every PR
 ```
 
-`make dev` keeps its database in `.dev-data/`; open http://localhost:5173. `make help` lists every target.
+`make dev` keeps its database in `.dev-data/` and runs the agent in-process on a scripted fake model (no
+Docker, no Claude); open http://localhost:5173. `make help` lists every target.
 
 ## Run it on your Mac
 
@@ -43,6 +44,16 @@ make logs              # follows its log (~/Library/Logs/qbot/service.log)
 Open http://localhost:3100. On the first visit, register a passkey (Touch ID) and save the recovery code it
 shows once. The code signs you in once if you lose the passkey; it then removes your passkeys, gives you a
 new code and asks you to register a new passkey. Sessions last 30 days and only work from this Mac.
+
+qbot's agent runs in Docker Desktop, from an image you build once and again after each update:
+
+```sh
+make agent-image   # builds qbot-agent; qbot refuses a stale image and says to run this
+```
+
+Paste your Anthropic API key in Settings → Secrets as `anthropic-api-key`. It stays in the Keychain: the agent
+never sees it, because its model calls go through the gateway (`127.0.0.1:3180`, `QBOT_GATEWAY_PORT`), which
+adds it.
 
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.

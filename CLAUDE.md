@@ -16,12 +16,16 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 
 ## Layout
 
-- `src/qbot/`: the Python package (the app now; the agent in `src/qbot/agent/`). Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
+- `src/qbot/`: the Python package. Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
+  - `src/qbot/agent/`: the untrusted agent (its image holds only this, `docker/agent.Dockerfile`); it imports nothing else of qbot.
+  - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress.
 - `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
 - `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
+- A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change.
+- To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules
 
