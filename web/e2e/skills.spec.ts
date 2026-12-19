@@ -60,6 +60,7 @@ test("Save as skill under an answer drafts a Skill that is added, enabled, only 
   await page.goto("/skills");
   const row = skillRow(page, name);
   await expect(row.getByRole("switch", { name: `Enable ${name}` })).toBeChecked();
+  await row.getByRole("button", { name, expanded: false }).click();
   await expect(row).toContainText("Saved from an answer");
   await expect(row).toContainText(`When the Owner asks: ${request}`);
 });
@@ -80,6 +81,7 @@ test("the Owner uploads a SKILL.md, reviews it, adds it, disables it and removes
   const row = skillRow(page, name);
   const enabled = row.getByRole("switch", { name: `Enable ${name}` });
   await expect(enabled).toBeChecked();
+  await row.getByRole("button", { name, expanded: false }).click();
   await expect(row).toContainText("Uploaded");
 
   await enabled.click();
@@ -102,4 +104,44 @@ test("a Skill with a script in it is refused, saying why", async ({ page }) => {
     "Couldn't add that Skill: SKILL.md has a code block that looks like a script to run (bash). A Skill is instructions only: qbot has no shell.",
   );
   await expect(skillRow(page, name)).toHaveCount(0);
+});
+
+test("a Skill collapses to one line and expands, Collapse all and Expand all, and the browser remembers", async ({ page }) => {
+  const name = `fold-${randomUUID().slice(0, 8)}`;
+  const text = `---\nname: ${name}\ndescription: Folds the laundry. Then irons it.\n---\n# Fold\n\nFold it.\n`;
+  await page.goto("/skills");
+  await page.getByLabel("Upload a SKILL.md").setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(text) });
+  await page.getByRole("region", { name: `Review ${name}` }).getByRole("button", { name: `Add ${name}` }).click();
+
+  // Collapsed by default: its name, enabled or disabled, and the first line of its description.
+  const row = skillRow(page, name);
+  const header = row.getByRole("button", { name: new RegExp(`^${name}`) });
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await expect(header).toContainText("Folds the laundry. Then irons it.");
+  await expect(row.getByText("Enabled", { exact: true })).toBeVisible();
+  await expect(row.getByText(/^Version /)).toBeHidden();
+  await expect(row.getByRole("button", { name: "Remove…" })).toBeHidden();
+
+  // By keyboard.
+  await header.focus();
+  await page.keyboard.press("Space");
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await expect(row.getByText(/^Version /)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Remove…" })).toBeVisible();
+
+  await page.reload();
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Expand all" }).click();
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await page.reload();
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+
+  await header.click();
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await expect(row.getByText(/^Version /)).toBeHidden();
 });

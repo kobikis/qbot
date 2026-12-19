@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { connectionNameProblem, readsToAllow, secretToPaste, signInReturn, waitingSummary, type McpConnection, type McpTool } from "./connections";
+import {
+  connectionNameProblem,
+  connectionNeeds,
+  readsToAllow,
+  secretToPaste,
+  signInReturn,
+  toolCountLine,
+  toolsNeeds,
+  waitingSummary,
+  type McpConnection,
+  type McpTool,
+} from "./connections";
 
 function tool(overrides: Partial<McpTool> = {}): McpTool {
   return {
@@ -94,5 +105,43 @@ describe("secretToPaste", () => {
   });
   it("asks nothing of a connection that signs in with nothing", () => {
     expect(secretToPaste({ ...base, signIn: "none", status: "not-connected", signedIn: false })).toBeUndefined();
+  });
+});
+
+describe("toolCountLine", () => {
+  it("counts the tools by their switch", () => {
+    expect(toolCountLine(connection([]))).toBe("No tools");
+    expect(toolCountLine(connection([tool({ switch: "on" })]))).toBe("1 tool: 1 On · 0 Ask · 0 Off");
+    expect(
+      toolCountLine(
+        connection([
+          ...Array.from({ length: 3 }, () => tool({ switch: "on" })),
+          ...Array.from({ length: 5 }, () => tool({ switch: "ask" })),
+          ...Array.from({ length: 4 }, () => tool({ switch: "off" })),
+        ]),
+      ),
+    ).toBe("12 tools: 3 On · 5 Ask · 4 Off");
+  });
+});
+
+describe("what needs the Owner on a card", () => {
+  it("is nothing for a connected connection whose tools are all reviewed", () => {
+    expect(connectionNeeds(connection([tool(), tool({ review: "gone" })]))).toBe("");
+    expect(toolsNeeds(connection([tool(), tool({ review: "gone" })]))).toBe("");
+  });
+
+  it("is a connection that isn't connected, or needs attention", () => {
+    expect(connectionNeeds({ ...connection([]), status: "not-connected" })).not.toBe("");
+    expect(connectionNeeds({ ...connection([]), status: "needs-attention" })).not.toBe("");
+    expect(connectionNeeds({ ...connection([]), status: "needs-attention" })).not.toBe(connectionNeeds({ ...connection([]), status: "not-connected" }));
+  });
+
+  it("is each tool marked New or Changed, at its version, on the card and its tool list", () => {
+    const changed = connection([tool({ name: "create_task", review: "changed", version: "v2" })]);
+    expect(toolsNeeds(changed)).not.toBe("");
+    expect(connectionNeeds(changed)).not.toBe("");
+    expect(toolsNeeds(connection([tool({ name: "create_task", review: "new", version: "v1" })]))).not.toBe("");
+    // A newer change is something new for the Owner.
+    expect(toolsNeeds(connection([tool({ name: "create_task", review: "changed", version: "v3" })]))).not.toBe(toolsNeeds(changed));
   });
 });

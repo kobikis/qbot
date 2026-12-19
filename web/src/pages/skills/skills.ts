@@ -50,6 +50,16 @@ export function sizeText(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** What a collapsed Skill shows of its description: the first line with words on it. */
+export function firstLine(text: string): string {
+  return text.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
+}
+
+/** What on a Skill needs the Owner (qbot leaves it out), for its remembered open state; "" for nothing. */
+export function skillNeeds(skill: Skill): string {
+  return skill.problem ?? "";
+}
+
 /** "2 Skills, 1 enabled", "1 Skill, enabled", "No Skills yet". */
 export function skillsSummary(skills: readonly Skill[]): string {
   if (skills.length === 0) return "No Skills yet";

@@ -131,6 +131,32 @@ export function waitingSummary(connection: McpConnection): string | undefined {
   return waiting.length === 1 ? "1 tool waits for your review." : `${waiting.length} tools wait for your review.`;
 }
 
+/** The collapsed card's count of its tools by switch: "12 tools: 3 On · 5 Ask · 4 Off". */
+export function toolCountLine(connection: McpConnection): string {
+  const count = connection.tools.length;
+  if (count === 0) return "No tools";
+  const by = SWITCH_CHOICES.toReversed()
+    .map(({ value, label }) => `${connection.tools.filter((tool) => tool.switch === value).length} ${label}`)
+    .join(" · ");
+  return `${count === 1 ? "1 tool" : `${count} tools`}: ${by}`;
+}
+
+/**
+ * What on a connection's tool list waits for the Owner (each New or Changed tool, at its version),
+ * as a signature for the card's remembered open state; "" for nothing.
+ */
+export function toolsNeeds(connection: McpConnection): string {
+  return connection.tools
+    .filter((tool) => tool.review === "new" || tool.review === "changed")
+    .map((tool) => `${tool.review}:${tool.name}@${tool.version}`)
+    .join(" ");
+}
+
+/** What on a connection's card needs the Owner: not connected, needs attention, or tools to review. */
+export function connectionNeeds(connection: McpConnection): string {
+  return [connection.status === "connected" ? "" : connection.status, toolsNeeds(connection)].filter((part) => part !== "").join(" ");
+}
+
 /** The reads still short of On: what "Allow all reads" switches (one not yet reviewed still waits). */
 export function readsToAllow(connection: McpConnection): readonly McpTool[] {
   return connection.tools.filter((tool) => tool.kind === "read" && tool.switch !== "on" && tool.review !== "gone" && tool.unusable === null);

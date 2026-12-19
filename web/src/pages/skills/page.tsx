@@ -1,11 +1,25 @@
 import { FileText, FolderUp, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { Page } from "@/components/shell/page";
 import { Button } from "@/components/ui/button";
+import { CollapseAll, CollapseToggle } from "@/components/ui/collapsible";
 import { api, problem } from "@/lib/api";
+import { useOpenCards, type OpenCards } from "@/lib/open-cards";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { originText, readUpload, shortVersion, sizeText, skillsSummary, type Review, type Skill, type SkillsView, type UploadFile } from "./skills";
+import {
+  firstLine,
+  originText,
+  readUpload,
+  shortVersion,
+  sizeText,
+  skillNeeds,
+  skillsSummary,
+  type Review,
+  type Skill,
+  type SkillsView,
+  type UploadFile,
+} from "./skills";
 
 /**
  * The Skills page: the Owner's Skill library. Add one by uploading a folder or a SKILL.md (it is
@@ -21,6 +35,8 @@ export default function SkillsPage() {
   const [busy, setBusy] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Each Skill shows open or closed as the Owner left it, collapsed by default (qbot#40).
+  const cards = useOpenCards("skill");
 
   const load = useCallback(async () => {
     try {
@@ -127,11 +143,17 @@ export default function SkillsPage() {
           </div>
         )}
         {skills !== undefined && skills.length > 0 && (
-          <ul aria-label="Skills" className="m-0 flex list-none flex-col gap-3 p-0">
-            {skills.map((skill) => (
-              <SkillItem key={skill.name} skill={skill} onChanged={load} />
-            ))}
-          </ul>
+          <div className="flex flex-col gap-2">
+            <CollapseAll
+              onCollapseAll={() => skills.forEach((skill) => cards.setOpen(skill.name, false, skillNeeds(skill)))}
+              onExpandAll={() => skills.forEach((skill) => cards.setOpen(skill.name, true, skillNeeds(skill)))}
+            />
+            <ul aria-label="Skills" className="m-0 flex list-none flex-col gap-3 p-0">
+              {skills.map((skill) => (
+                <SkillItem key={skill.name} skill={skill} cards={cards} onChanged={load} />
+              ))}
+            </ul>
+          </div>
         )}
       </div>
     </Page>
@@ -165,10 +187,16 @@ function ReviewPanel({ review, busy, onAdd, onCancel }: { review: Review; busy: 
   );
 }
 
-/** One Skill: what it's for, its version and files, its switch, and Remove. */
-function SkillItem({ skill, onChanged }: { skill: Skill; onChanged: () => Promise<void> }) {
+/**
+ * One Skill: what it's for, its version and files, its switch, and Remove. Collapsed, it is its
+ * name, the first line of its description, and its switch; one qbot leaves out opens anyway.
+ */
+function SkillItem({ skill, cards, onChanged }: { skill: Skill; cards: OpenCards; onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const bodyId = useId();
+  const needs = skillNeeds(skill);
+  const open = cards.isOpen(skill.name, needs);
   const path = `/api/skills/${encodeURIComponent(skill.name)}`;
 
   async function change(work: () => Promise<unknown>, done: string) {
@@ -192,10 +220,17 @@ function SkillItem({ skill, onChanged }: { skill: Skill; onChanged: () => Promis
   return (
     <li aria-label={skill.name} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0 text-sm font-medium break-words">{skill.name}</p>
-          <p className="m-0 text-sm break-words text-muted-foreground">{skill.description}</p>
-        </div>
+        <CollapseToggle open={open} onOpenChange={(next) => cards.setOpen(skill.name, next, needs)} controls={bodyId} className="flex-1">
+          <span className="flex min-w-0 flex-col gap-1">
+            <span className="text-sm font-medium break-words">{skill.name}</span>
+            {!open && (
+              <>
+                {" "}
+                <span className="truncate text-sm text-muted-foreground">{firstLine(skill.description)}</span>
+              </>
+            )}
+          </span>
+        </CollapseToggle>
         <label className="flex shrink-0 items-center gap-2 text-xs">
           <input
             type="checkbox"
@@ -209,31 +244,34 @@ function SkillItem({ skill, onChanged }: { skill: Skill; onChanged: () => Promis
           <span className={cn(skill.enabled ? "text-done" : "text-muted-foreground")}>{skill.enabled ? "Enabled" : "Disabled"}</span>
         </label>
       </div>
-      <p className="m-0 text-xs text-muted-foreground">
-        Version {shortVersion(skill.version)} · {originText(skill)} · {skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}
-      </p>
-      {skill.problem !== null && (
-        <p role="alert" className="m-0 text-sm text-failed">
-          {skill.problem}
+      <div id={bodyId} hidden={!open} className="flex flex-col gap-2 pl-5.5">
+        <p className="m-0 text-sm break-words text-muted-foreground">{skill.description}</p>
+        <p className="m-0 text-xs text-muted-foreground">
+          Version {shortVersion(skill.version)} · {originText(skill)} · {skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}
         </p>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        {removing ? (
-          <>
-            <span className="text-sm">Remove {skill.name}? This can&apos;t be undone.</span>
-            <Button size="xs" variant="destructive" disabled={busy} onClick={() => void remove()}>
-              Remove
-            </Button>
-            <Button size="xs" variant="outline" disabled={busy} onClick={() => setRemoving(false)}>
-              Keep
-            </Button>
-          </>
-        ) : (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => setRemoving(true)}>
-            <Trash2 aria-hidden />
-            Remove…
-          </Button>
+        {skill.problem !== null && (
+          <p role="alert" className="m-0 text-sm text-failed">
+            {skill.problem}
+          </p>
         )}
+        <div className="flex flex-wrap items-center gap-2">
+          {removing ? (
+            <>
+              <span className="text-sm">Remove {skill.name}? This can&apos;t be undone.</span>
+              <Button size="xs" variant="destructive" disabled={busy} onClick={() => void remove()}>
+                Remove
+              </Button>
+              <Button size="xs" variant="outline" disabled={busy} onClick={() => setRemoving(false)}>
+                Keep
+              </Button>
+            </>
+          ) : (
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setRemoving(true)}>
+              <Trash2 aria-hidden />
+              Remove…
+            </Button>
+          )}
+        </div>
       </div>
     </li>
   );
