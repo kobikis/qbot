@@ -5,7 +5,9 @@ It serves, to a caller with a running Task's key:
 - `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
-  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`).
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`). After a
+  private read, other operators' outbound tools are refused for the rest of the Task
+  (`qbot.gateway.private_reads`, ADR-0004); both answers say which tools are closed.
 It refuses everything else: other paths, callers without a key, other host names, browsers.
 
 `Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
@@ -29,7 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
-from qbot.gateway import checkpoints
+from qbot.gateway import checkpoints, private_reads
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
 from qbot.gateway.grants import Grant, Grants
@@ -130,9 +132,12 @@ class Gateway:
         self.grants = Grants()
         self.app = self._build()
 
-    def open(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        """A grant for a Task that is starting: its key goes to the agent on stdin only."""
-        return self.grants.issue(task_id, thread_id, model)
+    def open(
+        self, task_id: str, thread_id: str, model: ModelChoice, *, read_private: bool = False
+    ) -> Grant:
+        """A grant for a Task that is starting: its key goes to the agent on stdin only.
+        `read_private`: the Task starts as having read something private (its Conversation's)."""
+        return self.grants.issue(task_id, thread_id, model, read_private=read_private)
 
     def close(self, grant: Grant) -> None:
         self.grants.revoke(grant)
@@ -193,6 +198,14 @@ class Gateway:
     async def _model_call(self, path: str, request: Request) -> Response:
         grant: Grant = request.state.grant
         body = checked_model_call(await request.body(), grant.model.name)
+        carried = private_reads.model_tools(body)
+        if carried:
+            with self.database.connect() as db:
+                read = private_reads.sources(db, grant)
+            if read:
+                raise Refused(
+                    403, private_reads.MODEL_TOOLS_CLOSED.format(tools=", ".join(carried))
+                )
         try:
             api_key = await run_in_threadpool(self.secret_store.read, ANTHROPIC_KEY_SECRET)
         except SecretError:
@@ -234,7 +247,13 @@ class Gateway:
 
     async def _tools_list(self, request: Request) -> dict[str, Any]:
         await _parsed(request, _Empty, limit=1024)
-        return {"tools": [tool.spec() for tool in self.tools.all()]}
+        with self.database.connect() as db:
+            read = private_reads.sources(db, request.state.grant)
+        tools = self.tools.all()
+        return {
+            "tools": [tool.spec() for tool in tools],
+            "closed": private_reads.closed(tools, read),
+        }
 
     async def _tools_call(self, request: Request) -> dict[str, Any]:
         grant: Grant = request.state.grant
@@ -253,6 +272,13 @@ class Gateway:
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
         with self.database.connect() as db:
+            read = private_reads.sources(db, grant)
+            if private_reads.closes(tool, read):
+                to = tool.outbound.name if tool.outbound is not None else tool.name
+                line = private_reads.skipped_line(tool.name, to)
+                if line not in grant.answer_lines:
+                    grant.add_answer_line(line)
+                raise Refused(403, private_reads.closed_words(tool.name, to))
             if tool.proposal is not None and not inbox.take_approval(
                 db,
                 thread_id=grant.thread_id,
@@ -271,6 +297,9 @@ class Gateway:
             )
             outcome = tool.run(context, arguments)
             result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome
+            if tool.private_read:
+                private_reads.record(db, grant, tool)
+                read = private_reads.sources(db, grant)
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]
@@ -278,7 +307,11 @@ class Gateway:
             {"type": "image", "mime_type": image.mime_type, "base64": image.base64}
             for image in result.images
         ]
-        return {"content": content}
+        return {
+            "content": content,
+            "private_read": tool.private_read,
+            "closed": private_reads.closed(self.tools.all(), read),
+        }
 
 
 class _Empty(BaseModel):

@@ -27,8 +27,17 @@ class Grant:
     thread_id: str
     model: ModelChoice
     key: str = field(repr=False)
+    # Whether the Task has read something private (ADR-0004). It starts as its Conversation's;
+    # the app carries it to the Conversation's next Task.
+    read_private: bool = False
     calls: Counter[str] = field(default_factory=Counter[str])
     answer_lines: list[str] = field(default_factory=list[str])
+    # Whether the Task started as having read something private (its Conversation had): that
+    # read counts as the Owner's own data (`qbot.gateway.private_reads`).
+    read_private_before: bool = field(init=False, default=False)
+
+    def __post_init__(self) -> None:
+        self.read_private_before = self.read_private
 
     def add_answer_line(self, line: str) -> None:
         """A line the app adds under the Task's answer ("Added 1 to-do."), from a tool's run."""
@@ -41,8 +50,16 @@ class Grants:
     def __init__(self) -> None:
         self._by_digest: dict[str, Grant] = {}
 
-    def issue(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        grant = Grant(task_id=task_id, thread_id=thread_id, model=model, key=secrets.token_hex(32))
+    def issue(
+        self, task_id: str, thread_id: str, model: ModelChoice, *, read_private: bool = False
+    ) -> Grant:
+        grant = Grant(
+            task_id=task_id,
+            thread_id=thread_id,
+            model=model,
+            key=secrets.token_hex(32),
+            read_private=read_private,
+        )
         self._by_digest[_digest(grant.key)] = grant
         return grant
 

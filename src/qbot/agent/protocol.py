@@ -69,6 +69,9 @@ class TaskRequest(_Strict):
     decisions: dict[str, list[Decision]] | None = None
     resume: bool = False
     files: list[MessageFile] = Field(default_factory=list[MessageFile], repr=False)
+    # Whether an earlier Task of the Conversation read something private (ADR-0004): the
+    # Task starts as having read it.
+    read_private: bool = False
 
 
 class StepEvent(_Strict):

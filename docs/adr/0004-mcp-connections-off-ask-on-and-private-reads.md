@@ -19,3 +19,30 @@ Every tool starts at **Ask**. A tool the server later changes or adds isn't used
 Why: these rules are what stand between a prompt-injected email and the Owner's data. They are easy to loosen by accident, and surprising without the reasoning.
 
 Origin: software-factory ADR-0017, specs #256/#257 (operators), and the grilling on 2026-12-19 (hubs rejected because one hub domain makes every app one operator, which defeats closing).
+
+## Amendment (qbot#14): where closing is enforced
+
+The agent is assumed hijacked (ADR-0001), so the rule is enforced by the gateway, for every call,
+whatever the agent does. The agent's own middleware only keeps the model's view in step.
+
+- **A private read** is a successful call of a gateway tool marked `private_read`. The gateway
+  records it for the Task (in the database, so it lasts across the Task's runs and a restart of
+  the app), with who already holds what was read: nobody for the Owner's own data, or the
+  operator of the connection that answered.
+- **An outbound tool** is a gateway tool whose call leaves qbot: an MCP connection's tool, GitHub,
+  a web-page fetch. It names its operator; a web page is whoever the call names, so it closes
+  after every private read. After a private read, the gateway refuses an outbound tool unless
+  every private read so far is held by its own operator, the Owner let it receive what qbot read,
+  or it is an Ask tool (the Owner sees every call).
+- A refused call reaches the model as words saying the tool exists but is closed, and the Owner
+  gets a line under the answer, once per tool: "Skipped Slack (post_message): closed after a
+  private read".
+- **The model call** is a way out too when it carries Anthropic's own tools (web fetch, web
+  search), which run on Anthropic's side and could put what was read in a URL. After a private
+  read the gateway refuses a model call that carries any of them.
+- A Task whose Conversation read something private starts as having read the Owner's own data.
+- **The model's view:** qbot's middleware keeps a private-read flag and the closed tools in the
+  agent's state, from the gateway's answers, and leaves the closed tools out of each model call,
+  saying they are closed rather than missing. Both fields have reducers, so a read inside a
+  Subagent reaches its parent, also from Subagents running side by side. deepagents' default
+  general-purpose Subagent is replaced by qbot's own, which carries the same middleware.

@@ -35,8 +35,17 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 the step that was under way runs again from its start, so a tool may be called again with the same
 arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
 
-A tool that reads the Owner's private data (Notes, Lists, Memory) sets `private_read=True`
-(ADR-0004): a Task that called it has made a private read.
+**Private reads and outbound routes** (ADR-0004, `qbot.gateway.private_reads`):
+- A tool that reads the Owner's private data (Notes, Lists, Memory, mail through MCP, GitHub)
+  sets `private_read=True`: a Task that called it has made a private read.
+- A tool whose call sends its arguments out of qbot (an MCP connection's tool, a web-page fetch,
+  GitHub) sets `outbound=Outbound(name=, operator=)`: the Owner's name for where it goes, and who
+  receives it (`qbot.gateway.operators.mcp_operator(url)`; None for a web page, which is whoever
+  the call names). After a private read the gateway refuses it for the rest of the Task, unless
+  every private read so far came from that same operator, the Owner let it receive what qbot read
+  (`may_receive_reads=True`), or it is an Ask tool (`proposal=`: the Owner sees every call).
+- A private read by an outbound tool is held by its operator: it doesn't close that operator's
+  other tools.
 
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
 call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
@@ -153,6 +162,18 @@ class ProposalKind[I: ToolInput]:
     describe: ProposalDescribe[I]
 
 
+@dataclass(frozen=True)
+class Outbound:
+    """Where a gateway tool's calls go when they leave qbot (ADR-0004): `name` is the Owner's
+    name for it ("Slack", in "Skipped Slack (post_message): …"); `operator` who runs the server
+    (`mcp_operator(url)`), or None when it is whoever the call names (a web page);
+    `may_receive_reads` when the Owner said it may receive what qbot has read."""
+
+    name: str
+    operator: str | None
+    may_receive_reads: bool = False
+
+
 class ToolDefinitionError(Exception):
     """A gateway tool is defined unsafely. qbot doesn't start."""
 
@@ -167,9 +188,11 @@ class GatewayTool[I: ToolInput]:
     max_calls_per_task: int
     max_result_chars: int = DEFAULT_MAX_RESULT_CHARS
     proposal: ProposalKind[I] | None = None
-    # True when a call reads something private of the Owner's (a Note, a List, recalled Memory):
-    # ADR-0004's private read, after which #14 closes other operators' tools for the Task.
+    # True when a call reads something private of the Owner's (a Note, a List, recalled Memory,
+    # mail): ADR-0004's private read, after which other operators' outbound tools close.
     private_read: bool = False
+    # Set when a call sends its arguments out of qbot: it closes after a private read.
+    outbound: Outbound | None = None
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -189,6 +212,12 @@ class GatewayTool[I: ToolInput]:
         ):
             raise ToolDefinitionError(
                 f"{self.name}: its proposal kind needs a snake_case id and a label."
+            )
+        if self.outbound is not None and not self.outbound.name.strip():
+            raise ToolDefinitionError(f"{self.name}: its outbound route needs a name.")
+        if self.outbound is not None and self.outbound.operator == "":
+            raise ToolDefinitionError(
+                f"{self.name}: its outbound route needs an operator (None for a web page)."
             )
         object.__setattr__(self, "parameters", self.input.model_json_schema())
 
