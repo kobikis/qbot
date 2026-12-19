@@ -24,6 +24,7 @@ from qbot.container.docker import (
 from qbot.container.spec import AgentContainerSpec, container_names, docker_run_args
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner, runner_from_env
+from qbot.tasks.service import WAITING
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
@@ -124,12 +125,22 @@ def _task(
     containers: Containers,
     store: MemorySecretStore | None = None,
 ) -> dict[str, object]:
+    return _task_and_agent(settings, authenticator, containers, store)[0]
+
+
+def _task_and_agent(
+    settings: Settings,
+    authenticator: SoftAuthenticator,
+    containers: Containers,
+    store: MemorySecretStore | None = None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """The Task once it ended or queued, and the agent's status (`GET /api/agent`) then."""
     with local_client(
         settings, secret_store=store, agent_runner=lambda _: containers.runner()
     ) as client:
         register_owner(client, authenticator)
         asked = client.post("/api/tasks", json={"text": "What's on today?"}).json()
-        return _ended(client, asked["id"])
+        return _ended(client, asked["id"]), client.get("/api/agent").json()
 
 
 def test_the_agent_process_has_no_secret_in_its_env_arguments_or_files(
@@ -223,14 +234,14 @@ def test_the_agents_network_is_internal_and_the_relay_is_its_only_exit(
         (FakeDocker(label="old" * 10), STALE_IMAGE),
     ],
 )
-def test_the_app_refuses_to_run_without_docker_or_on_a_missing_or_stale_image(
+def test_without_docker_or_on_a_missing_or_stale_image_tasks_wait_and_qbot_says_why(
     settings: Settings, authenticator: SoftAuthenticator, docker: FakeDocker, words: str
 ) -> None:
     containers = Containers(docker)
-    view = _task(settings, authenticator, containers)
+    view, agent = _task_and_agent(settings, authenticator, containers)
 
-    assert view["status"] == "failed"
-    assert view["failure"] == words
+    assert (view["status"], view["notice"]) == ("queued", WAITING)
+    assert agent == {"state": "down", "problem": words, "waiting": 1}
     assert containers.processes == []
     assert "make agent-image" in STALE_IMAGE
 
@@ -240,9 +251,10 @@ def test_a_network_that_isnt_internal_is_refused(
 ) -> None:
     docker = FakeDocker(internal="false")
     docker.networks = {"qbot-agent", "qbot-agent-egress"}
-    view = _task(settings, authenticator, Containers(docker))
+    view, agent = _task_and_agent(settings, authenticator, Containers(docker))
 
-    assert view["failure"] == network_not_internal("qbot-agent")
+    assert view["status"] == "queued"
+    assert agent["problem"] == network_not_internal("qbot-agent")
 
 
 def test_the_image_holds_only_the_agents_code_and_its_hash_follows_it(tmp_path: Path) -> None:
@@ -313,3 +325,24 @@ def test_the_service_runs_the_agent_in_docker_and_make_dev_runs_the_fake_in_proc
     assert isinstance(docker, DockerAgentRunner)
     assert docker.gateway_port == 3180
     assert isinstance(fake, InProcessAgentRunner)
+
+
+def test_a_container_that_dies_mid_task_is_started_again_to_resume_it(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    containers = Containers(FakeDocker())
+    first_run = [b'{"type": "step", "tool": "write_todos"}\n']  # Then it is killed.
+    answers = [b'{"type": "answer", "text": "Done."}\n']
+
+    async def spawn(args: Sequence[str]) -> FakeProcess:
+        process = FakeProcess(args, first_run if not containers.processes else answers)
+        containers.processes.append(process)
+        return process
+
+    containers.spawn = spawn  # pyright: ignore[reportAttributeAccessIssue]
+    view = _task(settings, authenticator, containers)
+
+    assert view["answer"] == "Done."
+    first, again = (TaskRequest.model_validate_json(p.stdin) for p in containers.processes)
+    assert (first.resume, again.resume) == (False, True)
+    assert first.key != again.key

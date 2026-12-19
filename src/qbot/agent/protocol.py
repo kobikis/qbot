@@ -44,9 +44,10 @@ class Decision(_Strict):
 class TaskRequest(_Strict):
     """One Task, as the agent receives it on stdin.
 
-    With `decisions`, the Task's thread is paused for the Owner (a `paused` event) and this run
-    continues it: for each interrupt id, the decisions on its tool calls, in their order.
-    `text` is then the Task's question, already in the thread.
+    `resume` is set when the agent ran this Task before and stopped under it: it carries on from
+    the thread's last checkpoint instead of asking `text` again. With `decisions`, the Task's
+    thread is paused for the Owner (a `paused` event) and this run continues it: for each
+    interrupt id, the decisions on its tool calls, in their order.
     """
 
     task_id: str
@@ -56,6 +57,7 @@ class TaskRequest(_Strict):
     model: ModelChoice
     key: str = Field(repr=False)
     decisions: dict[str, list[Decision]] | None = None
+    resume: bool = False
 
 
 class StepEvent(_Strict):

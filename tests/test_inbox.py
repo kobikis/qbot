@@ -11,12 +11,15 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 import support.approval_area
 from qbot.agent.protocol import Decision, TaskRequest
+from qbot.gateway import Gateway
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
+from support.agents import DyingAgent, Script
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
@@ -442,3 +445,59 @@ def test_a_pause_the_app_cant_follow_fails_the_task(
     failed = _until(client, _ask(client)["id"], "failed")
 
     assert failed["failure"] == "qbot's agent paused in a way qbot can't follow."
+
+
+@pytest.fixture
+def dying(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> Iterator[tuple[TestClient, Script, list[DyingAgent]]]:
+    """The real agent on a shared script, which tests can kill mid-run or keep from starting."""
+    script = Script(AIMessage(content="", tool_calls=[send_call()]), "Done.", die_at=[2])
+    agents: list[DyingAgent] = []
+
+    def runner(gateway: Gateway) -> DyingAgent:
+        agents.append(DyingAgent(gateway, script))
+        return agents[-1]
+
+    with local_client(settings, agent_runner=runner, gateway_tools=_tools()) as client:
+        register_owner(client, authenticator)
+        _app(client).state.tasks.retry_every = 0.05
+        yield client, script, agents
+
+
+def test_an_agent_stop_after_approval_resumes_without_proposing_again(
+    dying: tuple[TestClient, Script, list[DyingAgent]],
+) -> None:
+    client, _, [agent] = dying
+    task = _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+
+    _decide(client, proposal["id"], "approve")  # its run sends, then dies at the next model call
+    done = _until(client, task["id"], "done")
+
+    asked, decided, resumed = agent.requests
+    assert (asked.resume, asked.decisions) == (False, None)
+    assert decided.decisions is not None
+    assert resumed.resume is True
+    assert done["answer"] == "Done."
+    assert SENT == ["Dana: Running late."]
+    assert [p["status"] for p in _inbox(client)] == ["approved"]
+
+
+def test_a_decision_while_the_agent_is_down_queues_the_task(
+    dying: tuple[TestClient, Script, list[DyingAgent]],
+) -> None:
+    client, script, [agent] = dying
+    script.die_at = set()
+    task = _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+    agent.down = "Docker Desktop isn't running."
+
+    _decide(client, proposal["id"], "approve")
+    queued = _until(client, task["id"], "queued")
+    agent.down = None
+    done = _until(client, task["id"], "done")
+
+    assert queued["notice"] is not None
+    assert done["answer"] == "Done."
+    assert SENT == ["Dana: Running late."]
