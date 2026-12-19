@@ -43,6 +43,7 @@ def _schedules(ctx: ChatCommandContext, text: str) -> ChatReply | None:
             rule=asked.rule,
             skip_if=asked.skip_if,
             made_in="chat",
+            thread=ctx.thread,
         )
     except ScheduleError as refused:
         raise ChatCommandRefused(str(refused)) from None

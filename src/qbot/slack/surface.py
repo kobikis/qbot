@@ -1,0 +1,452 @@
+"""qbot's Slack app: Slack's events in, qbot's answers out (ported from the Assistant half of
+software-factory's slack-surface.ts).
+
+- **Only the Owner is answered.** The Owner's Slack member id is claimed with a one-time code from
+  Settings → Slack (`claim <code>` in a DM with the bot). Anyone else, in a DM or a mention, gets
+  `OWNER_ONLY` and nothing runs; before anyone has claimed qbot, everyone gets `NO_OWNER`.
+- **Where it listens:** a DM with the bot, and a mention of it in a channel. Other channel
+  messages aren't for qbot.
+- **A thread is a Conversation.** A message starts a Task, answered in its thread; a reply in
+  that thread continues the Conversation. An answer posted at a DM's top level (a Schedule's run)
+  starts a thread of its own: a reply under it continues that run's Conversation.
+- **Progress:** "Asked qbot. It's working on it." is posted at once and edited as the Task works,
+  at most every 10 seconds (by the app's clock), ending "Done in 2m 05s".
+- **Commands** answer with no model: `todo`/`todos` (with Done, Tomorrow and Next week),
+  `list`/`lists` (with tick buttons, and Delete/Keep), `remember`/`facts`, `schedule`/
+  `schedules`, `watch`/`watches` (once #19 adds them) and `save as skill`. Asked in a channel,
+  their replies go to the Owner's DM, since what qbot keeps is theirs.
+- **Buttons:** Approve/Reject on each Proposal a Task waits on, and on Skill offers; the message
+  changes once it is decided, wherever (`qbot.surfaces.delivery`).
+"""
+
+import asyncio
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from qbot.chat_commands import ChatCommandRefused, run_chat_command
+from qbot.conversations import store as conversations
+from qbot.db import Database
+from qbot.deps import Clock
+from qbot.lists import chat as list_chat
+from qbot.lists.items import ShowList, parse_list_command
+from qbot.skills.drafts import parse_save_as_skill
+from qbot.slack import render
+from qbot.slack.api import Posted, SlackApi, SlackMessage, with_rich_text
+from qbot.surfaces import actions, owners, places
+from qbot.surfaces.actions import ActionRefused
+from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
+from qbot.surfaces.owners import OneTimeCode
+from qbot.surfaces.words import OWNER_ONLY, STATUS_EDIT_EVERY, WORKING, status_line
+from qbot.tasks.service import TaskService, TaskView, UnknownConversation
+from qbot.todos.words import is_todo_list
+
+log = logging.getLogger("qbot.slack")
+
+_MENTION = re.compile(r"<@[A-Z0-9]+>")
+_CLAIM = re.compile(r"^\s*claim\s+#?(\d{4,12})\s*$", re.I)
+
+CLAIM_REFUSALS = {
+    "none": "A claim code reached the bot, but no claim was running. Start one here first: "
+    "restarting qbot cancels a claim.",
+    "expired": "The code reached the bot after it expired. Claim again for a new one.",
+    "wrong": "Someone sent the bot a wrong code.",
+    "voided": "The bot got 5 wrong codes, so the claim is cancelled. Claim again for a new one.",
+    "not_direct": "The code was posted outside a direct message, so it no longer works: others "
+    "may have seen it. Claim again and DM the new code to the bot.",
+}
+
+
+@dataclass(frozen=True)
+class Where:
+    """A Slack channel, and the thread in it (None: its top level)."""
+
+    channel: str
+    thread_ts: str | None = None
+
+    @property
+    def place(self) -> str:
+        """`qbot.surfaces.places`' string for it."""
+        fields = {"channel": self.channel}
+        if self.thread_ts is not None:
+            fields["thread_ts"] = self.thread_ts
+        return json.dumps(fields, separators=(",", ":"))
+
+    @staticmethod
+    def of(place: str) -> "Where":
+        fields = json.loads(place)
+        return Where(channel=str(fields["channel"]), thread_ts=fields.get("thread_ts"))
+
+    def message(self, rendered: render.Rendered) -> SlackMessage:
+        text, blocks = rendered
+        return SlackMessage(
+            channel=self.channel, text=text, blocks=blocks, thread_ts=self.thread_ts
+        )
+
+
+def _message_id(posted: Posted) -> str:
+    return f"{posted.channel}:{posted.ts}"
+
+
+def _thread_key(channel: str, thread_ts: str) -> str:
+    return f"{channel}:{thread_ts}"
+
+
+class SlackSurface:
+    def __init__(
+        self,
+        *,
+        database: Database,
+        tasks: TaskService,
+        clock: Clock,
+        api: SlackApi,
+        claims: OneTimeCode,
+    ) -> None:
+        self._database = database
+        self._tasks = tasks
+        self._clock = clock
+        self._slack = with_rich_text(api)
+        self._claims = claims
+        self.claim_refusal: str | None = None
+        """Why the last claim sent to the bot was refused, for Settings → Slack."""
+        self.delivery = Delivery(
+            database=database, tasks=tasks, clock=clock, surface="slack", send=self._send
+        )
+        self._followers: set[asyncio.Task[None]] = set()
+
+    async def aclose(self) -> None:
+        for follower in self._followers:
+            follower.cancel()
+        await asyncio.gather(*self._followers, return_exceptions=True)
+
+    async def deliver(self) -> None:
+        await self.delivery.deliver()
+
+    # --- Events ---
+
+    async def on_event(self, event: dict[str, Any], bot_user_id: str | None = None) -> None:
+        """A `message` or `app_mention` event from Slack's Events API."""
+        kind = event.get("type")
+        channel, ts, text = event.get("channel"), event.get("ts"), event.get("text")
+        if not isinstance(channel, str) or not isinstance(ts, str) or not isinstance(text, str):
+            return
+        thread_ts = event.get("thread_ts") if isinstance(event.get("thread_ts"), str) else None
+        if kind == "app_mention":
+            direct = False
+            text = _MENTION.sub(" ", text)
+        elif kind == "message":
+            # Edits, joins, bots' own messages and files aren't for qbot.
+            if event.get("subtype") is not None or event.get("bot_id") is not None:
+                return
+            if bot_user_id is not None and f"<@{bot_user_id}>" in text:
+                return  # A mention: answered as its app_mention.
+            if event.get("channel_type") != "im":
+                return
+            direct = True
+        else:
+            return
+        user = event.get("user") if isinstance(event.get("user"), str) else None
+        said = render.unescape(text).strip()
+        where = Where(channel=channel, thread_ts=thread_ts or ts)
+        claim = _CLAIM.match(said)
+        if claim is not None:
+            await self._claim(user, claim.group(1), direct, where)
+            return
+        owner = await asyncio.to_thread(self._owner)
+        if owner is None or user != owner:
+            await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
+            return
+        await self._from_owner(said, where, direct=direct, in_thread=thread_ts is not None)
+
+    def _owner(self) -> str | None:
+        with self._database.connect() as db:
+            return owners.owner(db, "slack")
+
+    async def _claim(self, user: str | None, code: str, direct: bool, where: Where) -> None:
+        """`claim <code>`: works once, in a DM, with the code Settings → Slack shows. A refusal
+        reads the same whatever the reason."""
+        claimed = False
+        if user is None:
+            outcome = "none"
+        elif not direct:
+            outcome = "not_direct" if self._claims.pending() is not None else "none"
+            self._claims.cancel()
+        else:
+            outcome = self._claims.attempt(code)
+            claimed = outcome == "ok"
+        if claimed and user is not None:
+            await asyncio.to_thread(self._set_owner, user)
+            self.claim_refusal = None
+        else:
+            self.claim_refusal = CLAIM_REFUSALS.get(outcome, CLAIM_REFUSALS["none"])
+            log.warning("Slack claim refused: %s", self.claim_refusal)
+        await self._post(where, render.words(render.CLAIMED if claimed else render.CLAIM_REFUSED))
+
+    def _set_owner(self, user: str) -> None:
+        with self._database.connect() as db:
+            owners.set_owner(db, "slack", user, self._clock())
+
+    async def _from_owner(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> None:
+        if (asked := parse_save_as_skill(text)) is not None:
+            await self._save_as_skill(asked, where, in_thread)
+            return
+        if is_todo_list(text):
+            open_ = await actions.open_todos(self._database, self._clock)
+            await self._privately(where, direct, render.todos(open_))
+            return
+        if (command := parse_list_command(text)) is not None:
+            reply = await asyncio.to_thread(self._list_reply, command)
+            if reply.confirm_delete is not None:
+                rendered = render.confirm_delete(reply.text, reply.confirm_delete.list_id)
+            elif reply.shown is not None and isinstance(command, ShowList):
+                rendered = render.a_list(reply.shown)
+            else:
+                rendered = render.words(reply.text)
+            await self._privately(where, direct, rendered)
+            return
+        try:
+            reply = await asyncio.to_thread(
+                run_chat_command,
+                self._database,
+                self._clock,
+                text,
+                "slack",
+                places.schedule_thread("slack", self._schedule_place(where, direct).place),
+            )
+        except ChatCommandRefused as refused:
+            await self._privately(where, direct, render.words(str(refused)))
+            return
+        if reply is not None:
+            await self._privately(where, direct, render.words(reply.text))
+            return
+        await self._ask(text, where)
+
+    def _list_reply(self, command: Any) -> list_chat.ListReply:
+        with self._database.connect() as db:
+            return list_chat.answer(db, self._clock(), command)
+
+    @staticmethod
+    def _schedule_place(where: Where, direct: bool) -> Where:
+        """Where a Schedule asked for here answers: a DM's runs each arrive as a new message at
+        its top level; a channel's keep the thread it was asked in."""
+        return Where(channel=where.channel) if direct else where
+
+    async def _privately(self, where: Where, direct: bool, rendered: render.Rendered) -> None:
+        """A command's reply: where it was asked in a DM, else by DM with a note in the thread,
+        where others read."""
+        if direct:
+            await self._post(where, rendered)
+            return
+        owner = await asyncio.to_thread(self._owner)
+        if owner is None:
+            return
+        await self._post(Where(channel=owner), rendered)
+        await self._post(where, render.words(render.ANSWERED_BY_DM))
+
+    # --- Tasks ---
+
+    async def _ask(self, text: str, where: Where) -> None:
+        assert where.thread_ts is not None
+        key = _thread_key(where.channel, where.thread_ts)
+        conversation = await asyncio.to_thread(self._conversation, key)
+        try:
+            view = self._tasks.start(text, conversation_id=conversation)
+        except UnknownConversation:
+            view = self._tasks.start(text)
+        await asyncio.to_thread(self._record, view, where, key)
+        await self._follow(view, where)
+
+    def _conversation(self, key: str) -> str | None:
+        with self._database.connect() as db:
+            return places.conversation_for(db, "slack", key)
+
+    def _record(self, view: TaskView, where: Where, key: str | None) -> None:
+        with self._database.connect() as db:
+            places.record_task(db, "slack", view.id, where.place, self._clock())
+            if key is not None and view.conversationId is not None:
+                places.remember_thread(db, "slack", key, view.conversationId, self._clock())
+
+    async def _follow(self, view: TaskView, where: Where) -> None:
+        """Posts the Task's progress message, and follows it in the background."""
+        posted = await self._post(where, render.words(view.notice or WORKING))
+        follower = asyncio.create_task(self._progress(view.id, posted))
+        self._followers.add(follower)
+        follower.add_done_callback(self._followers.discard)
+
+    async def _progress(self, task_id: str, posted: Posted | None) -> None:
+        """Edits the progress message as the Task works (at most every 10 seconds), sends what
+        is due (Proposals it waits on, then its answer), and ends the message "Done in …"."""
+        edited_at: datetime | None = None
+        last: TaskView | None = None
+        try:
+            async for view in self._tasks.watch(task_id, through_waiting=True):
+                # Waiting for the Owner, or no longer: said at once, whatever the time.
+                before = "working" if last is None else last.status
+                turned = view.status != before and "waiting" in (view.status, before)
+                if turned and view.status == "waiting":
+                    await self.deliver()
+                last = view
+                if view.status in ("done", "failed"):
+                    break
+                now = self._clock()
+                if edited_at is None:
+                    edited_at = datetime.fromisoformat(view.startedAt)
+                if posted is not None and (turned or now - edited_at >= STATUS_EDIT_EVERY):
+                    edited_at = now
+                    await self._edit(posted, status_line(view, now))
+            await self.deliver()
+            final = self._tasks.get(task_id)
+            if posted is not None and final is not None and final.status in ("done", "failed"):
+                await self._edit(posted, status_line(final, self._clock()))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Slack couldn't follow Task %s", task_id)
+
+    async def _edit(self, posted: Posted, line: str) -> None:
+        try:
+            await self._slack.update_message(
+                SlackMessage(channel=posted.channel, ts=posted.ts, text=render.escape(line))
+            )
+        except Exception:
+            # The answer still comes as its own message.
+            log.exception("Slack couldn't update a Task's progress message")
+
+    async def _post(self, where: Where, rendered: render.Rendered) -> Posted | None:
+        try:
+            return await self._slack.post_message(where.message(rendered))
+        except Exception:
+            log.exception("Slack couldn't post a message")
+            return None
+
+    # --- What delivery sends ---
+
+    async def _send(self, item: Outgoing) -> str | None:
+        where = Where.of(item.place)
+        if isinstance(item, AnswerOut):
+            posted = await self._slack.post_message(where.message(render.answer(item.task)))
+            if where.thread_ts is None and item.task.conversationId is not None:
+                # An answer posted on its own starts a thread: a reply there continues it.
+                await asyncio.to_thread(self._remember_answer, posted, item.task.conversationId)
+            return _message_id(posted)
+        rendered = render.proposal(item.proposal) if isinstance(item, ProposalOut) else (
+            render.offer(item.offer)
+        )
+        if item.message is not None:
+            channel, _, ts = item.message.partition(":")
+            text, blocks = rendered
+            await self._slack.update_message(
+                SlackMessage(channel=channel, ts=ts, text=text, blocks=blocks)
+            )
+            return item.message
+        return _message_id(await self._slack.post_message(where.message(rendered)))
+
+    def _remember_answer(self, posted: Posted, conversation_id: str) -> None:
+        with self._database.connect() as db:
+            places.remember_thread(
+                db, "slack", _thread_key(posted.channel, posted.ts), conversation_id, self._clock()
+            )
+
+    # --- Save as skill ---
+
+    async def _save_as_skill(self, asked: Any, where: Where, in_thread: bool) -> None:
+        conversation = await asyncio.to_thread(self._latest_conversation, where, in_thread)
+        try:
+            draft = await actions.save_as_skill(self._database, self._tasks, conversation, asked)
+        except ActionRefused as refused:
+            await self._post(where, render.words(f"Couldn't save that as a Skill: {refused}"))
+            return
+        if draft is None:
+            await self._post(where, render.mrkdwn(render.NO_ANSWER_TO_SAVE))
+            return
+        await asyncio.to_thread(self._record, draft, where, None)
+        await self._follow(draft, where)
+
+    def _latest_conversation(self, where: Where, in_thread: bool) -> str | None:
+        """The Conversation `save as skill` is about: the thread's, or at a DM's top level, that
+        of the latest Task asked in it."""
+        with self._database.connect() as db:
+            if in_thread and where.thread_ts is not None:
+                return places.conversation_for(
+                    db, "slack", _thread_key(where.channel, where.thread_ts)
+                )
+            row = db.execute(
+                "SELECT task_id FROM surface_tasks WHERE surface = 'slack' "
+                "AND json_extract(place, '$.channel') = ? ORDER BY created_at DESC, rowid DESC "
+                "LIMIT 1",
+                (where.channel,),
+            ).fetchone()
+            return None if row is None else conversations.of_task(db, row["task_id"])
+
+    # --- Buttons ---
+
+    async def on_block_actions(self, payload: dict[str, Any]) -> None:
+        """A click on one of qbot's buttons (an `interactive` `block_actions` payload)."""
+        user = (payload.get("user") or {}).get("id")
+        channel = (payload.get("channel") or {}).get("id") or (
+            payload.get("container") or {}
+        ).get("channel_id")
+        message = payload.get("message") or {}
+        if not isinstance(channel, str):
+            return
+        clicked = Posted(channel=channel, ts=message.get("ts", "")) if message.get("ts") else None
+        where = Where(channel=channel, thread_ts=message.get("thread_ts") or message.get("ts"))
+        owner = await asyncio.to_thread(self._owner)
+        if owner is None or user != owner:
+            await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
+            return
+        for action in payload.get("actions") or []:
+            action_id, value = action.get("action_id"), action.get("value")
+            if action_id not in render.ACTIONS or not isinstance(value, str):
+                continue
+            try:
+                await self._click(action_id, value, where, clicked)
+            except ActionRefused as refused:
+                await self._post(where, render.words(render.decision_refused(str(refused))))
+
+    async def _click(self, action_id: str, value: str, where: Where, clicked: Posted | None) -> None:
+        if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_REJECT):
+            await actions.decide_proposal(
+                self._database,
+                self._tasks,
+                self._clock,
+                value,
+                approve=action_id == render.PROPOSAL_APPROVE,
+            )
+            await self.deliver()
+            return
+        if action_id in (render.OFFER_YES, render.OFFER_NO):
+            decided = await actions.decide_offer(
+                self._database, self._tasks, self._clock, value, accept=action_id == render.OFFER_YES
+            )
+            await self.deliver()
+            if decided.draft is not None:
+                await asyncio.to_thread(self._record, decided.draft, where, None)
+                await self._follow(decided.draft, where)
+            return
+        if (change := render.TODO_ACTIONS.get(action_id)) is not None:
+            todo = await actions.change_todo(self._database, self._clock, value, change)
+            await self._post(where, render.words(actions.todo_changed_words(todo)))
+            return
+        if action_id == render.LIST_TICK:
+            which = render.parse_tick_value(value)
+            if which is None:
+                raise ActionRefused(actions.NOT_OURS)
+            shown = await actions.tick_list_item(self._database, self._clock, *which)
+            await self._replace(clicked, render.a_list(shown))
+            return
+        words = await actions.delete_list(
+            self._database, value, delete=action_id == render.LIST_DELETE_YES
+        )
+        await self._replace(clicked, render.words(words))
+
+    async def _replace(self, clicked: Posted | None, rendered: render.Rendered) -> None:
+        if clicked is None:
+            return
+        text, blocks = rendered
+        await self._slack.update_message(
+            SlackMessage(channel=clicked.channel, ts=clicked.ts, text=text, blocks=blocks)
+        )
