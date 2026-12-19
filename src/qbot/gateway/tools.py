@@ -31,6 +31,10 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 - `max_result_chars`: a longer text result is cut, saying so;
 - a refusal or validation error goes back to the model as words, never echoing what it sent.
 
+**Safe to run twice.** When the agent stops mid-Task the Task resumes from its last checkpoint and
+the step that was under way runs again from its start, so a tool may be called again with the same
+arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
+
 A tool that reads the Owner's private data (Notes, Lists, Memory) sets `private_read=True`
 (ADR-0004): a Task that called it has made a private read.
 

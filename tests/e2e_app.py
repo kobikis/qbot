@@ -8,18 +8,27 @@ The agent runs in-process on the scripted fake model (`qbot.agent.fake_model.dem
 Plan, then a Markdown answer), through the real gateway, slowly enough for the Chat page's live
 progress to be seen. A spec that needs another script swaps `_model` for one that picks a script by
 the question's words.
+
+A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
+Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
+Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
 """
 
 import os
 import shutil
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from fastapi import FastAPI
 
 from qbot.agent.fake_model import demo_model
+from qbot.agent.protocol import TaskRequest
 from qbot.app import create_app
+from qbot.container.docker import DOCKER_NOT_RUNNING
+from qbot.gateway import Gateway
 from qbot.settings import Settings
-from qbot.tasks.runner import InProcessAgentRunner
+from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fakes import MemorySecretStore
 from support.recall_model import recall_or
 
@@ -28,6 +37,30 @@ MODEL_DELAY = 0.8
 # "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
 _model = recall_or(demo_model(delay=MODEL_DELAY))
 
+AGENT_DOWN = "(agent down)"
+DOWN_FOR = 6.0
+# How often the app asks whether the agent is back (the service: every 5 seconds).
+RETRY_EVERY = 0.5
+
+
+class E2EAgent:
+    def __init__(self, gateway: Gateway) -> None:
+        self._inner = InProcessAgentRunner(gateway, _model)
+        self._down_until = 0.0
+        self._downed: set[str] = set()
+
+    async def prepare(self) -> None:
+        if time.monotonic() < self._down_until:
+            raise AgentUnavailable(DOCKER_NOT_RUNNING)
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        if AGENT_DOWN in request.text and request.task_id not in self._downed:
+            self._downed.add(request.task_id)
+            self._down_until = time.monotonic() + DOWN_FOR
+        await self.prepare()
+        async for line in self._inner.run(request):
+            yield line
+
 
 def create_e2e_app() -> FastAPI:
     settings = Settings.from_env()
@@ -35,8 +68,6 @@ def create_e2e_app() -> FastAPI:
         raise SystemExit("The e2e app needs its own QBOT_DATA_DIR.")
     shutil.rmtree(settings.data_dir, ignore_errors=True)
     Path(settings.data_dir).mkdir(parents=True)
-    return create_app(
-        settings,
-        secret_store=MemorySecretStore(),
-        agent_runner=lambda gateway: InProcessAgentRunner(gateway, _model),
-    )
+    app = create_app(settings, secret_store=MemorySecretStore(), agent_runner=E2EAgent)
+    app.state.tasks.retry_every = RETRY_EVERY
+    return app

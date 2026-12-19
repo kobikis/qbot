@@ -44,7 +44,9 @@ class MessageFile(_Strict):
 
 
 class TaskRequest(_Strict):
-    """One Task, as the agent receives it on stdin."""
+    """One Task, as the agent receives it on stdin. `resume` is set when the agent ran this Task
+    before and stopped under it: it carries on from the thread's last checkpoint instead of
+    asking `text` again."""
 
     task_id: str
     thread_id: str
@@ -52,6 +54,7 @@ class TaskRequest(_Strict):
     system_prompt: str
     model: ModelChoice
     key: str = Field(repr=False)
+    resume: bool = False
     files: list[MessageFile] = Field(default_factory=list[MessageFile], repr=False)
 
 
