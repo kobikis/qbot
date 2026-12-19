@@ -32,6 +32,7 @@ BUILT_IN_STEPS = {
     "delete": "Using its scratch space",
     "glob": "Using its scratch space",
     "grep": "Using its scratch space",
+    "read_skill": "Reading a Skill",
 }
 UNKNOWN_STEP = "Using a tool"
 

@@ -50,6 +50,7 @@ from qbot.inbox import store as inbox
 from qbot.model.catalog import dollars
 from qbot.model.task import ModelUnavailable, TaskModel, dump_task_model, load_task_model
 from qbot.tasks import events
+from qbot.tasks.ended import task_ended
 from qbot.tasks.prompt import area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
@@ -347,6 +348,7 @@ class TaskService:
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
+        task_ended(self._database, self._clock(), task_id, status)
 
     def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
         """Back in the queue: the agent couldn't start (`ran` False), stopped under it, or the

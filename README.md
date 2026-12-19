@@ -68,6 +68,10 @@ Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA n
 an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
 Skill.
 
+Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Skills page or with **Save as
+skill** under an answer, which waits for your approval in the Inbox. Don't edit them there: a Skill whose
+files change on disk is left out until you add it again.
+
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.
 
