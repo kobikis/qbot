@@ -231,6 +231,26 @@ def _review_problem(connection: store.Connection) -> str | None:
     )
 
 
+def _check_token(token: str | None) -> None:
+    if not token:
+        raise McpRefused("Paste the token the MCP server gave you.")
+    if len(token) > TOKEN_LIMIT:
+        raise McpRefused(f"A token can be at most {TOKEN_LIMIT} characters.")
+    if (value_problem := secret_value_problem(token)) is not None:
+        raise McpRefused(value_problem)
+
+
+def _check_client(client_id: str | None, client_secret: str | None) -> None:
+    if client_secret and not client_id:
+        raise McpRefused("Paste the client ID with its secret.")
+    for value in (client_id, client_secret):
+        if value:
+            if len(value) > CLIENT_LIMIT:
+                raise McpRefused(f"A client ID or secret can be at most {CLIENT_LIMIT} characters.")
+            if (value_problem := secret_value_problem(value)) is not None:
+                raise McpRefused(value_problem)
+
+
 def view(connection: store.Connection, everyone: list[store.Connection]) -> ConnectionView:
     operator = mcp_operator(connection.url)
     review = _review_problem(connection)
@@ -357,7 +377,8 @@ class McpConnections:
         built: list[GatewayTool[Any]] = []
         names: set[str] = set()
         for connection in found:
-            if not connection.signed_in:
+            # Never listed here: imported from software-factory (qbot#22), not connected yet.
+            if not connection.signed_in or connection.listed_at is None:
                 continue
             for tool in connection.tools:
                 if tool.switch == "off" or tool.review is not None or tool.pinned is None:
@@ -500,26 +521,12 @@ class McpConnections:
         if sign_in == "header-token":
             if header is not None and (header_problem(header) is not None):
                 raise McpRefused(header_problem(header) or "")
-            if not token:
-                raise McpRefused("Paste the token the MCP server gave you.")
-            if len(token) > TOKEN_LIMIT:
-                raise McpRefused(f"A token can be at most {TOKEN_LIMIT} characters.")
-            if (value_problem := secret_value_problem(token)) is not None:
-                raise McpRefused(value_problem)
+            _check_token(token)
         elif header is not None or token:
             raise McpRefused("Only a header-token connection takes a header and a token.")
         if sign_in != "oauth" and (client_id or client_secret):
             raise McpRefused("Only an OAuth connection takes a client ID and secret.")
-        if client_secret and not client_id:
-            raise McpRefused("Paste the client ID with its secret.")
-        for value in (client_id, client_secret):
-            if value:
-                if len(value) > CLIENT_LIMIT:
-                    raise McpRefused(
-                        f"A client ID or secret can be at most {CLIENT_LIMIT} characters."
-                    )
-                if (value_problem := secret_value_problem(value)) is not None:
-                    raise McpRefused(value_problem)
+        _check_client(client_id, client_secret)
         if name in {c.name for c in self.connections()}:
             raise McpRefused(f"There is already a connection named {name}.", 409)
         # Anything left in the Keychain under this name (an old connection's) goes first.
@@ -544,6 +551,36 @@ class McpConnections:
         if sign_in != "oauth":
             await self.check(name)
         return await self.view_of(name)
+
+    async def set_secret(
+        self,
+        name: str,
+        *,
+        token: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+    ) -> ConnectionView:
+        """The Owner pastes a connection's secret on its card: a header-token connection's token
+        (then its tools are listed), or the OAuth client an OAuth connection signs in as (then
+        the Owner presses Connect). How an imported connection (qbot#22) gets its secret, or
+        a replaced token reaches qbot."""
+        connection = self._found(name)
+        if connection.sign_in == "header-token":
+            if client_id or client_secret:
+                raise McpRefused("Only an OAuth connection takes a client ID and secret.")
+            _check_token(token)
+            await self._keep(name, "token", token or "")
+            return await self.check(name)
+        if connection.sign_in == "oauth":
+            if token:
+                raise McpRefused("Only a header-token connection takes a token.")
+            if not client_id:
+                raise McpRefused("Paste the client ID (and its secret, if it has one).")
+            _check_client(client_id, client_secret)
+            pasted = canonical({"clientId": client_id, "clientSecret": client_secret or None})
+            await self._keep(name, "oauth-pasted", pasted)
+            return await self.view_of(name)
+        raise McpRefused(f"{name} signs in with nothing, so it takes no token.")
 
     async def remove(self, name: str) -> None:
         self._found(name)
@@ -803,8 +840,8 @@ class McpConnections:
             if token is None:
                 raise McpFailure(
                     "server-refused",
-                    f"qbot has no token for {name} in the Keychain. Remove the connection and "
-                    "add it again with its token.",
+                    f"qbot has no token for {name} in the Keychain. Paste its token on its card "
+                    "in Settings → Connections.",
                 )
             if connection.header is None:
                 return {"authorization": f"Bearer {token}"}

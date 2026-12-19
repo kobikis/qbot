@@ -1,0 +1,3 @@
+{"taskId": "7c1e0000-0000-4000-8000-000000000001", "text": "When does my passport expire?", "at": "2026-11-04T08:00:00.000Z", "result": "Your passport expires in March 2029.", "cost": {"usd": 0.01}}
+{"taskId": "7c1e0000-0000-4000-8000-000000000002", "text": "Summarise today's mail", "at": "2026-12-01T06:00:00.000Z", "result": "Three mails: the bank, Dana, and a newsletter.", "external": true, "attachments": ["inbox.png"], "apiKey": "sf-planted-secret-7d1f3c9e"}
+{"taskId": "7c1e0000-0000-4000-8000-000000000003", "text": "Book the dentist", "at": "2026-12-05T10:00:00.000Z", "failure": "The calendar isn't connected."}

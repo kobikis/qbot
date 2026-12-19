@@ -58,6 +58,8 @@ NO_SUCH_SCHEDULE = "There is no such schedule."
 WAITS = "That schedule waits for your approval."
 RAN = "That schedule was a one-off, and it has run."
 PASSED = "That time has already passed."
+# The run a tracked value imported from software-factory (qbot#22) stands for: no Task of qbot's.
+IMPORTED_RUN = "imported"
 
 type Status = Literal["waiting", "active", "paused", "finished"]
 type MadeIn = Literal["page", "chat"]
@@ -181,6 +183,54 @@ def create(
         ),
     )
     return get(db, cursor.lastrowid or 0)
+
+
+def import_paused(
+    db: sqlite3.Connection,
+    *,
+    text: str,
+    rule: Rule,
+    time_zone: str,
+    skip_if: SkipCheck | None,
+    created_at: str,
+    last_run: dict[str, Any] | None,
+    tracked: list[TrackedSeries],
+) -> Schedule:
+    """A Schedule brought in from software-factory (qbot#22): paused, so it never runs while
+    software-factory's still does, with its last run and the values it tracks. The Owner resumes
+    it on the Schedules page. Its runs answer in qbot's chat."""
+    count = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
+    if count >= MAX_SCHEDULES:
+        raise ScheduleError(f"There are {MAX_SCHEDULES} schedules already. Delete one first.")
+    number = (
+        db.execute(
+            "INSERT INTO schedules (text, rule, time_zone, skip_if, status, made_in, created_at, "
+            "last_run) VALUES (?, ?, ?, ?, 'paused', 'page', ?, ?)",
+            (
+                check_text(text),
+                json.dumps(rule_json(rule)),
+                time_zone,
+                _skip_json(skip_if),
+                created_at,
+                None if last_run is None else json.dumps(last_run),
+            ),
+        ).lastrowid
+        or 0
+    )
+    for series in tracked[:SERIES_LIMIT]:
+        db.execute(
+            "INSERT INTO tracked_series (schedule, name, unit) VALUES (?, ?, ?)",
+            (number, check_name(series.name), check_unit(series.unit or "")),
+        )
+        db.executemany(
+            "INSERT OR REPLACE INTO tracked_points (schedule, name, day, value, task_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (number, check_name(series.name), point.date, point.value, IMPORTED_RUN)
+                for point in series.points[-POINTS_KEPT:]
+            ],
+        )
+    return get(db, number)
 
 
 def _skip_json(skip_if: SkipCheck | None) -> str | None:

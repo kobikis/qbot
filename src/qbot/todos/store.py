@@ -44,6 +44,10 @@ class TodoRefused(Exception):
     """The Owner's words for why a to-do wasn't added or changed."""
 
 
+class AlreadyListed(TodoRefused):
+    """The same words are open on the list already."""
+
+
 class NoSuchTodo(Exception):
     pass
 
@@ -220,6 +224,55 @@ def add_from_qbot(
         return "full", None
     todo = _create(db, now, text=text, due=due, source="qbot", surface=None, task_id=task_id)
     return "added", todo
+
+
+def import_todo(
+    db: sqlite3.Connection,
+    now: datetime,
+    *,
+    text: str,
+    due: str | None,
+    source: Literal["owner", "qbot"],
+    surface: Surface | None,
+    done: bool,
+    created_at: str,
+    snoozed_until: str | None,
+    done_at: str | None,
+) -> TodoView:
+    """A to-do brought in from software-factory (qbot#22), as it was there: open or done, its
+    due and snoozed days and its dates. It gets the next number. Raises TodoRefused for words
+    that won't do, or one already open with the same words."""
+    text = one_line(text)
+    if text == "":
+        raise TodoRefused(NO_WORDS)
+    if len(text) > TEXT_LIMIT:
+        raise TodoRefused(TOO_LONG)
+    if not done:
+        row = db.execute(
+            "SELECT number FROM todos WHERE status = 'open' AND words = ?", (normalised(text),)
+        ).fetchone()
+        if row is not None:
+            raise AlreadyListed(f"That's already on your to-do list (#{row['number']}).")
+        if _open_count(db) >= MAX_OPEN:
+            raise TodoRefused(FULL)
+    todo_id = uuid.uuid4().hex
+    db.execute(
+        "INSERT INTO todos (id, text, words, due, source, surface, status, created_at, "
+        "snoozed_until, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            todo_id,
+            text,
+            normalised(text),
+            due,
+            source,
+            surface,
+            "done" if done else "open",
+            created_at,
+            None if done else snoozed_until,
+            done_at if done else None,
+        ),
+    )
+    return _get(db, now, todo_id)
 
 
 def find(db: sqlite3.Connection, now: datetime, ref: str) -> TodoView:

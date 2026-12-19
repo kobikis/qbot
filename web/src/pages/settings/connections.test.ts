@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionNameProblem, readsToAllow, signInReturn, waitingSummary, type McpConnection, type McpTool } from "./connections";
+import { connectionNameProblem, readsToAllow, secretToPaste, signInReturn, waitingSummary, type McpConnection, type McpTool } from "./connections";
 
 function tool(overrides: Partial<McpTool> = {}): McpTool {
   return {
@@ -78,5 +78,21 @@ describe("signInReturn", () => {
     expect(signInReturn("?code=c1&state=s1&iss=https%3A%2F%2Fauth.example")).toEqual({ state: "s1", code: "c1", iss: "https://auth.example" });
     expect(signInReturn("?error=access_denied&error_description=No&state=s2")).toEqual({ state: "s2", error: "access_denied", errorDescription: "No" });
     expect(signInReturn("?code=c1")).toBeUndefined();
+  });
+});
+
+describe("secretToPaste", () => {
+  const base = connection([]);
+  it("asks a header-token connection that isn't connected for its token", () => {
+    expect(secretToPaste({ ...base, signIn: "header-token", status: "not-connected", signedIn: false })).toBe("token");
+    expect(secretToPaste({ ...base, signIn: "header-token", status: "needs-attention", signedIn: false })).toBe("token");
+    expect(secretToPaste({ ...base, signIn: "header-token", status: "connected", signedIn: false })).toBeUndefined();
+  });
+  it("offers an OAuth connection that isn't signed in the Owner's own client", () => {
+    expect(secretToPaste({ ...base, signIn: "oauth", status: "not-connected", signedIn: false })).toBe("client");
+    expect(secretToPaste({ ...base, signIn: "oauth", status: "connected", signedIn: true })).toBeUndefined();
+  });
+  it("asks nothing of a connection that signs in with nothing", () => {
+    expect(secretToPaste({ ...base, signIn: "none", status: "not-connected", signedIn: false })).toBeUndefined();
   });
 });

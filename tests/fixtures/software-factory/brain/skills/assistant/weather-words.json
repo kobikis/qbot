@@ -1,0 +1,23 @@
+{
+  "name": "weather-words",
+  "description": "How to describe the weather.",
+  "version": "abc123",
+  "source": {
+    "kind": "upload",
+    "hash": "abc123"
+  },
+  "library": "assistant",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 109,
+      "runsCode": false
+    }
+  ],
+  "runsCode": false,
+  "enabled": false,
+  "changed": {
+    "at": "2026-11-01T10:00:00.000Z",
+    "why": "Added"
+  }
+}

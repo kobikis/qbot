@@ -112,6 +112,18 @@ export function connectionNameProblem(name: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The secret a connection's card asks for, if any: a header-token connection's token until it
+ * connects, or, until an OAuth connection signs in, the Owner's own OAuth client (for a server
+ * that doesn't register qbot by itself). How a connection imported from software-factory
+ * (qbot#22), which comes with no secret, gets one.
+ */
+export function secretToPaste(connection: McpConnection): "token" | "client" | undefined {
+  if (connection.signIn === "header-token") return connection.status === "connected" ? undefined : "token";
+  if (connection.signIn === "oauth") return connection.signedIn ? undefined : "client";
+  return undefined;
+}
+
 /** What the card says about the tools waiting for the Owner, if any. */
 export function waitingSummary(connection: McpConnection): string | undefined {
   const waiting = connection.tools.filter((tool) => tool.review !== null && tool.review !== "gone");

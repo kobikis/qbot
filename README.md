@@ -82,6 +82,10 @@ Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Ski
 skill** under an answer, which waits for your approval in the Inbox. Don't edit them there: a Skill whose
 files change on disk is left out until you add it again.
 
+Moving from software-factory's Assistant: follow `docs/cutover.md`. `make import-from-software-factory`
+(`DRY_RUN=1` first) copies its Notes, Lists, Facts, Memory, to-dos, Schedules, Watches, MCP connections and
+Assistant skills, read-only and once; no secret comes, and its Schedules and Watches arrive paused.
+
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.
 

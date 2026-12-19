@@ -124,6 +124,34 @@ def remember(db: sqlite3.Connection, task_id: str) -> bool:
     return True
 
 
+def remember_imported(
+    db: sqlite3.Connection,
+    *,
+    task_id: str,
+    at: str,
+    request: str,
+    answer: str | None,
+    failure: str | None,
+    external: bool,
+    attachments: list[str],
+) -> bool:
+    """An earlier Task as software-factory's Assistant remembered it (qbot#22): kept and found
+    like qbot's own, with no Task or Conversation behind it. False if an entry for that Task id
+    is there already."""
+    if db.execute("SELECT 1 FROM memory_entries WHERE task_id = ?", (task_id,)).fetchone():
+        return False
+    failed = answer is None and failure is not None
+    content = summary((failure if failed else answer) or "")
+    request = _cut(request, REQUEST_MAX)
+    cursor = db.execute(
+        "INSERT INTO memory_entries (task_id, at, request, content, failed, external, private, "
+        "attachments) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+        (task_id, at, request, content, int(failed), int(external), json.dumps(attachments)),
+    )
+    _index(db, int(cursor.lastrowid or 0), request, content, attachments)
+    return True
+
+
 def _index(db: sqlite3.Connection, seq: int, request: str, content: str, names: list[str]) -> None:
     request_words = words(request)
     content_words = words(content)
