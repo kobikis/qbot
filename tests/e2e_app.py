@@ -14,6 +14,9 @@ A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the 
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
 waits in the Inbox, and the answer says what the Owner decided.
 
+A Task that drafts a Skill (Save as skill under an answer, web/e2e/skills.spec.ts) proposes a
+SKILL.md made from the request it learns from (tests/support/skill_model.py).
+
 "Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
 web/e2e/facts.spec.ts).
 "add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
@@ -47,6 +50,7 @@ from support.list_scripts import list_script
 from support.proposing_model import ProposingChatModel, send_call
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
+from support.skill_model import drafting_model
 from support.todo_scripts import todo_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
@@ -59,6 +63,10 @@ SEND = "Send a message:"
 
 
 def _model(request: TaskRequest) -> BaseChatModel:
+    # Save as skill (web/e2e/skills.spec.ts): the drafting Task proposes a Skill of its request.
+    drafting = drafting_model(request)
+    if drafting is not None:
+        return drafting
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
