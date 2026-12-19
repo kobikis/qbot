@@ -175,7 +175,7 @@ async def test_a_fact_edited_mid_conversation_shows_in_the_next_task(settings: S
     gateway = make_gateway(settings, MemorySecretStore())
     prompts: list[str] = []
     runner = InProcessAgentRunner(gateway, remembering(prompts))
-    with gateway.database.connect() as db:
+    async with gateway.database.transaction() as db:
         fact = store.add(db, FakeClock()(), "Answer in Hebrew")
 
     async def task(task_id: str, text: str) -> None:
@@ -195,7 +195,7 @@ async def test_a_fact_edited_mid_conversation_shows_in_the_next_task(settings: S
         assert '"answer"' in lines[-1]
 
     await task("task-1", "Where is the cabin?")
-    with gateway.database.connect() as db:
+    async with gateway.database.transaction() as db:
         store.update(db, FakeClock()(), fact.id, "Answer in English")
     await task("task-2", "And the boat?")
 

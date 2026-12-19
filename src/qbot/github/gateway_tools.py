@@ -12,7 +12,6 @@ A lookup that can't be made (GitHub not connected, a token GitHub refused, a 404
 words (`ToolRefused`), recording nothing.
 """
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal, cast
@@ -115,14 +114,10 @@ def _github(ctx: ToolContext) -> GitHub:
 
 async def _mark(ctx: ToolContext, github: GitHub) -> None:
     """Marks the Task as having read external content before the words go back (fails closed)."""
-    now = ctx.clock()
-
-    def mark() -> None:
-        with github.database.connect() as db:
-            external_reads.mark(db, ctx.task_id, "GitHub", now)
-
+    database = ctx.database or github.database
     try:
-        await asyncio.to_thread(mark)
+        async with database.transaction() as db:
+            external_reads.mark(db, ctx.task_id, "GitHub", ctx.clock())
     except Exception as error:
         raise ToolRefused(NOT_MARKED) from error
 

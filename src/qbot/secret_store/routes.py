@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
-from qbot.deps import ClockDep, DbDep, SecretStoreDep, timestamp, writing
+from qbot.deps import ClockDep, DbDep, SecretStoreDep, timestamp
 from qbot.secret_store import SecretError, secret_name_problem, secret_value_problem
 
 router = APIRouter(prefix="/secrets")
@@ -44,12 +44,11 @@ def save_secret(
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     updated_at = timestamp(clock())
-    with writing(db):
-        db.execute(
-            "INSERT INTO secrets (name, updated_at) VALUES (?, ?) "
-            "ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at",
-            (name, updated_at),
-        )
+    db.execute(
+        "INSERT INTO secrets (name, updated_at) VALUES (?, ?) "
+        "ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at",
+        (name, updated_at),
+    )
     return SecretInfo(name=name, updatedAt=updated_at)
 
 
@@ -60,6 +59,5 @@ def delete_secret(name: str, db: DbDep, store: SecretStoreDep) -> Response:
         store.delete(name)
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    with writing(db):
-        db.execute("DELETE FROM secrets WHERE name = ?", (name,))
+    db.execute("DELETE FROM secrets WHERE name = ?", (name,))
     return Response(status_code=204)

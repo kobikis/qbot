@@ -20,10 +20,13 @@ It refuses everything else: other paths, callers without a key, other host names
 UI (`qbot.serve`); in tests and `make dev` the in-process agent calls it with no socket.
 """
 
+import asyncio
+import inspect
 import ipaddress
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -251,7 +254,7 @@ class Gateway:
         body = checked_model_call(await request.body(), grant.model.name)
         carried = private_reads.model_tools(body)
         if carried:
-            with self.database.connect() as db:
+            with self.database.read() as db:
                 read = private_reads.sources(db, grant)
             if read:
                 raise Refused(
@@ -305,24 +308,24 @@ class Gateway:
     async def _checkpoint_get(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.GetCheckpoint)
         thread = request.state.grant.thread_id
-        with self.database.connect() as db:
+        with self.database.read() as db:
             return {"checkpoint": checkpoints.get(db, thread, body)}
 
     async def _checkpoint_list(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.ListCheckpoints)
         thread = request.state.grant.thread_id
-        with self.database.connect() as db:
+        with self.database.read() as db:
             return {"checkpoints": checkpoints.list_(db, thread, body)}
 
     async def _checkpoint_put(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.PutCheckpoint)
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             checkpoints.put(db, request.state.grant.thread_id, body)
         return {}
 
     async def _checkpoint_writes(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.PutWrites)
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             checkpoints.put_writes(db, request.state.grant.thread_id, body)
         return {}
 
@@ -330,14 +333,14 @@ class Gateway:
 
     async def _facts(self, request: Request) -> dict[str, str]:
         await _parsed(request, _Empty, limit=1024)
-        with self.database.connect() as db:
+        with self.database.read() as db:
             return {"prompt": facts_prompt(db)}
 
     # --- qbot's tools ---
 
     async def _tools_list(self, request: Request) -> dict[str, Any]:
         await _parsed(request, _Empty, limit=1024)
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             private_reads.note_read_before(db, request.state.grant)
             read = private_reads.sources(db, request.state.grant)
         tools = self.tools.all()
@@ -362,7 +365,8 @@ class Gateway:
             arguments = tool.input.model_validate_json(json.dumps(call.arguments))
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
-        with self.database.connect() as db:
+
+        def allowed_and_counted(db: sqlite3.Connection) -> None:
             read = private_reads.sources(db, grant)
             if private_reads.closes(tool, read):
                 to = tool.outbound.name if tool.outbound is not None else tool.name
@@ -379,19 +383,44 @@ class Gateway:
             ):
                 raise Refused(403, NOT_APPROVED.format(tool=tool.name))
             grant.calls[tool.name] += 1
-            context = ToolContext(
+
+        def context(db: sqlite3.Connection) -> ToolContext:
+            return ToolContext(
                 task_id=grant.task_id,
                 thread_id=grant.thread_id,
                 db=db,
                 clock=self.clock,
                 add_answer_line=grant.add_answer_line,
+                database=self.database,
                 state=self.state,
             )
-            outcome = tool.run(context, arguments)
-            result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome
+
+        def read_after(db: sqlite3.Connection) -> set[str]:
+            # Once the call worked: a private read is recorded before its result goes back.
             if tool.private_read:
                 private_reads.record(db, grant, tool)
-                read = private_reads.sources(db, grant)
+            return private_reads.sources(db, grant)
+
+        result: ToolResult
+        if inspect.iscoroutinefunction(tool.run):
+            # Never holding the write lock across its awaits (`qbot.gateway.tools`).
+            async with self.database.transaction() as db:
+                allowed_and_counted(db)
+            with self.database.read() as db:
+                result = await tool.run(context(db), arguments)
+            async with self.database.transaction() as db:
+                read = read_after(db)
+        else:
+
+            def run_sync() -> tuple[ToolResult, set[str]]:
+                with self.database.connect() as db:
+                    allowed_and_counted(db)
+                    outcome = tool.run(context(db), arguments)
+                    if isinstance(outcome, Awaitable):
+                        raise TypeError(f"Gateway tool {tool.name} awaits: make it `async def`.")
+                    return outcome, read_after(db)
+
+            result, read = await asyncio.to_thread(run_sync)
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]
@@ -413,16 +442,23 @@ class Gateway:
 
     async def _skills_list(self, request: Request) -> dict[str, Any]:
         await _parsed(request, _Empty, limit=1024)
-        with self.database.connect() as db:
-            listed = skills.for_agent(db, self._skills_root())
+
+        def listing() -> list[Any]:
+            # In a worker thread: it reads the Skills' folders, and writes (`qbot.db`).
+            with self.database.connect() as db:
+                return list(skills.for_agent(db, self._skills_root()))
+
+        listed = await asyncio.to_thread(listing)
         return {"skills": [skill.model_dump() for skill in listed]}
 
     async def _skills_read(self, request: Request) -> dict[str, Any]:
         grant: Grant = request.state.grant
         body = await _parsed(request, _SkillRead, limit=4096)
-        try:
+
+        def read() -> str:
+            # In a worker thread: it reads a Skill's file, and records the read (`qbot.db`).
             with self.database.connect() as db:
-                text = skills.read_for_agent(
+                return skills.read_for_agent(
                     db,
                     self._skills_root(),
                     task_id=grant.task_id,
@@ -430,6 +466,9 @@ class Gateway:
                     path=body.path,
                     now=timestamp(self.clock()),
                 )
+
+        try:
+            text = await asyncio.to_thread(read)
         except skills.SkillRefused as refused:
             raise Refused(404, str(refused)) from None
         return {"text": text}

@@ -47,12 +47,16 @@ arguments after it already ran (qbot#6). Make a write idempotent, or check for w
 - A private read by an outbound tool is held by its operator: it doesn't close that operator's
   other tools.
 
-A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
-call ends), the clock, `add_answer_line` for a line the app shows under the answer, and `state`
-(the app's `app.state`, where an area's app-side service lives, such as `app.state.github`). A
-tool that writes Owner data only ever proposes, or makes one of the capped automatic adds
-(ADR-0002). A tool that can't do what was asked raises `ToolRefused(words)`: the model gets the
-words as the call's error, and nothing is recorded for it (no private read).
+A tool's `run` gets a `ToolContext`: the Task, the app's database connection, the clock, and
+`add_answer_line` for a line the app shows under the answer. A sync `run` runs in a worker thread
+in a write transaction (`ctx.db`), committed when it returns. An async `run` never holds the write
+lock while it awaits: its `ctx.db` is a read-only snapshot, and it writes in a short
+`async with ctx.database.transaction()` of its own (`qbot.db`).
+
+`ctx.state` is the app's `app.state`, where an area's app-side service lives (GitHub's
+`app.state.github`). A tool that writes Owner data only ever proposes, or makes one of the capped
+automatic adds (ADR-0002). A tool that can't do what was asked raises `ToolRefused(words)`: the
+model gets the words as the call's error, and nothing is recorded for the call (no private read).
 
 **A tool that needs the Owner's approval** (a Proposal kind: a Fact, a List value change, a
 Skill…) also gets `proposal=ProposalKind(id=, label=, describe=)`:
@@ -85,6 +89,7 @@ from typing import Any, ClassVar
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.datastructures import State
 
+from qbot.db import Database
 from qbot.deps import Clock
 from qbot.gateway.anthropic import Refused
 
@@ -125,11 +130,16 @@ class ToolResult:
 
 @dataclass(frozen=True)
 class ToolContext:
+    """What a tool's `run` gets. A sync `run` runs in a worker thread, and `db` is a write
+    transaction committed when it returns. An async `run` gets `db` as a read-only snapshot, and
+    writes in `async with database.transaction()`, after any slow await (`qbot.db`)."""
+
     task_id: str
     thread_id: str
     db: sqlite3.Connection
     clock: Clock
     add_answer_line: Callable[[str], None]
+    database: Database | None = None
     # The app's `app.state`: where an area keeps an app-side service its tools use (GitHub's
     # `app.state.github`, which reads the Owner's tokens from the Keychain). Never the agent's.
     state: State = field(default_factory=State)

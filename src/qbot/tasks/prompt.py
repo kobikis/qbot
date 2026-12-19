@@ -49,7 +49,8 @@ def _prompt_parts() -> list[PromptPart]:
 
 
 def area_prompt_parts(database: Database, task_id: str) -> list[str]:
-    """Every area's part of the prompt for Task `task_id`."""
-    with database.connect() as db:
+    """Every area's part of the prompt for Task `task_id`. A part only reads: it runs on the
+    event loop, in a read-only transaction (`qbot.db`)."""
+    with database.read() as db:
         found = [part(db, task_id) for part in _prompt_parts()]
     return [part for part in found if part]

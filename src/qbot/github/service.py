@@ -9,7 +9,6 @@ there, and so can a Watch (`qbot.github.reads` takes it).
 import asyncio
 import logging
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from qbot.db import Database
@@ -61,13 +60,8 @@ class GitHub:
             return None
 
     async def _mark_refused(self, which: connection.Which) -> None:
-        now: datetime = self.clock()
-
-        def mark() -> None:
-            with self.database.connect() as db:
-                connection.mark_refused(db, which, now)
-
-        await asyncio.to_thread(mark)
+        async with self.database.transaction() as db:
+            connection.mark_refused(db, which, self.clock())
 
     async def read(self, path: str, query: Mapping[str, str] | None = None) -> Any:
         """GitHub's JSON answer to a GET on the allow-list, with the Owner's GitHub token."""
