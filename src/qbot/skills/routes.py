@@ -86,7 +86,7 @@ def review(body: Upload, database: DatabaseDep) -> Review:
 @router.post("", status_code=201)
 def add(body: AddSkill, database: DatabaseDep, root: RootDep, clock: ClockDep) -> SkillView:
     try:
-        with database.write() as db:
+        with database.connect() as db:
             return library.add(
                 db,
                 root,
@@ -102,7 +102,7 @@ def add(body: AddSkill, database: DatabaseDep, root: RootDep, clock: ClockDep) -
 @router.put("/{name}/enabled")
 def enabled(name: str, body: Switch, database: DatabaseDep, root: RootDep) -> SkillView:
     try:
-        with database.write() as db:
+        with database.connect() as db:
             return library.set_enabled(db, root, name, body.enabled)
     except library.SkillRefused as refused:
         raise _refused(refused) from None
@@ -111,7 +111,7 @@ def enabled(name: str, body: Switch, database: DatabaseDep, root: RootDep) -> Sk
 @router.delete("/{name}", status_code=204)
 def remove(name: str, database: DatabaseDep, root: RootDep) -> Response:
     try:
-        with database.write() as db:
+        with database.connect() as db:
             library.remove(db, root, name)
     except library.SkillRefused as refused:
         raise _refused(refused) from None
@@ -142,9 +142,8 @@ class DecidedView(BaseModel):
 
 @router.post("/save", status_code=201)
 async def save(body: Save, database: DatabaseDep, tasks: TasksDep) -> TaskView:
-    # Async, on the event loop: the drafting Task starts here.
     try:
-        return proposals.save_as_skill(database, tasks, task_id=body.taskId, name=body.name)
+        return await proposals.save_as_skill(database, tasks, task_id=body.taskId, name=body.name)
     except proposals.SaveRefused as refused:
         raise HTTPException(status_code=400, detail=str(refused)) from None
 
@@ -159,7 +158,7 @@ async def _decide(
     offer_id: str, accept: bool, database: Database, tasks: TaskService, clock: ClockDep
 ) -> DecidedView:
     try:
-        decided = proposals.decide_offer(database, tasks, clock(), offer_id, accept=accept)
+        decided = await proposals.decide_offer(database, tasks, clock(), offer_id, accept=accept)
     except proposals.OfferRefused as refused:
         raise HTTPException(status_code=refused.status, detail=str(refused)) from None
     return DecidedView(offer=decided.offer, task=decided.task)

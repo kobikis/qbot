@@ -135,6 +135,7 @@ class TestSaveAsSkill:
         source = qbot.ask()
 
         drafting = qbot.save(source["id"], "flight-check")
+        qbot.settled(drafting["id"])
 
         assert drafting["text"] == "save as skill flight-check"
         prompt = qbot.models.requests[-1].system_prompt
@@ -311,12 +312,12 @@ class TestAScheduleSuggestion:
         assert accepted["offer"]["line"] == f"Drafting a Skill from schedule #{number}'s request."
         drafting = accepted["task"]
         assert drafting["text"] == "save as skill"
+        qbot.settled(drafting["id"])
         assert 'Request: "Check TLV–BKK fares for June"' in qbot.models.requests[-1].system_prompt
         again = qbot.client.post(f"/api/skills/offers/{offer['id']}/accept")
         assert again.status_code == 409
         assert again.json()["detail"] == "That's decided already."
 
-        qbot.settled(drafting["id"])
         qbot.decide(qbot.waiting()[0]["id"], "approve")
         qbot.settled(drafting["id"])
 

@@ -85,11 +85,10 @@ def create_app(
         runner=runner,
         models=TaskModels(database, ollama),
     )
-    tasks.recover_unfinished()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        tasks.begin()
+        await tasks.begin()
         timer.start()
         yield
         await timer.stop()

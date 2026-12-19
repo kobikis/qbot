@@ -5,8 +5,7 @@ An area's routes take these as parameters (`db: DbDep`). Tests swap a provider w
 """
 
 import sqlite3
-from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -33,7 +32,9 @@ def get_database(request: Request) -> Database:
 
 def get_db(database: Annotated[Database, Depends(get_database)]) -> Iterator[sqlite3.Connection]:
     """A connection in a transaction for one request: committed before the response goes out, so
-    the browser's next request sees what this one wrote (a new session, say)."""
+    the browser's next request sees what this one wrote (a new session, say). It holds the write
+    lock while the route runs, so only a sync (`def`) route takes it; an async one writes with
+    `async with database.transaction()` (`qbot.db`, `tests/test_db_locking.py`)."""
     with database.connect() as conn:
         yield conn
 
@@ -55,23 +56,3 @@ SecretStoreDep = Annotated[SecretStore, Depends(get_secret_store)]
 def timestamp(moment: datetime) -> str:
     """How times are stored: UTC ISO 8601 to the second, so they sort as text."""
     return moment.astimezone(UTC).isoformat(timespec="seconds")
-
-
-@contextmanager
-def writing(db: sqlite3.Connection) -> Generator[None]:
-    """Wrap a route's writes in it, with `DbDep`'s connection. They run in a transaction of their
-    own, committed when the block ends, so the write lock is held only that long:
-    - what the request did before is committed first. The session check has read, and a SQLite
-      transaction that has read can't write once another connection has committed: it fails at
-      once as "database is locked". A fresh one whose first statement writes waits instead;
-    - it commits in the route's own thread, not at the dependency's teardown, which waits for the
-      event loop, where the gateway may itself be waiting for the lock.
-    """
-    if db.in_transaction:
-        db.commit()
-    try:
-        yield
-    except BaseException:
-        db.rollback()
-        raise
-    db.commit()
