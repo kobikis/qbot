@@ -39,15 +39,15 @@ def inbox(database: DatabaseDep) -> InboxView:
 async def _decide(
     proposal_id: str, *, approve: bool, database: Database, tasks: TaskService, now: str
 ) -> ProposalView:
-    # Async, on the event loop: the decision is committed before the Task resumes.
+    # The decision is committed before the Task resumes.
     try:
-        with database.connect() as db:
+        async with database.transaction() as db:
             view = store.decide(db, proposal_id, approve=approve, now=now)
     except LookupError:
         raise HTTPException(status_code=404, detail=store.NO_SUCH_PROPOSAL) from None
     except store.AlreadyDecided as decided:
         raise HTTPException(status_code=409, detail=str(decided)) from None
-    tasks.after_decision(view.taskId)
+    await tasks.after_decision(view.taskId)
     return view
 
 

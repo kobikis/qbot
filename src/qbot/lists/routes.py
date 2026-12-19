@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from qbot.deps import ClockDep, DbDep, writing
+from qbot.deps import ClockDep, DbDep
 from qbot.lists import store
 from qbot.lists.items import (
     AddTyped,
@@ -93,8 +93,7 @@ def _refused(refused: ListRefused) -> HTTPException:
 @router.post("", status_code=201)
 def create(body: NewList, db: DbDep, clock: ClockDep) -> NoteView:
     try:
-        with writing(db):
-            return note_view(store.create(db, clock(), body.title))
+        return note_view(store.create(db, clock(), body.title))
     except ListRefused as refused:
         raise _refused(refused) from None
 
@@ -102,7 +101,6 @@ def create(body: NewList, db: DbDep, clock: ClockDep) -> NoteView:
 @router.patch("/{list_id}")
 def change(list_id: str, body: ListChangeBody, db: DbDep, clock: ClockDep) -> NoteView:
     try:
-        with writing(db):
-            return note_view(store.change(db, clock(), list_id, _change(body)))
+        return note_view(store.change(db, clock(), list_id, _change(body)))
     except ListRefused as refused:
         raise _refused(refused) from None
