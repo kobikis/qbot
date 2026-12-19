@@ -17,7 +17,7 @@ the Owner's words.
 
 import sqlite3
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,6 +146,51 @@ def _reindex(db: sqlite3.Connection, note: Note) -> None:
         text=note.text,
         attachments=[(a.name, a.caption) for a in note.attachments],
     )
+
+
+def import_note(
+    db: sqlite3.Connection,
+    *,
+    title: str,
+    text: str,
+    created_at: str,
+    updated_at: str,
+    attachments: Sequence[Attachment] = (),
+) -> Note:
+    """A Note brought in from software-factory (qbot#22), with its own dates. Each Attachment's
+    file must already be in place (`AttachmentFiles.write`); its row comes here. Raises
+    `NoteError` when the title or text is too long."""
+    note = Note(
+        uuid.uuid4().hex,
+        _check_title(title),
+        _check_text(text),
+        created_at,
+        updated_at,
+        tuple(attachments[:MAX_ATTACHMENTS]),
+    )
+    db.execute(
+        "INSERT INTO notes (id, title, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (note.id, note.title, note.text, created_at, updated_at),
+    )
+    db.executemany(
+        "INSERT INTO note_attachments (id, note_id, position, name, kind, mime_type, size, "
+        "caption) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                a.id,
+                note.id,
+                position,
+                a.name,
+                a.kind,
+                a.mime_type,
+                a.size,
+                _check_caption(a.caption),
+            )
+            for position, a in enumerate(note.attachments, 1)
+        ],
+    )
+    _reindex(db, note)
+    return note
 
 
 class Notes:

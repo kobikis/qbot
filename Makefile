@@ -111,6 +111,19 @@ uninstall-service: ## Stop and remove the launchd agent (keeps the data and logs
 logs: ## Follow the service's log
 	tail -f "$(SERVICE_LOG)"
 
+##@ Cutover (once)
+
+# Where software-factory keeps the Assistant's data on this Mac. Read only; override to point
+# elsewhere. qbot's own data folder is QBOT_DATA_DIR (~/.local/share/qbot), the service's.
+SF_ASSISTANT_DIR ?= $(HOME)/.local/share/software-factory/assistant
+SF_CHECKPOINT    ?= $(HOME)/.local/share/software-factory/state/foreman.json
+SF_SKILLS_DIR    ?= $(HOME)/factory-brain/skills/assistant
+
+.PHONY: import-from-software-factory
+import-from-software-factory: $(PY_STAMP) ## Copy software-factory's Assistant data into qbot, once (DRY_RUN=1: only say what it would do)
+	$(UV) python -m qbot.importer $(if $(DRY_RUN),--dry-run) \
+		--assistant "$(SF_ASSISTANT_DIR)" --checkpoint "$(SF_CHECKPOINT)" --skills "$(SF_SKILLS_DIR)"
+
 ##@ Help
 
 .PHONY: help

@@ -143,6 +143,30 @@ def create(db: sqlite3.Connection, now: datetime, title: str) -> Note:
     return _save(db, now, Contents(title.strip(), ()), None)
 
 
+def import_list(
+    db: sqlite3.Connection,
+    now: datetime,
+    title: str,
+    items: Sequence[ListItem],
+    *,
+    created_at: str,
+    updated_at: str,
+) -> Note:
+    """A List brought in from software-factory (qbot#22), whole: its items in order (ticked,
+    and the agent's tagged as such) and its dates. Raises ListRefused, with 409 for a name
+    already taken."""
+    write_first(db)
+    problem = name_problem(title)
+    if problem is not None:
+        raise ListRefused(problem)
+    note = _save(db, now, Contents(title.strip(), tuple(items)), None)
+    db.execute(
+        "UPDATE notes SET created_at = ?, updated_at = ? WHERE id = ?",
+        (created_at, updated_at, note.id),
+    )
+    return get(db, note.id)
+
+
 def add(
     db: sqlite3.Connection,
     now: datetime,

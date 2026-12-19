@@ -207,6 +207,29 @@ def create(
     return watch
 
 
+def import_paused(
+    db: sqlite3.Connection, parsed: ParsedWatch, *, made_in: Surface, created_at: str
+) -> Watch:
+    """A watch brought in from software-factory (qbot#22): approved there, paused here, so the
+    two never both check it. Resuming it makes its first check record what's already there.
+    Its firings answer in qbot's chat. Raises `WatchRefused` when there are 20 already."""
+    (count,) = db.execute("SELECT COUNT(*) FROM watches").fetchone()
+    if count >= MAX_WATCHES:
+        raise WatchRefused(FULL)
+    number = db.execute(
+        "INSERT INTO watches (name, source, instruction, status, made_in, created_at) "
+        "VALUES (?, ?, ?, 'paused', ?, ?)",
+        (
+            parsed.name,
+            _source_json(parsed.source),
+            parsed.then.instruction if isinstance(parsed.then, Ask) else None,
+            made_in,
+            created_at,
+        ),
+    ).lastrowid
+    return get(db, number or 0)
+
+
 def proposal_detail(watch: Watch) -> str:
     return "\n".join(
         [

@@ -1,0 +1,380 @@
+{
+ "version": 1,
+ "savedAt": "2026-12-18T20:00:00.000Z",
+ "orders": [],
+ "inbox": [],
+ "pmSteps": [],
+ "slackBotToken": "sf-planted-secret-7d1f3c9e",
+ "todos": {
+  "nextNumber": 5,
+  "todos": [
+   {
+    "id": "t-1",
+    "number": 1,
+    "text": "Call the bank",
+    "due": "2026-12-22",
+    "source": "owner",
+    "from": "slack",
+    "status": "Open",
+    "createdAt": "2026-12-15T09:00:00.000Z"
+   },
+   {
+    "id": "t-2",
+    "number": 2,
+    "text": "Renew the car insurance",
+    "source": "assistant",
+    "from": "ui",
+    "taskId": "7c1e0000-0000-4000-8000-000000000002",
+    "status": "Open",
+    "createdAt": "2026-12-16T09:00:00.000Z",
+    "snoozedUntil": "2026-12-28",
+    "token": "sf-planted-secret-7d1f3c9e"
+   },
+   {
+    "id": "t-3",
+    "number": 3,
+    "text": "Pay rent",
+    "source": "owner",
+    "from": "telegram",
+    "status": "Done",
+    "createdAt": "2026-12-17T09:00:00.000Z",
+    "doneAt": "2026-12-18T09:00:00.000Z"
+   },
+   {
+    "id": "t-4",
+    "number": 4,
+    "text": "   ",
+    "source": "owner",
+    "from": "ui",
+    "status": "Open",
+    "createdAt": "2026-12-17T09:00:00.000Z"
+   }
+  ]
+ },
+ "schedules": {
+  "nextNumber": 5,
+  "schedules": [
+   {
+    "id": "s-1",
+    "number": 1,
+    "text": "Use the morning-digest skill",
+    "rule": {
+     "kind": "daily",
+     "time": "07:00"
+    },
+    "timeZone": "Asia/Jerusalem",
+    "from": "telegram",
+    "status": "Active",
+    "createdAt": "2026-11-01T10:00:00.000Z",
+    "nextRunAt": "2026-12-20T05:00:00.000Z",
+    "lastRun": {
+     "at": "2026-12-19T05:00:00.000Z",
+     "outcome": "Ran",
+     "taskId": "7c1e0000-0000-4000-8000-000000000009"
+    },
+    "tracked": [
+     {
+      "name": "TLV–BKK June",
+      "unit": "$",
+      "points": [
+       {
+        "date": "2026-12-17",
+        "value": 650
+       },
+       {
+        "date": "2026-12-18",
+        "value": 612
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "s-2",
+    "number": 2,
+    "text": "Check the GitHub notifications",
+    "rule": {
+     "kind": "weekly",
+     "days": [
+      "mon",
+      "thu"
+     ],
+     "time": "09:30"
+    },
+    "timeZone": "Asia/Jerusalem",
+    "skipIf": {
+     "kind": "unread-mail",
+     "from": "notifications@github.com"
+    },
+    "from": "slack",
+    "slackThread": {
+     "channel": "D012",
+     "threadTs": "1700000000.000100"
+    },
+    "status": "Paused",
+    "createdAt": "2026-11-05T10:00:00.000Z",
+    "lastRun": {
+     "at": "2026-12-15T07:30:00.000Z",
+     "outcome": "Skipped",
+     "reason": "No unread mail from notifications@github.com."
+    }
+   },
+   {
+    "id": "s-3",
+    "number": 3,
+    "text": "Remind me about the dentist",
+    "rule": {
+     "kind": "monthly",
+     "day": 1,
+     "time": "08:00"
+    },
+    "timeZone": "Asia/Jerusalem",
+    "from": "slack",
+    "status": "Waiting",
+    "createdAt": "2026-12-18T10:00:00.000Z"
+   },
+   {
+    "id": "s-4",
+    "number": 4,
+    "text": "Wish Dana happy birthday",
+    "rule": {
+     "kind": "once",
+     "date": "2026-12-10",
+     "time": "09:00"
+    },
+    "timeZone": "Asia/Jerusalem",
+    "from": "ui",
+    "status": "Finished",
+    "createdAt": "2026-12-01T10:00:00.000Z"
+   }
+  ]
+ },
+ "watches": {
+  "nextNumber": 4,
+  "seen": {
+   "w-1": [
+    "mail:abc"
+   ]
+  },
+  "watches": [
+   {
+    "id": "w-1",
+    "number": 1,
+    "name": "Invoices from Dana",
+    "source": {
+     "kind": "mail",
+     "query": "from:dana@example.com subject:invoice"
+    },
+    "then": {
+     "kind": "ask",
+     "instruction": "summarise it and tell me the amount"
+    },
+    "from": "ui",
+    "status": "Active",
+    "createdAt": "2026-11-10T10:00:00.000Z",
+    "lastCheckedAt": "2026-12-18T19:30:00.000Z",
+    "lastFired": {
+     "at": "2026-12-01T10:00:00.000Z",
+     "title": "Invoice #12",
+     "taskId": "x"
+    }
+   },
+   {
+    "id": "w-2",
+    "number": 2,
+    "name": "Reviews on qbot",
+    "source": {
+     "kind": "github",
+     "reason": "review_requested",
+     "repo": "kobikis/qbot"
+    },
+    "then": {
+     "kind": "tell"
+    },
+    "from": "telegram",
+    "status": "Paused",
+    "createdAt": "2026-11-11T10:00:00.000Z"
+   },
+   {
+    "id": "w-3",
+    "number": 3,
+    "name": "Interviews",
+    "source": {
+     "kind": "calendar",
+     "words": "interview"
+    },
+    "then": {
+     "kind": "tell"
+    },
+    "from": "slack",
+    "status": "Waiting",
+    "createdAt": "2026-12-18T10:00:00.000Z"
+   }
+  ]
+ },
+ "mcpConnections": {
+  "connections": [
+   {
+    "name": "gmail",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1",
+    "signIn": "oauth",
+    "enabled": true,
+    "oauth": {
+     "issuer": "https://accounts.google.com",
+     "signedInAt": "2026-11-01T10:00:00.000Z"
+    },
+    "refreshToken": "sf-planted-secret-7d1f3c9e",
+    "listed": {
+     "at": "2026-12-18T10:00:00.000Z",
+     "tools": [
+      {
+       "name": "search_threads",
+       "description": "Search Gmail threads.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      {
+       "name": "send_message",
+       "description": "Send a mail.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "to": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      {
+       "name": "delete_thread",
+       "description": "Delete a thread.",
+       "inputSchema": {
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "tools": [
+     {
+      "name": "search_threads",
+      "switch": "on",
+      "pinned": {
+       "name": "search_threads",
+       "description": "Search Gmail threads.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "send_message",
+      "switch": "ask",
+      "pinned": {
+       "name": "send_message",
+       "description": "Send a mail.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "to": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "delete_thread",
+      "switch": "off"
+     }
+    ]
+   },
+   {
+    "name": "linear",
+    "url": "https://mcp.linear.app/mcp",
+    "signIn": "header-token",
+    "header": "X-Api-Key",
+    "enabled": true,
+    "mayReceiveReads": true,
+    "token": "sf-planted-secret-7d1f3c9e",
+    "credential": {
+     "kind": "header-token",
+     "token": "sf-planted-secret-7d1f3c9e"
+    },
+    "listed": {
+     "at": "2026-12-18T10:00:00.000Z",
+     "tools": [
+      {
+       "name": "list_issues",
+       "description": "List issues.",
+       "inputSchema": {
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "tools": [
+     {
+      "name": "list_issues",
+      "switch": "on",
+      "pinned": {
+       "name": "list_issues",
+       "description": "List issues.",
+       "inputSchema": {
+        "type": "object"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "name": "notion",
+    "url": "https://mcp.notion.com/mcp",
+    "signIn": "oauth",
+    "enabled": false,
+    "listed": {
+     "at": "2026-12-18T10:00:00.000Z",
+     "tools": [
+      {
+       "name": "search",
+       "description": "Search pages.",
+       "inputSchema": {
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "tools": [
+     {
+      "name": "search",
+      "switch": "on",
+      "pinned": {
+       "name": "search",
+       "description": "Search pages.",
+       "inputSchema": {
+        "type": "object"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "name": "home",
+    "url": "https://192.168.1.10/mcp",
+    "signIn": "none",
+    "enabled": true,
+    "tools": []
+   }
+  ]
+ }
+}

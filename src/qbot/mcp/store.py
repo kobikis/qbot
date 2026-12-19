@@ -130,6 +130,52 @@ def add(
     )
 
 
+@dataclass(frozen=True)
+class ImportedTool:
+    name: str
+    switch: Switch
+    listed: Definition
+    pinned: Definition | None
+
+
+def import_connection(
+    db: sqlite3.Connection,
+    *,
+    name: str,
+    server_id: str,
+    url: str,
+    sign_in: SignIn,
+    header: str | None,
+    may_receive_reads: bool,
+    oauth_issuer: str | None,
+    tools: list[ImportedTool],
+    now: str,
+) -> None:
+    """A connection brought in from software-factory (qbot#22) with the Owner's switches and the
+    definitions they reviewed there, but no secret and never listed here: qbot doesn't use it
+    until the Owner pastes its token or signs in, and the first listing shows what changed."""
+    db.execute(
+        "INSERT INTO mcp_connections (name, server_id, url, sign_in, header, may_receive_reads, "
+        "oauth_issuer, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (name, server_id, url, sign_in, header, int(may_receive_reads), oauth_issuer, now),
+    )
+    db.executemany(
+        "INSERT INTO mcp_tools (connection, name, switch, listed, pinned, position) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                name,
+                tool.name,
+                tool.switch,
+                stored(tool.listed),
+                None if tool.pinned is None else stored(tool.pinned),
+                position,
+            )
+            for position, tool in enumerate(tools)
+        ],
+    )
+
+
 def remove(db: sqlite3.Connection, name: str) -> bool:
     return db.execute("DELETE FROM mcp_connections WHERE name = ?", (name,)).rowcount > 0
 

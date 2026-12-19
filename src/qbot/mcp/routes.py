@@ -5,6 +5,8 @@
 - `POST /api/mcp/{name}/check`: lists its tools again.
 - `POST /api/mcp/{name}/sign-in` → `{url}`: where the browser consents (OAuth);
   `POST /api/mcp/sign-in/finish`: the code the authorization server sent back to the UI.
+- `PUT /api/mcp/{name}/secret {token}` (header token) or `{clientId, clientSecret}` (OAuth
+  client): a connection's secret pasted on its card, as an imported one (qbot#22) needs.
 - `PUT /api/mcp/{name}/may-receive-reads {allowed}`, `POST /api/mcp/{name}/allow-reads`.
 - `PUT /api/mcp/{name}/tools/{tool}/switch {switch, seen, confirmed}` (an action goes On only
   `confirmed`, after the Owner saw its `onWarning`; else 409 with the warning),
@@ -53,6 +55,12 @@ class AddConnection(_Body):
     url: Annotated[str, Field(max_length=2000)]
     signIn: Literal["none", "header-token", "oauth"]
     header: Annotated[str | None, Field(max_length=100)] = None
+    token: Annotated[str | None, Field(max_length=10_000)] = None
+    clientId: Annotated[str | None, Field(max_length=2000)] = None
+    clientSecret: Annotated[str | None, Field(max_length=2000)] = None
+
+
+class PasteSecret(_Body):
     token: Annotated[str | None, Field(max_length=10_000)] = None
     clientId: Annotated[str | None, Field(max_length=2000)] = None
     clientSecret: Annotated[str | None, Field(max_length=2000)] = None
@@ -147,6 +155,19 @@ async def finish_sign_in(body: FinishSignIn, mcp: McpDep) -> SignInFinished:
 async def start_sign_in(name: str, mcp: McpDep) -> SignInStarted:
     try:
         return SignInStarted(url=await mcp.start_sign_in(name))
+    except McpRefused as refused:
+        raise _refused(refused) from None
+
+
+@router.put("/{name}/secret")
+async def paste_secret(name: str, body: PasteSecret, mcp: McpDep) -> ConnectionView:
+    try:
+        return await mcp.set_secret(
+            name,
+            token=(body.token or "").strip() or None,
+            client_id=(body.clientId or "").strip() or None,
+            client_secret=(body.clientSecret or "").strip() or None,
+        )
     except McpRefused as refused:
         raise _refused(refused) from None
 
