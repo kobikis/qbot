@@ -79,3 +79,25 @@ each answer Claude sends back (before the agent sees them), prices them from Ant
 refuses the Task's next model call once the estimate reaches the budget. A hijacked agent can't skip or
 reset it: it holds neither the counts nor the key. A Task may go over its budget by at most one model call,
 so the line it ends with says what it spent. Ollama's calls are counted in tokens and cost nothing.
+
+## Amendment (qbot#17): GitHub through the gateway, read only
+
+**GitHub is reached only through the gateway, like the model.** The agent calls qbot's `github_*`
+gateway tools; the app reads the Owner's token from the Keychain on each call and sends the request
+itself. The agent never holds a GitHub token and can't name a URL.
+
+- **The token is fine-grained**, for the repos the Owner picks. Settings → GitHub checks a pasted
+  token by reading only (whose it is, which repos, what it can read), never by writing, and refuses
+  a classic token, which reaches every repo.
+- **An allow-list in the app** (`qbot.github.allow_list`) names every path qbot sends to GitHub:
+  search, an issue or pull request with its comments, reviews and files, commits, check runs,
+  statuses, Actions runs and contents, in a repo named `owner/name`. qbot sends only GETs, follows no
+  redirects, and refuses any other path before it is sent.
+- **Notifications use a second token alone**, a classic token with only the `notifications` scope
+  (GitHub's notifications API takes no fine-grained token). qbot sends it only to `/notifications`,
+  and refuses an answer that shows the token can do more.
+- **What GitHub returns is external content and a private read**: issue and pull request text is
+  written by strangers. Each tool marks its Task as having read external content before it answers,
+  and is outbound to github.com, so GitHub closes after a private read held by anyone else (ADR-0004
+  amendment qbot#14).
+- Commenting or opening issues, each approved by the Owner, comes later as Proposal kinds.
