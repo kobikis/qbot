@@ -144,7 +144,8 @@ def main() -> None:
 
     with sqlite3.connect(settings.db_path) as db:
         saved = db.execute(
-            "SELECT count(*) FROM agent_checkpoints WHERE thread_id = ?", (view["id"],)
+            "SELECT count(*) FROM agent_checkpoints WHERE thread_id = ?",
+            (view.get("conversationId") or view["id"],),
         ).fetchone()[0]
 
     problems: list[str] = []
