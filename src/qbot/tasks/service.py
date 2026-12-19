@@ -23,7 +23,7 @@ from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
 from qbot.tasks import events
-from qbot.tasks.prompt import DEFAULT_MODEL, system_prompt
+from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable
 
 log = logging.getLogger("qbot.tasks")
@@ -175,7 +175,9 @@ class TaskService:
                 task_id=task_id,
                 thread_id=task_id,
                 text=text,
-                system_prompt=system_prompt(self._clock()),
+                system_prompt=system_prompt(
+                    self._clock(), area_prompt_parts(self._database, task_id)
+                ),
                 model=self._model,
                 key=grant.key,
             )
