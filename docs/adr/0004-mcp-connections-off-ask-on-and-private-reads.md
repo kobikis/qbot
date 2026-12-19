@@ -49,3 +49,35 @@ whatever the agent does. The agent's own middleware only keeps the model's view 
   Subagent reaches its parent, also from Subagents running side by side. deepagents' default
   general-purpose Subagent is replaced by qbot's own, which carries qbot's middleware in the
   main agent's order: private reads, Skills, then the Facts.
+
+## Amendment (qbot#16): MCP runs in the app, behind the gateway
+
+The agent is assumed hijacked (ADR-0001), so it never holds a connection's token or an address it
+could call. qbot's MCP client runs in the app (`qbot.mcp`), not in the agent: the agent sees each
+usable tool as a gateway tool named `<connection>__<tool>` and calls it through the gateway like
+any other. There is no MCP client on the agent's side (no LangChain MCP adapter).
+
+- **Where qbot connects.** Streamable HTTP over HTTPS, to the public internet only: never this
+  Mac, the local network, the tailnet or Docker. The name is resolved and every address checked
+  before connecting, to the address checked; no redirect is followed and no proxy used. The same
+  holds for every URL the sign-in metadata names.
+- **Sign-in.** OAuth as MCP specifies it (protected-resource metadata, then the authorization
+  server's; dynamic client registration where offered, else a pasted client ID and secret; PKCE
+  and the resource indicator), or a header token. Tokens live in the Keychain only and are added
+  to requests by the app; Remove deletes them. The redirect lands on a UI page, which hands the
+  code to the app under the Owner's session.
+- **What is offered.** Only a signed-in connection's tools that are Ask or On, reviewed, and whose
+  name and schema fit a model tool. The Owner's review pins the definition (name, description,
+  schema, hints). Before each call the app lists the tools again; a definition that differs from
+  the pinned one is not called, the model is told so, and the card shows it changed until the
+  Owner reviews it. A changed action that was On goes back to Ask on review.
+- **Ask calls** are Proposals (ADR-0003 amendment) of the kind "MCP call", showing the connection,
+  its host, the tool and the arguments exactly as they will be sent. An approval is bound to the
+  connection and to the definition the Owner reviewed, so it doesn't carry to a connection added
+  again under the same name, or to a tool the server changed since.
+- **Untrusted text.** A tool's description (cut to 1,000 characters), its schema and every answer
+  are the server's own words: the agent gets them marked as such, the answer capped; the Owner
+  sees them as plain text. Content that isn't text is named, not passed on.
+- **Closing.** Every MCP tool is a private read held by its connection's operator, and marks the
+  Task as having read external content; each is an outbound tool of that operator, open after
+  another operator's read only if the Owner let the connection receive what qbot read.

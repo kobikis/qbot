@@ -1,0 +1,148 @@
+/**
+ * MCP connections as /api/mcp sends them (qbot.mcp.routes, qbot#16), and the words Settings →
+ * Connections builds from them. Everything a server wrote (a description, a schema) is shown as
+ * plain text.
+ */
+
+export type Switch = "off" | "ask" | "on";
+export type Kind = "read" | "action";
+export type SignIn = "none" | "header-token" | "oauth";
+export type Review = "new" | "changed" | "gone";
+
+export interface ToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly kind: Kind;
+}
+
+export interface McpTool {
+  readonly name: string;
+  /** The name the model calls it by. */
+  readonly modelName: string;
+  readonly switch: Switch;
+  readonly kind: Kind;
+  /** What the server says it is; the Owner may have relabelled it. */
+  readonly serverKind: Kind;
+  readonly relabelled: boolean;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly review: Review | null;
+  /** For a changed tool: what the Owner reviewed before. */
+  readonly was: ToolDefinition | null;
+  readonly unusable: string | null;
+  /** Sent back with a switch or a review, so it's set on what the page showed. */
+  readonly version: string;
+  /** For an action: the warning shown before it goes On. */
+  readonly onWarning: string | null;
+}
+
+export interface McpConnection {
+  readonly name: string;
+  readonly url: string;
+  readonly host: string;
+  readonly signIn: SignIn;
+  readonly header: string | null;
+  readonly operator: string;
+  readonly sameOperator: readonly string[];
+  readonly mayReceiveReads: boolean;
+  readonly status: "connected" | "not-connected" | "needs-attention";
+  readonly problem: string | null;
+  readonly signedIn: boolean;
+  readonly oauthIssuer: string | null;
+  readonly signInProblem: string | null;
+  readonly checkedAt: string | null;
+  readonly tools: readonly McpTool[];
+}
+
+export interface OfficialServer {
+  readonly id: string;
+  readonly name: string;
+  readonly vendor: string;
+  readonly url: string;
+  readonly signIn: SignIn;
+  readonly note: string;
+}
+
+export interface McpPage {
+  readonly connections: readonly McpConnection[];
+  readonly official: readonly OfficialServer[];
+  readonly redirectUri: string;
+}
+
+export interface SignInFinished {
+  readonly name: string;
+  readonly outcome: string;
+  readonly words: string;
+}
+
+export const SWITCH_CHOICES: readonly { value: Switch; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "ask", label: "Ask" },
+  { value: "on", label: "On" },
+];
+
+export const SIGN_IN_LABELS: Record<SignIn, string> = {
+  oauth: "OAuth",
+  "header-token": "Header token",
+  none: "None",
+};
+
+export const STATUS_LABELS: Record<McpConnection["status"], string> = {
+  connected: "Connected",
+  "not-connected": "Not connected",
+  "needs-attention": "Needs attention",
+};
+
+export const REVIEW_LABELS: Record<Review, string> = {
+  new: "New",
+  changed: "Changed",
+  gone: "Gone",
+};
+
+/** The name rule, as qbot.mcp.definitions checks it. */
+export const CONNECTION_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const CONNECTION_NAME_LIMIT = 24;
+
+export function connectionNameProblem(name: string): string | undefined {
+  if (name === "") return undefined;
+  if (name.length > CONNECTION_NAME_LIMIT || !CONNECTION_NAME.test(name)) {
+    return `Lowercase letters, digits and single hyphens, at most ${CONNECTION_NAME_LIMIT}, starting with a letter.`;
+  }
+  return undefined;
+}
+
+/** What the card says about the tools waiting for the Owner, if any. */
+export function waitingSummary(connection: McpConnection): string | undefined {
+  const waiting = connection.tools.filter((tool) => tool.review !== null && tool.review !== "gone");
+  if (waiting.length === 0) return undefined;
+  return waiting.length === 1 ? "1 tool waits for your review." : `${waiting.length} tools wait for your review.`;
+}
+
+/** The reads still short of On: what "Allow all reads" switches (one not yet reviewed still waits). */
+export function readsToAllow(connection: McpConnection): readonly McpTool[] {
+  return connection.tools.filter((tool) => tool.kind === "read" && tool.switch !== "on" && tool.review !== "gone" && tool.unusable === null);
+}
+
+/** The schema as plain text, for the card. */
+export function schemaText(schema: Record<string, unknown>): string {
+  return JSON.stringify(schema, null, 2);
+}
+
+/** The fields an authorization server sent back to /settings/connections/signed-in. */
+export function signInReturn(search: string): Record<string, string> | undefined {
+  const query = new URLSearchParams(search);
+  const state = query.get("state");
+  if (state === null) return undefined;
+  const fields: Record<string, string> = { state };
+  for (const [from, to] of [
+    ["code", "code"],
+    ["error", "error"],
+    ["error_description", "errorDescription"],
+    ["iss", "iss"],
+  ] as const) {
+    const value = query.get(from);
+    if (value !== null) fields[to] = value;
+  }
+  return fields;
+}

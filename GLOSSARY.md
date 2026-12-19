@@ -87,3 +87,15 @@ _Avoid_: Taint, sensitive read
 **Operator**:
 Whoever runs the server an app's tools talk to, such as Google for both Gmail and Calendar. A private read from one app doesn't close the tools of another app with the same operator.
 _Avoid_: Provider, vendor, host
+
+**Connection**:
+An app the Owner lets qbot use through its MCP server, added in Settings → Connections with its own sign-in. Removing one forgets its sign-in.
+_Avoid_: Integration, plugin, hub
+
+**Off / Ask / On**:
+What qbot may do with one tool of a Connection: not see it, propose each call in the Inbox, or call it without asking. Every tool starts at Ask, and one the server changed or added waits for the Owner's review before qbot uses it again.
+_Avoid_: Disabled / approval / enabled, permission level
+
+**Read / Action**:
+A read only looks things up, as the app itself says of the tool; every other tool is an action, which can send, change or delete. The Owner may relabel a tool. An action goes On only past a warning.
+_Avoid_: Safe tool, write tool
