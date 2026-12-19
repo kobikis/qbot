@@ -339,7 +339,7 @@ class TaskService:
         """A Task qbot answers itself, with no model (a Watch's notice): done at once, in a
         Conversation of its own, its answer plain text. The agent plays no part, so it works
         while the agent is down. `then(db, task_id)` writes what goes with it, as for `start`;
-        the end-of-Task hooks run as for any Task."""
+        the end-of-Task hooks run in the same transaction, as for any Task."""
         task_id = uuid.uuid4().hex
         now = timestamp(self._clock())
         async with self._database.transaction() as db:
@@ -352,7 +352,7 @@ class TaskService:
             )
             if then is not None:
                 then(db, task_id)
-        await task_ended(self._database, self._clock(), task_id, "done")
+            task_ended(db, self._clock(), task_id, "done")
         self._notify(task_id)
         view = self.get(task_id)
         if view is None:
@@ -490,12 +490,15 @@ class TaskService:
         status = "done" if answer is not None else "failed"
         self._calls.pop(task_id, None)
         self._files.pop(task_id, None)
-        await self._update(
-            task_id,
-            "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
-            (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
-        )
-        await task_ended(self._database, self._clock(), task_id, status)
+        async with self._database.transaction() as db:
+            db.execute(
+                "UPDATE tasks SET status = ?, answer = ?, failure = ?, lines = ?, ended_at = ? "
+                "WHERE id = ?",
+                (status, answer, failure, json.dumps(lines), timestamp(self._clock()), task_id),
+            )
+            # With the end, so whoever sees it end sees what the areas did then too.
+            task_ended(db, self._clock(), task_id, status)
+        self._notify(task_id)
         with self._database.read() as db:
             conversation_id = conversations.of_task(db, task_id)
         if conversation_id is not None and not self._closing:

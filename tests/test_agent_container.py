@@ -108,15 +108,18 @@ class Containers:
         )
 
 
-def _ended(client: TestClient, task_id: str) -> dict[str, object]:
+def _ended(
+    client: TestClient, task_id: str, settled: tuple[str, ...] = ("queued", "done", "failed")
+) -> dict[str, object]:
+    """The Task once its status is one of `settled`."""
     for _ in range(500):
         view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
+        if view["status"] in settled:
             return view
         import time
 
         time.sleep(0.01)
-    raise AssertionError("The Task didn't end.")
+    raise AssertionError(f"The Task didn't get to {settled}.")
 
 
 def _task(
@@ -124,8 +127,9 @@ def _task(
     authenticator: SoftAuthenticator,
     containers: Containers,
     store: MemorySecretStore | None = None,
+    settled: tuple[str, ...] = ("queued", "done", "failed"),
 ) -> dict[str, object]:
-    return _task_and_agent(settings, authenticator, containers, store)[0]
+    return _task_and_agent(settings, authenticator, containers, store, settled)[0]
 
 
 def _task_and_agent(
@@ -133,6 +137,7 @@ def _task_and_agent(
     authenticator: SoftAuthenticator,
     containers: Containers,
     store: MemorySecretStore | None = None,
+    settled: tuple[str, ...] = ("queued", "done", "failed"),
 ) -> tuple[dict[str, object], dict[str, object]]:
     """The Task once it ended or queued, and the agent's status (`GET /api/agent`) then."""
     with local_client(
@@ -140,7 +145,7 @@ def _task_and_agent(
     ) as client:
         register_owner(client, authenticator)
         asked = client.post("/api/tasks", json={"text": "What's on today?"}).json()
-        return _ended(client, asked["id"]), client.get("/api/agent").json()
+        return _ended(client, asked["id"], settled), client.get("/api/agent").json()
 
 
 def test_the_agent_process_has_no_secret_in_its_env_arguments_or_files(
@@ -340,7 +345,8 @@ def test_a_container_that_dies_mid_task_is_started_again_to_resume_it(
         return process
 
     containers.spawn = spawn  # pyright: ignore[reportAttributeAccessIssue]
-    view = _task(settings, authenticator, containers)
+    # Queued for a moment between the two containers ("restarting"): wait for the answer.
+    view = _task(settings, authenticator, containers, settled=("done", "failed"))
 
     assert view["answer"] == "Done."
     first, again = (TaskRequest.model_validate_json(p.stdin) for p in containers.processes)

@@ -77,6 +77,12 @@ NOT_APPROVED = (
     "{tool} only runs once the Owner approves it in the Inbox, and only as approved. "
     "Call it as proposed and wait for the Owner's decision."
 )
+# A tool that failed inside qbot: nothing it did was saved (its transaction rolled back).
+TOOL_FAILED = (
+    "{tool} failed inside qbot, so nothing it did was saved. Don't call it again in this Task; "
+    "say in your answer that it failed."
+)
+TOOL_FAILED_LINE = "{tool} failed inside qbot: nothing it did was saved"
 MAX_JSON_BYTES = 40 * 1024 * 1024
 DEFAULT_GATEWAY_PORT = 3180
 
@@ -401,26 +407,44 @@ class Gateway:
                 private_reads.record(db, grant, tool)
             return private_reads.sources(db, grant)
 
-        result: ToolResult
-        if inspect.iscoroutinefunction(tool.run):
-            # Never holding the write lock across its awaits (`qbot.gateway.tools`).
-            async with self.database.transaction() as db:
-                allowed_and_counted(db)
-            with self.database.read() as db:
-                result = await tool.run(context(db), arguments)
-            async with self.database.transaction() as db:
-                read = read_after(db)
-        else:
-
-            def run_sync() -> tuple[ToolResult, set[str]]:
-                with self.database.connect() as db:
+        async def run() -> tuple[ToolResult, set[str]]:
+            result: ToolResult
+            read: set[str]
+            if inspect.iscoroutinefunction(tool.run):
+                # Never holding the write lock across its awaits (`qbot.gateway.tools`).
+                async with self.database.transaction() as db:
                     allowed_and_counted(db)
-                    outcome = tool.run(context(db), arguments)
-                    if isinstance(outcome, Awaitable):
-                        raise TypeError(f"Gateway tool {tool.name} awaits: make it `async def`.")
-                    return outcome, read_after(db)
+                with self.database.read() as db:
+                    result = await tool.run(context(db), arguments)
+                async with self.database.transaction() as db:
+                    read = read_after(db)
+            else:
 
-            result, read = await asyncio.to_thread(run_sync)
+                def run_sync() -> tuple[ToolResult, set[str]]:
+                    with self.database.connect() as db:
+                        allowed_and_counted(db)
+                        outcome = tool.run(context(db), arguments)
+                        if isinstance(outcome, Awaitable):
+                            raise TypeError(
+                                f"Gateway tool {tool.name} awaits: make it `async def`."
+                            )
+                        return outcome, read_after(db)
+
+                result, read = await asyncio.to_thread(run_sync)
+            return result, read
+
+        try:
+            result, read = await run()
+        except Refused:
+            raise
+        except Exception:
+            # Never silent: the Owner sees it under the answer, the model is told, the log says
+            # why. Its transaction has rolled back.
+            log.exception("Task %s: gateway tool %s failed", grant.task_id, tool.name)
+            line = TOOL_FAILED_LINE.format(tool=tool.name)
+            if line not in grant.answer_lines:
+                grant.add_answer_line(line)
+            raise Refused(500, TOOL_FAILED.format(tool=tool.name)) from None
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]

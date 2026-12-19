@@ -10,6 +10,8 @@ through the loop), so both sit out the busy timeout and one fails.
 import asyncio
 import inspect
 import json
+import logging
+import os
 import sqlite3
 import threading
 import time
@@ -24,12 +26,14 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 
+import qbot.db as db_module
 from qbot.agent.protocol import GATEWAY_URL
 from qbot.db import BlockingOnTheEventLoop, Database
 from qbot.deps import get_db
-from qbot.gateway import Gateway
+from qbot.gateway import TOOL_FAILED, TOOL_FAILED_LINE, Gateway
 from qbot.gateway.tools import GatewayTool, ToolContext, ToolInput, ToolRegistry, ToolResult
 from qbot.settings import Settings
+from qbot.tasks import ended
 from support.agents import LinesRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -278,3 +282,152 @@ async def test_a_sync_tool_runs_off_the_event_loop_in_its_own_transaction(
     assert ran_on != [threading.current_thread()]
     with gateway.database.read() as db:
         assert db.execute("SELECT COUNT(*) FROM mine").fetchone()[0] == 1
+
+
+@pytest.mark.anyio
+async def test_many_writers_waiting_at_once_never_starve_the_one_holding_the_lock(
+    settings: Settings,
+) -> None:
+    """More writers wait than the event loop has worker threads (a small CI machine has few):
+    the one holding the lock still commits, so they all get their turn, none "locked"."""
+    database = Database(settings.db_path)
+    database.migrate()
+    # Twice the worker threads asyncio's default executor has (`asyncio.to_thread`).
+    waiters = min(32, (os.cpu_count() or 1) + 4) * 2
+
+    async def write(n: int) -> None:
+        async with database.transaction() as db:
+            db.execute("INSERT INTO secrets (name, updated_at) VALUES (?, 'x')", (f"s{n}",))
+
+    started = time.monotonic()
+    async with database.transaction() as db:
+        jobs = [asyncio.create_task(write(n)) for n in range(waiters)]
+        await asyncio.sleep(0.3)  # Every worker thread is now waiting for the lock.
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES ('first', 'x')")
+    await asyncio.gather(*jobs)
+
+    assert time.monotonic() - started < 4
+    with database.read() as db:
+        assert db.execute("SELECT COUNT(*) FROM secrets").fetchone()[0] == waiters + 1
+
+
+def test_a_long_hold_of_the_write_lock_is_logged_with_who_held_it(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(db_module, "SLOW_LOCK_SECONDS", 0.05)
+    database = Database(settings.db_path)
+    database.migrate()
+
+    def other_writer() -> None:
+        with database.connect() as other:
+            other.execute("INSERT INTO secrets (name, updated_at) VALUES ('b', 'x')")
+
+    other = threading.Thread(target=other_writer)
+    with caplog.at_level(logging.WARNING, logger="qbot.db"), database.connect() as db:
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES ('a', 'x')")
+        other.start()
+        time.sleep(0.2)
+    other.join(5)
+
+    words = caplog.text
+    assert "test_db_locking.py" in words
+    assert (
+        "test_a_long_hold_of_the_write_lock_is_logged_with_who_held_it held the write lock for"
+        in words
+    )
+    assert "other_writer waited" in words
+
+
+@pytest.mark.anyio
+async def test_a_tool_whose_write_fails_says_so_under_the_answer_and_in_the_log(
+    settings: Settings, secret_store: MemorySecretStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A write that fails (the database stayed locked, say) is rolled back: the Owner is told,
+    the model is told, and the log has why. Never a silent loss."""
+
+    def fails(ctx: ToolContext, _: _Nothing) -> ToolResult:
+        ctx.db.execute("CREATE TABLE IF NOT EXISTS mine (n INTEGER)")
+        ctx.db.execute("INSERT INTO mine VALUES (1)")
+        raise sqlite3.OperationalError("database is locked")
+
+    tool = GatewayTool(
+        name="failing_tool",
+        description="Fails.",
+        step="Failing",
+        input=_Nothing,
+        run=fails,
+        max_calls_per_task=1,
+    )
+    gateway = make_gateway(settings, secret_store, tools=ToolRegistry([tool]))
+    grant = open_task(gateway)
+    transport = httpx.ASGITransport(
+        app=gateway.app, client=("127.0.0.1", 40000), raise_app_exceptions=False
+    )
+
+    with caplog.at_level(logging.ERROR):
+        async with httpx.AsyncClient(transport=transport, base_url=GATEWAY_URL) as agent:
+            response = await agent.post(
+                "/tools/call",
+                json={"name": "failing_tool", "arguments": {}},
+                headers={"authorization": f"Bearer {grant.key}"},
+            )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == TOOL_FAILED.format(tool="failing_tool")
+    assert grant.answer_lines == [TOOL_FAILED_LINE.format(tool="failing_tool")]
+    assert "database is locked" in caplog.text
+    with gateway.database.read() as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE name = 'mine'").fetchone() is None
+
+
+def test_a_task_is_seen_ended_only_once_what_areas_do_at_its_end_is_written(
+    settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Surface delivers when it sees a Task end (its answer, then a Skill offer an area made
+    at its end): what areas write then is there already, or the Surface would miss it, however
+    long another writer keeps the lock just then."""
+
+    def hook(db: sqlite3.Connection, now: Any, task_id: str, status: str) -> None:
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES (?, 'x')", (f"end-{task_id}",))
+
+    def failing_hook(db: sqlite3.Connection, now: Any, task_id: str, status: str) -> None:
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES ('half-done', 'x')")
+        raise RuntimeError("an area's bug")
+
+    monkeypatch.setattr(ended, "_hooks", lambda: [failing_hook, hook])
+    runner = LinesRunner([json.dumps({"type": "answer", "text": "Here."})])
+    with local_client(settings, agent_runner=lambda _: runner) as client:
+        register_owner(client, authenticator)
+        app: Any = client.app
+        database: Database = app.state.database
+        tasks = app.state.tasks
+        notify = tasks._notify
+        others: list[threading.Thread] = []
+
+        def another_writer(got: threading.Event) -> None:
+            with database.connect():
+                got.set()
+                time.sleep(0.4)
+
+        def notify_then_someone_writes(task_id: str) -> None:
+            notify(task_id)
+            with database.read() as db:
+                status = db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if status is not None and status[0] != "working" and not others:
+                got = threading.Event()
+                others.append(threading.Thread(target=another_writer, args=(got,)))
+                others[0].start()
+                got.wait(5)
+
+        tasks._notify = notify_then_someone_writes
+        task_id = client.post("/api/tasks", json={"text": "Hi"}).json()["id"]
+        deadline = time.monotonic() + 10
+        while client.get(f"/api/tasks/{task_id}").json()["status"] == "working":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        with database.read() as db:
+            names = {row[0] for row in db.execute("SELECT name FROM secrets")}
+        others[0].join(5)
+
+    assert f"end-{task_id}" in names
+    assert "half-done" not in names  # A failing hook leaves nothing, and the others still run.

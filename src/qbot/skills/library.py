@@ -122,13 +122,6 @@ def library_root(data_dir: Path) -> Path:
     return data_dir / "skills"
 
 
-def begin_write(db: sqlite3.Connection) -> None:
-    """Takes the database's write lock before reading what a write depends on: a transaction
-    that has read can't write once another connection has committed (it fails at once as
-    "database is locked"), but one whose first statement writes waits for the lock instead."""
-    db.execute("UPDATE skills SET name = name WHERE 0")
-
-
 def root_of(db: sqlite3.Connection) -> Path:
     """The library's folder, from a connection to the data dir's database (for code that only
     has a connection, such as a gateway tool)."""
@@ -316,7 +309,6 @@ def add(
 ) -> SkillView:
     """Checks and adds a Skill: its files to the library's folder, its row (`enabled`) to the
     database. With `reviewed`, only if the files are still the version the Owner reviewed."""
-    begin_write(db)
     checked = check_files(db, files)
     review = checked.review
     if reviewed is not None and reviewed != review.version:
@@ -445,7 +437,6 @@ def read_for_agent(
 ) -> str:
     """One file of an enabled, intact Skill, for a Task's agent; records that the Task used the
     Skill. `SkillRefused` (NOT_GIVEN) otherwise."""
-    begin_write(db)
     row = db.execute("SELECT * FROM skills WHERE name = ? AND enabled = 1", (name,)).fetchone()
     files = _on_disk(root, name) if row is not None else None
     if row is None or files is None or content_hash(files) != row["version"]:

@@ -44,7 +44,8 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
   - Every write transaction takes the write lock when it begins (`BEGIN IMMEDIATE`), so it waits for other writers instead of failing.
   - Sync code (a `def` route, a worker thread) writes with `DbDep` or `with database.connect()`.
   - Async code never waits for the lock on the event loop: it writes in `async with database.transaction()`, reads with `database.read()`, or calls sync code through a worker thread. `connect()` raises on the loop, and an `async def` route can't take `DbDep` (`tests/test_db_locking.py`).
-  - A gateway tool's sync `run` gets a write transaction in a worker thread. An async `run` gets a read-only `ctx.db` and writes in its own short `transaction()`, never across a slow await.
+  - A gateway tool's sync `run` gets a write transaction in a worker thread. An async `run` gets a read-only `ctx.db` and writes in its own short `transaction()`, never across a slow await. A tool that raises is rolled back and reported (a line under the answer, the model told, the log), never silent.
+  - Giving the lock back never needs a worker thread (those may all be waiting for the lock). `qbot.db` logs any transaction that holds or waits for the lock over `SLOW_LOCK_SECONDS`, naming where it began: read that first when "database is locked" shows up.
 - When the agent is down, Tasks queue and a Task in flight resumes once (`qbot.tasks.service`). A Playwright spec that disturbs the whole app (the agent going down) is a `web/e2e/*.after.spec.ts`, run after every other spec.
 - Work the app does on its own clock (Schedules' runs, Watch checks) is a **timer job**: `src/qbot/<area>/timer_jobs.py` exporting `jobs = [TimerJob(...)]` (see `qbot.timer`). Tests tick it with a `FakeClock`.
 - Words the app answers itself in chat, with no model (`schedule …`, `schedules`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands` (see `qbot.chat_commands`).

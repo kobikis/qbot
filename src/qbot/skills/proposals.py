@@ -250,7 +250,6 @@ def suggest_after_run(db: sqlite3.Connection, now: datetime, task_id: str) -> No
     """After a Task answered: if it is a Schedule's 5th answered run (or later) and the Schedule
     has had no suggestion, reads no Skill and asks for none, offers under it to save the
     Schedule's request as a Skill."""
-    library.begin_write(db)
     run = schedules.run_of(db, task_id)
     if run is None or not schedules.exists(db, run.schedule):
         return
