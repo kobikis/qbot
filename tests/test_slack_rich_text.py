@@ -131,7 +131,9 @@ class TestTheAgentsMarkdown:
     def test_keeps_amp_as_the_agent_wrote_it_and_links_bare_addresses(self) -> None:
         assert rich_text("Tom &amp; Jerry at https://x.example/a_b.", "markdown")["elements"] == [
             section(
-                text("Tom &amp; Jerry at "), {"type": "link", "url": "https://x.example/a_b"}, text(".")
+                text("Tom &amp; Jerry at "),
+                {"type": "link", "url": "https://x.example/a_b"},
+                text("."),
             )
         ]
 
@@ -201,9 +203,7 @@ def test_a_markdown_table_becomes_a_table_block_between_the_words_around_it() ->
         },
         {
             "type": "rich_text",
-            "elements": [
-                section(text("Cheapest is "), text("Google Flights", bold), text("."))
-            ],
+            "elements": [section(text("Cheapest is "), text("Google Flights", bold), text("."))],
         },
     ]
 
@@ -223,7 +223,8 @@ class TestATableSlackCantShowAsATable:
         [
             "| n |\n|---|\n" + "\n".join(f"| {n} |" for n in range(100)),
             "|" + " c |" * 21 + "\n|" + "---|" * 21 + "\n|" + " 1 |" * 21,
-            "| a | b |\n|---|---|\n" + "\n".join(f"| {'x' * 100} | {'y' * 100} |" for _ in range(51)),
+            "| a | b |\n|---|---|\n"
+            + "\n".join(f"| {'x' * 100} | {'y' * 100} |" for _ in range(51)),
         ],
         ids=["101 rows", "21 columns", "over 10,000 characters"],
     )

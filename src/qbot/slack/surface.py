@@ -23,9 +23,11 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
@@ -76,7 +78,7 @@ class Where:
         return json.dumps(fields, separators=(",", ":"))
 
     @staticmethod
-    def of(place: str) -> "Where":
+    def of(place: str) -> Where:
         fields = json.loads(place)
         return Where(channel=str(fields["channel"]), thread_ts=fields.get("thread_ts"))
 
@@ -121,6 +123,7 @@ class SlackSurface:
         for follower in self._followers:
             follower.cancel()
         await asyncio.gather(*self._followers, return_exceptions=True)
+        await self.delivery.aclose()
 
     async def deliver(self) -> None:
         await self.delivery.deliver()
@@ -155,14 +158,14 @@ class SlackSurface:
         if claim is not None:
             await self._claim(user, claim.group(1), direct, where)
             return
-        owner = await asyncio.to_thread(self._owner)
+        owner = self._owner()
         if owner is None or user != owner:
             await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
             return
         await self._from_owner(said, where, direct=direct, in_thread=thread_ts is not None)
 
     def _owner(self) -> str | None:
-        with self._database.connect() as db:
+        with self._database.read() as db:
             return owners.owner(db, "slack")
 
     async def _claim(self, user: str | None, code: str, direct: bool, where: Where) -> None:
@@ -178,16 +181,13 @@ class SlackSurface:
             outcome = self._claims.attempt(code)
             claimed = outcome == "ok"
         if claimed and user is not None:
-            await asyncio.to_thread(self._set_owner, user)
+            async with self._database.transaction() as db:
+                owners.set_owner(db, "slack", user, self._clock())
             self.claim_refusal = None
         else:
             self.claim_refusal = CLAIM_REFUSALS.get(outcome, CLAIM_REFUSALS["none"])
             log.warning("Slack claim refused: %s", self.claim_refusal)
         await self._post(where, render.words(render.CLAIMED if claimed else render.CLAIM_REFUSED))
-
-    def _set_owner(self, user: str) -> None:
-        with self._database.connect() as db:
-            owners.set_owner(db, "slack", user, self._clock())
 
     async def _from_owner(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> None:
         if (asked := parse_save_as_skill(text)) is not None:
@@ -240,7 +240,7 @@ class SlackSurface:
         if direct:
             await self._post(where, rendered)
             return
-        owner = await asyncio.to_thread(self._owner)
+        owner = self._owner()
         if owner is None:
             return
         await self._post(Where(channel=owner), rendered)
@@ -249,25 +249,33 @@ class SlackSurface:
     # --- Tasks ---
 
     async def _ask(self, text: str, where: Where) -> None:
-        assert where.thread_ts is not None
-        key = _thread_key(where.channel, where.thread_ts)
-        conversation = await asyncio.to_thread(self._conversation, key)
+        """A Task for the Owner's message; `where` is always in a thread (the message's own)."""
+        key = _thread_key(where.channel, where.thread_ts or "")
+        with self._database.read() as db:
+            conversation = places.conversation_for(db, "slack", key)
+        record = self._recorder(where, key)
         try:
-            view = self._tasks.start(text, conversation_id=conversation)
+            view = await self._tasks.start(text, conversation_id=conversation, then=record)
         except UnknownConversation:
-            view = self._tasks.start(text)
-        await asyncio.to_thread(self._record, view, where, key)
+            view = await self._tasks.start(text, then=record)
         await self._follow(view, where)
 
-    def _conversation(self, key: str) -> str | None:
-        with self._database.connect() as db:
-            return places.conversation_for(db, "slack", key)
+    def _recorder(self, where: Where, key: str | None) -> Callable[[sqlite3.Connection, str], None]:
+        """What a Task started here writes with it: where it answers, and (asked in a thread)
+        that the thread continues its Conversation."""
 
-    def _record(self, view: TaskView, where: Where, key: str | None) -> None:
-        with self._database.connect() as db:
+        def record(db: sqlite3.Connection, task_id: str) -> None:
+            places.record_task(db, "slack", task_id, where.place, self._clock())
+            conversation = conversations.of_task(db, task_id)
+            if key is not None and conversation is not None:
+                places.remember_thread(db, "slack", key, conversation, self._clock())
+
+        return record
+
+    async def _record(self, view: TaskView, where: Where) -> None:
+        """A Task started for the Owner elsewhere (a Skill draft) answers here."""
+        async with self._database.transaction() as db:
             places.record_task(db, "slack", view.id, where.place, self._clock())
-            if key is not None and view.conversationId is not None:
-                places.remember_thread(db, "slack", key, view.conversationId, self._clock())
 
     async def _follow(self, view: TaskView, where: Where) -> None:
         """Posts the Task's progress message, and follows it in the background."""
@@ -330,10 +338,19 @@ class SlackSurface:
             posted = await self._slack.post_message(where.message(render.answer(item.task)))
             if where.thread_ts is None and item.task.conversationId is not None:
                 # An answer posted on its own starts a thread: a reply there continues it.
-                await asyncio.to_thread(self._remember_answer, posted, item.task.conversationId)
+                async with self._database.transaction() as db:
+                    places.remember_thread(
+                        db,
+                        "slack",
+                        _thread_key(posted.channel, posted.ts),
+                        item.task.conversationId,
+                        self._clock(),
+                    )
             return _message_id(posted)
-        rendered = render.proposal(item.proposal) if isinstance(item, ProposalOut) else (
-            render.offer(item.offer)
+        rendered = (
+            render.proposal(item.proposal)
+            if isinstance(item, ProposalOut)
+            else (render.offer(item.offer))
         )
         if item.message is not None:
             channel, _, ts = item.message.partition(":")
@@ -342,18 +359,16 @@ class SlackSurface:
                 SlackMessage(channel=channel, ts=ts, text=text, blocks=blocks)
             )
             return item.message
+        if isinstance(item, OfferOut) and where.thread_ts is None and item.under:
+            # An offer goes under the answer it is about, which started a thread of its own.
+            channel, _, ts = item.under.partition(":")
+            where = Where(channel=channel, thread_ts=ts)
         return _message_id(await self._slack.post_message(where.message(rendered)))
-
-    def _remember_answer(self, posted: Posted, conversation_id: str) -> None:
-        with self._database.connect() as db:
-            places.remember_thread(
-                db, "slack", _thread_key(posted.channel, posted.ts), conversation_id, self._clock()
-            )
 
     # --- Save as skill ---
 
     async def _save_as_skill(self, asked: Any, where: Where, in_thread: bool) -> None:
-        conversation = await asyncio.to_thread(self._latest_conversation, where, in_thread)
+        conversation = self._latest_conversation(where, in_thread)
         try:
             draft = await actions.save_as_skill(self._database, self._tasks, conversation, asked)
         except ActionRefused as refused:
@@ -362,13 +377,13 @@ class SlackSurface:
         if draft is None:
             await self._post(where, render.mrkdwn(render.NO_ANSWER_TO_SAVE))
             return
-        await asyncio.to_thread(self._record, draft, where, None)
+        await self._record(draft, where)
         await self._follow(draft, where)
 
     def _latest_conversation(self, where: Where, in_thread: bool) -> str | None:
         """The Conversation `save as skill` is about: the thread's, or at a DM's top level, that
         of the latest Task asked in it."""
-        with self._database.connect() as db:
+        with self._database.read() as db:
             if in_thread and where.thread_ts is not None:
                 return places.conversation_for(
                     db, "slack", _thread_key(where.channel, where.thread_ts)
@@ -385,29 +400,35 @@ class SlackSurface:
 
     async def on_block_actions(self, payload: dict[str, Any]) -> None:
         """A click on one of qbot's buttons (an `interactive` `block_actions` payload)."""
-        user = (payload.get("user") or {}).get("id")
-        channel = (payload.get("channel") or {}).get("id") or (
-            payload.get("container") or {}
-        ).get("channel_id")
-        message = payload.get("message") or {}
-        if not isinstance(channel, str):
+        user = _text(payload, "user", "id")
+        channel = _text(payload, "channel", "id") or _text(payload, "container", "channel_id")
+        if channel is None:
             return
-        clicked = Posted(channel=channel, ts=message.get("ts", "")) if message.get("ts") else None
-        where = Where(channel=channel, thread_ts=message.get("thread_ts") or message.get("ts"))
-        owner = await asyncio.to_thread(self._owner)
+        ts = _text(payload, "message", "ts")
+        clicked = Posted(channel=channel, ts=ts) if ts else None
+        where = Where(channel=channel, thread_ts=_text(payload, "message", "thread_ts") or ts)
+        owner = self._owner()
         if owner is None or user != owner:
             await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
             return
-        for action in payload.get("actions") or []:
-            action_id, value = action.get("action_id"), action.get("value")
-            if action_id not in render.ACTIONS or not isinstance(value, str):
+        actions: list[Any] = payload.get("actions") or []
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            clicked_action = cast(dict[str, Any], action)
+            action_id, value = clicked_action.get("action_id"), clicked_action.get("value")
+            if not isinstance(action_id, str) or action_id not in render.ACTIONS:
+                continue
+            if not isinstance(value, str):
                 continue
             try:
                 await self._click(action_id, value, where, clicked)
             except ActionRefused as refused:
                 await self._post(where, render.words(render.decision_refused(str(refused))))
 
-    async def _click(self, action_id: str, value: str, where: Where, clicked: Posted | None) -> None:
+    async def _click(
+        self, action_id: str, value: str, where: Where, clicked: Posted | None
+    ) -> None:
         if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_REJECT):
             await actions.decide_proposal(
                 self._database,
@@ -420,11 +441,15 @@ class SlackSurface:
             return
         if action_id in (render.OFFER_YES, render.OFFER_NO):
             decided = await actions.decide_offer(
-                self._database, self._tasks, self._clock, value, accept=action_id == render.OFFER_YES
+                self._database,
+                self._tasks,
+                self._clock,
+                value,
+                accept=action_id == render.OFFER_YES,
             )
             await self.deliver()
             if decided.draft is not None:
-                await asyncio.to_thread(self._record, decided.draft, where, None)
+                await self._record(decided.draft, where)
                 await self._follow(decided.draft, where)
             return
         if (change := render.TODO_ACTIONS.get(action_id)) is not None:
@@ -450,3 +475,12 @@ class SlackSurface:
         await self._slack.update_message(
             SlackMessage(channel=clicked.channel, ts=clicked.ts, text=text, blocks=blocks)
         )
+
+
+def _text(payload: dict[str, Any], key: str, field: str) -> str | None:
+    """`payload[key][field]` when it is a string."""
+    inner = payload.get(key)
+    if not isinstance(inner, dict):
+        return None
+    value = cast(dict[str, Any], inner).get(field)
+    return value if isinstance(value, str) and value else None

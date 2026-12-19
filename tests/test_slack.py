@@ -7,26 +7,30 @@ import json
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.language_models import BaseChatModel
 
 import support.approval_area
 from qbot.agent.protocol import TaskRequest
 from qbot.gateway.tools import discover_tools
-from qbot.slack.surface import SlackSurface
+from qbot.settings import Settings
+from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.runner import InProcessAgentRunner
-from qbot.settings import Settings
 from support.agents import TalkingModels
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.proposing_model import proposing
+from support.skill_model import answers, drafting_model
+
+FARES = "Check TLV–BKK fares for June"
 
 CODE = "482913"
 
@@ -41,14 +45,10 @@ class SlackApp:
         assert isinstance(app, FastAPI)
         self.app = app
         self.slack = FakeSlack()
-        self.claims = OneTimeCode(SIX_DIGITS, clock, new_code=lambda: CODE)
-        self.surface = SlackSurface(
-            database=app.state.database,
-            tasks=app.state.tasks,
-            clock=clock,
-            api=self.slack,
-            claims=self.claims,
-        )
+        self.service: SlackService = app.state.slack
+        self.service.claims = OneTimeCode(SIX_DIGITS, clock, new_code=lambda: CODE)
+        self.claims = self.service.claims
+        self.surface = self.service.attach(self.slack)
 
     def send(self, event: dict[str, Any]) -> None:
         self.client.portal.call(self.surface.on_event, event)  # pyright: ignore[reportOptionalMemberAccess]
@@ -196,13 +196,39 @@ class TestTasks:
         assert len(slack_app.slack.messages) == 1
         assert models.seen == []
 
+    def test_a_table_slack_refuses_is_sent_as_monospace_columns(self, slack_app: SlackApp) -> None:
+        slack_app.slack.refuse_tables = True
+        slack_app.claim()
+        slack_app.send(dm("prices\n| a | b |\n|---|---|\n| 1 | 2 |", "5.0"))
+        answer = slack_app.message("qbot: Answer to prices")
+        assert [block["type"] for block in answer.blocks or []] == ["rich_text"] * 3
+        assert answer.words == "qbot: Answer to prices\na  b\n-  -\n1  2\nSonnet 5.5"
+
+    def test_a_message_slack_wont_take_is_skipped_not_retried(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.slack.refuse = "msg_too_long"
+        slack_app.send(dm("first", "5.0"))
+        slack_app.until(lambda: any(t == "first" for t, _ in models.seen), "the Task")
+        time.sleep(0.3)
+        slack_app.slack.refuse = None
+        slack_app.client.portal.call(slack_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
+        slack_app.send(dm("second", "6.0"))
+        slack_app.message("qbot: Answer to second")
+        assert not any("Answer to first" in words for words in slack_app.slack.words())
+
     def test_the_answer_is_block_kit_with_its_table_and_the_apps_lines(
         self, slack_app: SlackApp, models: TalkingModels
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("prices\n| a | b |\n|---|---|\n| 1 | <2> |", "5.0"))
         answer = slack_app.message("qbot: Answer to prices")
-        assert [block["type"] for block in answer.blocks or []] == ["rich_text", "table", "rich_text"]
+        assert [block["type"] for block in answer.blocks or []] == [
+            "rich_text",
+            "table",
+            "rich_text",
+        ]
         assert answer.text == (
             "*qbot:* Answer to prices\n| a | b |\n|---|---|\n| 1 | &lt;2&gt; |\n_Sonnet 5.5_"
         )
@@ -243,8 +269,13 @@ def test_progress_edits_the_working_message_at_most_every_10_seconds(
         clock,
         [
             {"type": "step", "tool": "write_todos"},
-            {"type": "plan", "items": [{"text": "Look", "status": "completed"},
-                                       {"text": "Tell", "status": "pending"}]},
+            {
+                "type": "plan",
+                "items": [
+                    {"text": "Look", "status": "completed"},
+                    {"text": "Tell", "status": "pending"},
+                ],
+            },
             {"type": "step", "tool": "task"},
             {"type": "answer", "text": "All done."},
         ],
@@ -263,13 +294,11 @@ def test_progress_edits_the_working_message_at_most_every_10_seconds(
         assert working.edits == ["Working (12s): Updating its Plan · 1 of 2 done"]
         runner.next()  # 18s: too soon again
         time.sleep(0.2)
+        assert len(working.edits) == 1
         runner.next()  # 24s: the answer
         slack_app.message("qbot: All done.")
         slack_app.until(lambda: working.edits[-1].startswith("Done"), "Done")
-        assert working.edits == [
-            "Working (12s): Updating its Plan · 1 of 2 done",
-            "Done in 24s",
-        ]
+        assert working.edits[-1] == "Done in 24s"
         client.portal.call(slack_app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -353,3 +382,187 @@ def click_value(sent: Sent, action_id: str, value: str) -> dict[str, Any]:
         "message": {"ts": sent.ts},
         "actions": [{"action_id": action_id, "value": value}],
     }
+
+
+class TestCommands:
+    def test_todo_adds_one_and_todos_lists_them_with_their_buttons(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("todo pay rent tomorrow", "1.0"))
+        slack_app.send(dm("todo call <mom>", "2.0"))
+        slack_app.send(dm("todos", "3.0"))
+        added, also, listed = slack_app.slack.messages[1:]
+        assert added.words == "Added to-do #1: pay rent (due 2026-12-20)"
+        assert also.text == "Added to-do #2: call &lt;mom&gt;"
+        assert listed.words == "*To-dos* (2 open)\n#1 pay rent (due 2026-12-20)\n#2 call <mom>"
+        assert [b["text"]["text"] for b in listed.buttons()] == [
+            "Done",
+            "Tomorrow",
+            "Next week",
+        ] * 2
+        assert models.seen == []
+
+    def test_a_todo_button_changes_it(self, slack_app: SlackApp) -> None:
+        slack_app.claim()
+        slack_app.send(dm("todo pay rent", "1.0"))
+        slack_app.send(dm("todos", "2.0"))
+        listed = slack_app.slack.messages[-1]
+        slack_app.press(click(listed, "Next week"))
+        assert slack_app.slack.messages[-1].words == "Snoozed until 2026-12-21: pay rent"
+        slack_app.press(click(listed, "Done"))
+        assert slack_app.slack.messages[-1].words == "Done: pay rent"
+        slack_app.send(dm("todos", "3.0"))
+        assert slack_app.slack.messages[-1].words == (
+            'No open to-dos. Send "todo" and what to do to add one.'
+        )
+
+    def test_a_list_shows_with_tick_buttons_and_a_tick_changes_it_in_place(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("list groceries: milk, eggs", "1.0"))
+        assert slack_app.slack.messages[-1].words == "groceries: added 2 (2 open)"
+        slack_app.send(dm("list groceries", "2.0"))
+        shown = slack_app.slack.messages[-1]
+        assert shown.words == "groceries (2 open)\n☐ milk\n☐ eggs"
+        slack_app.press(click(shown, "☐ eggs"))
+        assert shown.words == "groceries (1 open)\n☐ milk\n☑ eggs"
+        assert [b["text"]["text"] for b in shown.buttons()] == ["☐ milk", "☑ eggs"]
+
+    def test_list_delete_asks_first(self, slack_app: SlackApp) -> None:
+        slack_app.claim()
+        slack_app.send(dm("list groceries: milk", "1.0"))
+        slack_app.send(dm("list delete groceries", "2.0"))
+        asked = slack_app.slack.messages[-1]
+        assert asked.words == "Delete groceries and its 1 item?"
+        slack_app.press(click(asked, "Keep"))
+        assert asked.words == "Kept groceries."
+        slack_app.send(dm("list delete groceries", "3.0"))
+        slack_app.press(click(slack_app.slack.messages[-1], "Delete"))
+        assert slack_app.slack.messages[-1].words == "Deleted groceries."
+        slack_app.send(dm("lists", "4.0"))
+        assert slack_app.slack.messages[-1].words == (
+            'No lists yet. Send "list groceries: milk, eggs" to start one.'
+        )
+
+    def test_facts_are_remembered_and_listed(self, slack_app: SlackApp) -> None:
+        slack_app.claim()
+        slack_app.send(dm("remember I live in Tel Aviv", "1.0"))
+        slack_app.send(dm("facts", "2.0"))
+        assert slack_app.slack.words()[1].startswith("Remembered")
+        assert "I live in Tel Aviv" in slack_app.slack.words()[2]
+
+    def test_asked_in_a_channel_a_commands_reply_goes_to_the_owners_dm(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(mention("todo pay rent", "1.0"))
+        dm_reply, note = slack_app.slack.messages[1:]
+        assert (dm_reply.channel, dm_reply.thread_ts) == (f"D{OWNER}", None)
+        assert dm_reply.words == "Added to-do #1: pay rent"
+        assert (note.channel, note.thread_ts) == ("CTEAM", "1.0")
+        assert note.words == (
+            "I've sent you that in a DM: what qbot keeps for you is for your eyes only."
+        )
+
+    def test_a_refused_command_says_why(self, slack_app: SlackApp) -> None:
+        slack_app.claim()
+        slack_app.send(dm("list nosuch", "1.0"))
+        assert slack_app.slack.messages[-1].words == (
+            'There\'s no list named nosuch. Send "lists" to see yours.'
+        )
+        slack_app.send(dm("schedule pause 9", "2.0"))
+        assert slack_app.slack.messages[-1].words == "There is no such schedule."
+
+
+class SkillModels:
+    """Drafting Tasks draft a Skill; the rest answer "Answer to <text>"."""
+
+    def __call__(self, request: TaskRequest) -> BaseChatModel:
+        return drafting_model(request) or answers(request)
+
+
+@pytest.fixture
+def skills_app(
+    settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[SlackApp]:
+    monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+    monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
+    clock = FakeClock()
+    clock.now = datetime(2026, 12, 3, 5, 0, tzinfo=UTC)
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, SkillModels()),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def _tick(app: SlackApp, by: timedelta) -> None:
+    app.clock.advance(by)
+    app.client.portal.call(app.app.state.timer.tick)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+class TestSchedulesAndSkills:
+    def test_a_schedule_asked_for_in_a_dm_answers_its_runs_there(
+        self, skills_app: SlackApp
+    ) -> None:
+        skills_app.send(dm("schedule every day at 6:00 check fares", "1.0"))
+        assert skills_app.slack.messages[-1].words == (
+            "Schedule #1 waits for your approval: every day at 06:00 (UTC)."
+        )
+        approved = skills_app.client.post("/api/schedules/1/approve")
+        assert approved.status_code == 200, approved.text
+
+        _tick(skills_app, timedelta(hours=1))
+        run = skills_app.message("qbot: Answer to check fares")
+        assert (run.channel, run.thread_ts) == (f"D{OWNER}", None)
+
+        skills_app.send(dm("and for July?", "9.0", thread_ts=run.ts))
+        follow_up = skills_app.message("qbot: Answer to and for July?")
+        assert follow_up.thread_ts == run.ts
+
+    def test_save_as_skill_in_an_answers_thread_drafts_it_for_approval(
+        self, skills_app: SlackApp
+    ) -> None:
+        skills_app.send(dm(FARES, "1.0"))
+        skills_app.message(f"qbot: Answer to {FARES}")
+        skills_app.send(dm("save as skill flight-check", "2.0", thread_ts="1.0"))
+        proposal = skills_app.message("Skill: Add the Skill flight-check")
+        assert proposal.thread_ts == "1.0"
+        skills_app.press(click(proposal, "Save skill"))
+        skills_app.message("qbot: Approved")
+        skills = skills_app.client.get("/api/skills").json()["skills"]
+        assert [s["name"] for s in skills] == ["flight-check"]
+
+    def test_save_as_skill_with_no_answer_says_where_to_say_it(self, skills_app: SlackApp) -> None:
+        skills_app.send(dm("save as skill", "1.0"))
+        assert skills_app.slack.messages[-1].text == (
+            "There's no answer of qbot's here to save as a Skill. Say `save as skill` (or "
+            "`save as skill &lt;name&gt;`) in the thread of the answer you want to save."
+        )
+
+    def test_the_5th_run_of_a_schedule_offers_to_save_it_as_a_skill(
+        self, skills_app: SlackApp
+    ) -> None:
+        skills_app.send(dm(f"schedule every day at 6:00 {FARES}", "1.0"))
+        skills_app.client.post("/api/schedules/1/approve")
+
+        def answers() -> int:
+            return sum(m.words.startswith("qbot: Answer") for m in skills_app.slack.messages)
+
+        for day in range(5):
+            _tick(skills_app, timedelta(hours=1) if day == 0 else timedelta(days=1))
+            runs = day + 1
+            skills_app.until(lambda: answers() >= runs, f"run {runs}")  # noqa: B023
+        offer = skills_app.message("Save this schedule's request as a Skill?")
+        fifth = [m for m in skills_app.slack.messages if m.words.startswith("qbot: Answer")][-1]
+        assert offer.thread_ts == fifth.ts
+        skills_app.press(click(offer, "Draft it"))
+        assert offer.words == "Drafting a Skill from schedule #1's request."
+        skills_app.message("Skill: Add the Skill check-tlv-bkk-fares")

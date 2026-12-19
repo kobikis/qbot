@@ -2,8 +2,9 @@
 Proposal or a Skill offer, change a to-do, tick or delete a List, save an answer as a Skill.
 
 Each returns what changed, or raises `ActionRefused` with the Owner's words. Call them on the
-event loop: the database work runs in a worker thread, and a decision that lets a Task go on
-starts it (`TaskService.after_decision`) as the Inbox page's does.
+event loop: their database work runs in a worker thread (qbot's one rule for the database), and
+a decision that lets a Task go on starts it (`TaskService.after_decision`) as the Inbox page's
+does.
 """
 
 import asyncio
@@ -43,7 +44,7 @@ async def decide_proposal(
         raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
     except inbox.AlreadyDecided as decided:
         raise ActionRefused(str(decided)) from None
-    tasks.after_decision(view.taskId)
+    await tasks.after_decision(view.taskId)
     return view
 
 
@@ -58,7 +59,7 @@ async def decide_offer(
     database: Database, tasks: TaskService, clock: Clock, offer_id: str, *, accept: bool
 ) -> OfferDecided:
     try:
-        decided = skills.decide_offer(database, tasks, clock(), offer_id, accept=accept)
+        decided = await skills.decide_offer(database, tasks, clock(), offer_id, accept=accept)
     except skills.OfferRefused as refused:
         raise ActionRefused(str(refused)) from None
     return OfferDecided(offer=decided.offer, draft=decided.task)
@@ -81,7 +82,11 @@ def todo_changed_words(todo: TodoView) -> str:
     """What a to-do button did: "Done: pay rent", "Snoozed until 2026-12-20: pay rent"."""
     if todo.status == "done":
         return f"Done: {todo.text}"
-    return todo.text if todo.snoozedUntil is None else f"Snoozed until {todo.snoozedUntil}: {todo.text}"
+    return (
+        todo.text
+        if todo.snoozedUntil is None
+        else f"Snoozed until {todo.snoozedUntil}: {todo.text}"
+    )
 
 
 async def open_todos(database: Database, clock: Clock) -> list[TodoView]:
@@ -141,6 +146,6 @@ async def save_as_skill(
     if source is None:
         return None
     try:
-        return skills.save_as_skill(database, tasks, task_id=source.id, name=asked.name)
+        return await skills.save_as_skill(database, tasks, task_id=source.id, name=asked.name)
     except skills.SaveRefused as refused:
         raise ActionRefused(str(refused)) from None

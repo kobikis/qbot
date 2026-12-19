@@ -185,7 +185,8 @@ class _RichText:
 
     async def post_message(self, message: SlackMessage) -> Posted:
         posted = await self._send(message, update=False)
-        assert posted is not None
+        if posted is None:
+            raise SlackApiError("no_message")
         return posted
 
     async def update_message(self, message: SlackMessage) -> None:

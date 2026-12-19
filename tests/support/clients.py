@@ -15,6 +15,7 @@ from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
+from qbot.slack.socket_mode import Connect
 from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.fakes import MemorySecretStore
@@ -42,6 +43,8 @@ def local_client(
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
+    slack_transport: AsyncBaseTransport | None = None,
+    slack_connect: Connect | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -54,6 +57,8 @@ def local_client(
         gateway_tools=gateway_tools,
         anthropic=anthropic,
         ollama_transport=ollama_transport,
+        slack_transport=slack_transport,
+        slack_connect=slack_connect,
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

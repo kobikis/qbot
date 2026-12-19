@@ -51,7 +51,7 @@ def status_line(task: TaskView, now: datetime) -> str:
 
 
 def usd(amount: float) -> str:
-    """"$1.23"; a cost below a cent is "under $0.01", never "$0.00"."""
+    """ "$1.23"; a cost below a cent is "under $0.01", never "$0.00"."""
     if 0 < amount < 0.005:
         return "under $0.01"
     return f"${amount:.2f}"
@@ -67,7 +67,7 @@ def _tokens(cost: TaskCost) -> str:
 
 
 def cost_line(task: TaskView) -> str | None:
-    """"Sonnet 5.5 · $0.06 · 25.0k tokens", "qwen3:8b on Ollama · free · 300 tokens"."""
+    """ "Sonnet 5.5 · $0.06 · 25.0k tokens", "qwen3:8b on Ollama · free · 300 tokens"."""
     if task.model is None:
         return None
     if task.cost is None:

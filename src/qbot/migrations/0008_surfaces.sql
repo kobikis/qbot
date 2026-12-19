@@ -10,13 +10,14 @@ CREATE TABLE surface_owners (
     claimed_at TEXT NOT NULL
 );
 
--- Where a Task answers on a Surface; `answered` once its answer has been sent.
+-- Where a Task answers on a Surface; `answered` once its answer has been sent, as `answer`.
 CREATE TABLE surface_tasks (
     task_id TEXT PRIMARY KEY,
     surface TEXT NOT NULL,
     place TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    answered INTEGER NOT NULL DEFAULT 0 CHECK (answered IN (0, 1))
+    answered INTEGER NOT NULL DEFAULT 0 CHECK (answered IN (0, 1)),
+    answer TEXT
 );
 
 CREATE INDEX surface_tasks_open ON surface_tasks (surface, answered);

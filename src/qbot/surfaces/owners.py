@@ -123,9 +123,7 @@ class OneTimeCode:
 
 
 def owner(db: sqlite3.Connection, surface: Surface) -> str | None:
-    row = db.execute(
-        "SELECT owner_id FROM surface_owners WHERE surface = ?", (surface,)
-    ).fetchone()
+    row = db.execute("SELECT owner_id FROM surface_owners WHERE surface = ?", (surface,)).fetchone()
     return None if row is None else row["owner_id"]
 
 

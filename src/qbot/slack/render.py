@@ -210,9 +210,7 @@ def todos(open_: list[TodoView]) -> Rendered:
         return escape(NONE_OPEN), [_plain(NONE_OPEN)]
     heading = f"*To-dos* ({len(open_)} open)"
     listed = open_[:LISTED]
-    more = (
-        [f"…and {len(open_) - LISTED} more on the To-dos page."] if len(open_) > LISTED else []
-    )
+    more = [f"…and {len(open_) - LISTED} more on the To-dos page."] if len(open_) > LISTED else []
     blocks: list[Block] = [{"type": "section", "text": {"type": "mrkdwn", "text": heading}}]
     for todo in listed:
         blocks.append(

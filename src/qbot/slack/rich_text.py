@@ -16,7 +16,7 @@ any other table reads as padded monospace columns, never raw pipes.
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 type Dialect = Literal["mrkdwn", "markdown"]
 type Block = dict[str, Any]
@@ -182,7 +182,9 @@ def _line_blocks(text: str, dialect: Dialect) -> list[_Piece]:
     def flush_quote() -> None:
         nonlocal quote
         if quote:
-            blocks.append({"type": "rich_text_quote", "elements": _inline("\n".join(quote), dialect)})
+            blocks.append(
+                {"type": "rich_text_quote", "elements": _inline("\n".join(quote), dialect)}
+            )
         quote = []
 
     def flush_table() -> None:
@@ -205,7 +207,7 @@ def _line_blocks(text: str, dialect: Dialect) -> list[_Piece]:
                 indent_text, body, start = bullet.group(1), bullet.group(2), None
                 style: Literal["bullet", "ordered"] = "bullet"
             else:
-                assert numbered is not None
+                numbered = cast(re.Match[str], numbered)
                 indent_text, body = numbered.group(1), numbered.group(3)
                 start = int(numbered.group(2))
                 style = "ordered"
@@ -271,7 +273,7 @@ def _alignment(cell: str) -> Align:
 def _markdown_table(lines: list[str], dialect: Dialect) -> _Table:
     cells = [_table_cells(line, dialect) for line in lines]
     headed = len(cells) >= 2 and _is_separator(cells[1])
-    align = [_alignment(cell) for cell in cells[1]] if headed else []
+    align: list[Align] = [_alignment(cell) for cell in cells[1]] if headed else []
     rows = [row for row in cells if not _is_separator(row)]
     width = len(rows[0]) if rows else 0
     well_formed = (
@@ -385,7 +387,9 @@ def table_as_monospace(table: Block) -> Block:
 
 def _monospace(rows: list[list[str]], align: list[Align], headed: bool) -> str:
     columns = max([0, *(len(row) for row in rows)])
-    widths = [max([1, *(len(row[c]) if c < len(row) else 0 for row in rows)]) for c in range(columns)]
+    widths = [
+        max([1, *(len(row[c]) if c < len(row) else 0 for row in rows)]) for c in range(columns)
+    ]
 
     def pad(text: str, column: int) -> str:
         room = widths[column] - len(text)
@@ -474,7 +478,9 @@ def _inline(text: str, dialect: Dialect, style: Style | None = None) -> list[Ele
             link = _MARKDOWN_LINK.match(rest)
             if link:
                 flush()
-                out.append(with_style({"type": "link", "url": link.group(2), "text": link.group(1)}))
+                out.append(
+                    with_style({"type": "link", "url": link.group(2), "text": link.group(1)})
+                )
                 i += len(link.group(0))
                 continue
 
@@ -598,9 +604,9 @@ def rich_text_mrkdwn(block: Block) -> str:
             if not on:
                 parts.append(words)
                 continue
-            found = re.match(r"^(\s*)([\s\S]*?)(\s*)$", words)
-            assert found is not None
-            lead, body, trail = found.groups()
+            body = words.strip()
+            lead = words[: len(words) - len(words.lstrip())]
+            trail = words[len(words.rstrip()) :]
             parts.append(words if body == "" else f"{lead}{mark}{body}{mark}{trail}")
         return "".join(parts)
 
@@ -610,7 +616,9 @@ def rich_text_mrkdwn(block: Block) -> str:
         if kind == "rich_text_section":
             lines.append(render(element["elements"], 0))
         elif kind == "rich_text_quote":
-            lines.append("\n".join(f">{line}" for line in render(element["elements"], 0).split("\n")))
+            lines.append(
+                "\n".join(f">{line}" for line in render(element["elements"], 0).split("\n"))
+            )
         elif kind == "rich_text_preformatted":
             lines.append(f"```{render(element['elements'], 0)}```")
         elif kind == "rich_text_list":
