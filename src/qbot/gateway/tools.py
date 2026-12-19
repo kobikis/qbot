@@ -71,6 +71,12 @@ approves, once: the gateway refuses any call to it that doesn't match an approve
 the same thread, so an agent that skips the pause gets nowhere. `describe` may raise
 `NotProposable(reason)` (no such List, say): the model is told why and nothing reaches the Inbox.
 Tools may share a kind (one label per kind id). See `qbot.inbox`.
+
+**Runtime tools.** Tools the Owner adds while the app runs (an MCP connection's, `qbot.mcp`) come
+from a source, `ToolRegistry.add_source(source)`: a callable the registry asks for its current
+tools on every list and call, so a tool switched Off, removed or changed stops at once. A runtime
+tool whose name clashes with a static one, or whose Proposal kind id has another label, is left
+out.
 """
 
 import importlib
