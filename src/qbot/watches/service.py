@@ -94,11 +94,14 @@ class Watch:
 class Firing:
     """What a check's finding does: a Task for `text`, answered by qbot itself with `answer`
     (a notice) or, with no answer, by the agent. `title` is the item's (untrusted) title, shown
-    as the watch's last firing; None for a notice about the watch itself."""
+    as the watch's last firing; None for a notice about the watch itself. `key` is the item's
+    seen key: it is remembered, and counted against the day's firings, with the firing's Task
+    (`fired`), so a firing that never became a Task fires at the next check."""
 
     text: str
     answer: str | None
     title: str | None
+    key: str | None = None
 
 
 def _source_json(source: Source) -> str:
@@ -381,8 +384,8 @@ def _found(
         row["key"]
         for row in db.execute("SELECT key FROM watch_seen WHERE watch = ?", (watch.number,))
     }
-    _remember(db, watch.number, keys)
     if watch.baseline_pending:
+        _remember(db, watch.number, keys)
         db.execute("UPDATE watches SET baseline_pending = 0 WHERE number = ?", (watch.number,))
         return []
     # Newest first as read, so the oldest new item fires first; each key once.
@@ -391,14 +394,16 @@ def _found(
         if key not in known and key not in fresh:
             fresh[key] = item
     if not fresh:
+        _remember(db, watch.number, keys)
         return []
     today = now.astimezone(ZoneInfo(zone)).date().isoformat()
     count, throttled = (
         (watch.fired_count, watch.throttled) if watch.fired_day == today else (0, False)
     )
     firings: list[Firing] = []
-    for item in fresh.values():
-        if count >= FIRINGS_PER_DAY:
+    fires = count
+    for key, item in fresh.items():
+        if fires >= FIRINGS_PER_DAY:
             if not throttled:
                 said = (
                     f"Watch '{watch.name}' fired {FIRINGS_PER_DAY} times today, so it stays "
@@ -407,8 +412,11 @@ def _found(
                 firings.append(Firing(text=notice_text(watch), answer=said, title=None))
                 throttled = True
             continue
-        count += 1
-        firings.append(_firing(watch, item, zone))
+        fires += 1
+        firings.append(_firing(watch, item, key, zone))
+    # What fires is remembered with its Task (`fired`); the rest now.
+    firing_keys = {f.key for f in firings}
+    _remember(db, watch.number, [key for key in keys if key not in firing_keys])
     db.execute(
         "UPDATE watches SET fired_day = ?, fired_count = ?, throttled = ? WHERE number = ?",
         (today, count, int(throttled), watch.number),
@@ -416,13 +424,16 @@ def _found(
     return firings
 
 
-def _firing(watch: Watch, item: Item, zone: str) -> Firing:
+def _firing(watch: Watch, item: Item, key: str, zone: str) -> Firing:
     if isinstance(watch.then, Ask):
         text = task_text(watch.source, watch.then.instruction, item)
-        return Firing(text=text, answer=None, title=item.title)
+        return Firing(text=text, answer=None, title=item.title, key=key)
     when = event_when(item.start, zone) if item.start is not None else None
     return Firing(
-        text=notice_text(watch), answer=fired_text(watch.name, item, when), title=item.title
+        text=notice_text(watch),
+        answer=fired_text(watch.name, item, when),
+        title=item.title,
+        key=key,
     )
 
 
@@ -444,14 +455,17 @@ def _remember(db: sqlite3.Connection, number: int, keys: list[str]) -> None:
     )
 
 
-def fired(
-    db: sqlite3.Connection, number: int, task_id: str, title: str | None, now: datetime
-) -> None:
-    """A firing's Task exists: it is the watch's, and (for an item) its last firing."""
+def fired(db: sqlite3.Connection, number: int, task_id: str, firing: Firing, now: datetime) -> None:
+    """A firing's Task exists, in the same transaction: it is the watch's, and (for an item) its
+    last firing, its item seen and counted against the day's firings."""
+    title = firing.title
     db.execute(
         "INSERT OR IGNORE INTO watch_firings (task_id, watch, at) VALUES (?, ?, ?)",
         (task_id, number, timestamp(now)),
     )
+    if firing.key is not None:
+        _remember(db, number, [firing.key])
+        db.execute("UPDATE watches SET fired_count = fired_count + 1 WHERE number = ?", (number,))
     if title is not None:
         last = json.dumps({"at": timestamp(now), "title": title, "taskId": task_id})
         db.execute("UPDATE watches SET last_fired = ? WHERE number = ?", (last, number))

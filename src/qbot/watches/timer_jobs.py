@@ -34,7 +34,7 @@ def _answers_on(
 
 async def _fire(ctx: TimerContext, watch: Watch, firing: Firing) -> None:
     def then(db: sqlite3.Connection, task_id: str) -> None:
-        service.fired(db, watch.number, task_id, firing.title, ctx.clock())
+        service.fired(db, watch.number, task_id, firing, ctx.clock())
         if firing.answer is not None and firing.title is not None:
             # The notice quotes someone's mail, notification or event title.
             external_reads.mark(db, task_id, f"Watch #{watch.number}", ctx.clock())
