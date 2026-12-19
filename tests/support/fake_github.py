@@ -532,7 +532,11 @@ def _repo_read(
     return None
 
 
-def _notifications(per_page: int) -> list[dict[str, Any]]:
+type NotificationRow = tuple[str, str, str, int, str, str, str]
+"""id, reason, repo, number, kind (pr|issue), title, updated_at."""
+
+
+def _notifications(rows: list[NotificationRow], per_page: int) -> list[dict[str, Any]]:
     return [
         {
             "id": nid,
@@ -550,7 +554,7 @@ def _notifications(per_page: int) -> list[dict[str, Any]]:
                 "private": True,
             },
         }
-        for nid, reason, repo, number, kind, title, updated in NOTIFICATIONS[:per_page]
+        for nid, reason, repo, number, kind, title, updated in rows[:per_page]
     ]
 
 
@@ -558,6 +562,8 @@ class FakeGitHub:
     def __init__(self) -> None:
         self._requests: list[tuple[str, str]] = []
         self.down = False
+        # The Owner's unread notifications, newest first; a test may add to them.
+        self.notifications: list[NotificationRow] = list(NOTIFICATIONS)
 
     def requests(self) -> list[tuple[str, str]]:
         """Every request's method and path, in order: never a token or a query."""
@@ -595,7 +601,7 @@ class FakeGitHub:
         if method == "GET" and path == "/notifications":
             if token.kind != "classic":
                 return _not_accessible()
-            return ok(_notifications(int(query.get("per_page", "50") or 50)))
+            return ok(_notifications(self.notifications, int(query.get("per_page", "50") or 50)))
         if token.kind == "classic" and "repo" not in token.scopes:
             return _not_found()
         if method == "GET" and path == "/user/repos":

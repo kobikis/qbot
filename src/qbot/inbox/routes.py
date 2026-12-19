@@ -47,7 +47,8 @@ async def _decide(
         raise HTTPException(status_code=404, detail=store.NO_SUCH_PROPOSAL) from None
     except store.AlreadyDecided as decided:
         raise HTTPException(status_code=409, detail=str(decided)) from None
-    await tasks.after_decision(view.taskId)
+    if view.taskId is not None:
+        await tasks.after_decision(view.taskId)
     return view
 
 

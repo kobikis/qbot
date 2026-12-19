@@ -112,8 +112,8 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
       await api<Proposal>(`/api/inbox/${encodeURIComponent(proposal.id)}/${decision}`, { method: "POST" });
       showToast(
         decision === "approve"
-          ? { kind: "success", title: "Approved", description: `${proposal.title}. qbot carries on with the Task.` }
-          : { kind: "info", title: "Rejected", description: `${proposal.title}. qbot is told you said no.` },
+          ? { kind: "success", title: "Approved", description: `${proposal.title}.${proposal.taskId !== null ? " qbot carries on with the Task." : ""}` }
+          : { kind: "info", title: "Rejected", description: `${proposal.title}.${proposal.taskId !== null ? " qbot is told you said no." : ""}` },
       );
     } catch (caught) {
       showToast({ kind: "error", title: "Couldn't decide", description: problem(caught) });
@@ -135,12 +135,22 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
           {proposal.detail}
         </p>
       )}
-      <p className="m-0 truncate text-xs text-muted-foreground">
-        From your Task:{" "}
-        <Link to={chatHref(proposal.conversationId)} className="text-link">
-          {proposal.taskText}
-        </Link>
-      </p>
+      {proposal.taskId !== null ? (
+        <p className="m-0 truncate text-xs text-muted-foreground">
+          From your Task:{" "}
+          <Link to={chatHref(proposal.conversationId)} className="text-link">
+            {proposal.taskText}
+          </Link>
+        </p>
+      ) : (
+        proposal.see != null && (
+          <p className="m-0 truncate text-xs">
+            <Link to={proposal.see.path} className="text-link">
+              {proposal.see.label}
+            </Link>
+          </p>
+        )
+      )}
       {proposal.status === "waiting" ? (
         <div className="flex gap-2 pt-1">
           <Button type="button" size="sm" disabled={busy} onClick={() => void decide("approve")}>

@@ -476,9 +476,20 @@ def _notification(thread: Json) -> Json:
 async def notifications(github: GitHub, limit: int = NOTIFICATIONS_MAX) -> list[Json]:
     """The Owner's unread notifications, newest first: why each reached them, where and what,
     never its contents. It never marks anything read."""
+    threads = await unread_threads(github, limit)
+    return [{k: v for k, v in t.items() if k not in ("id", "reasonCode")} for t in threads]
+
+
+async def unread_threads(github: GitHub, limit: int = NOTIFICATIONS_MAX) -> list[Json]:
+    """`notifications`, each with its thread's `id` and GitHub's own `reasonCode` too
+    (`review_requested`): what a Watch (qbot#19) keeps and filters by."""
     limit = min(max(1, limit), NOTIFICATIONS_MAX)
     body = await github.notifications({"per_page": str(limit)})
     if not isinstance(body, list):
         raise GitHubProblem("GitHub gave no list of notifications.")
-    unread = [_notification(t) for t in _objs(body) if t.get("unread") is not False]
+    unread = [
+        _notification(t) | {"id": _str(t.get("id")), "reasonCode": _str(t.get("reason"))}
+        for t in _objs(body)
+        if t.get("unread") is not False
+    ]
     return sorted(unread, key=lambda n: n["updatedAt"], reverse=True)[:limit]

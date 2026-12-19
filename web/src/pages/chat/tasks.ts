@@ -47,6 +47,8 @@ export interface Task {
   readonly model?: string | null;
   /** What its model calls cost, once it ended; null if nothing was counted. */
   readonly cost?: TaskCost | null;
+  /** qbot wrote the answer itself, with no model (a Watch's notice): show it as plain text, never Markdown. */
+  readonly plain?: boolean;
 }
 
 /** qbot's own answer to a chat command (qbot.chat_commands): no Task was started. */

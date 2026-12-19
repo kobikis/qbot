@@ -301,7 +301,14 @@ function TaskItem({
           {task.notice}
         </p>
       )}
-      {task.answer !== null && <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />}
+      {task.answer !== null &&
+        (task.plain === true ? (
+          <p data-testid="task-answer" className="m-0 text-sm break-words whitespace-pre-wrap">
+            {task.answer}
+          </p>
+        ) : (
+          <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />
+        ))}
       {task.failure !== null && <p className="m-0 text-sm text-failed">{task.failure}</p>}
       {task.lines.length > 0 && (
         <ul aria-label="What qbot did" className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-muted-foreground">

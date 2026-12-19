@@ -5,8 +5,10 @@ One `FakeMcp` serves every host name it is reached at (from the Host header, or 
 segment under `/fake-mcp/` when a browser comes to its consent page in e2e):
 - `POST /mcp`: MCP's Streamable HTTP, JSON or (`sse=True`) SSE answers: `initialize`,
   `notifications/initialized`, `tools/list` (`tools`, changeable at any time), `tools/call`
-  (recorded in `calls`, answered "<tool> got <arguments>"). Signed in by `auth`: "none", "token"
-  (the header `token_header` must hold `token`) or "oauth" (a bearer access token it issued).
+  (recorded in `calls`, answered "<tool> got <arguments>", or by `answers[tool](arguments)`: the
+  call's whole result, e.g. `{"structuredContent": …}`, as Gmail's and Calendar's servers answer).
+  Signed in by `auth`: "none", "token" (the header `token_header` must hold `token`) or "oauth"
+  (a bearer access token it issued).
 - OAuth: `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server`,
   `POST /register` (dynamic registration, unless `registration=False`), `GET /authorize` (consents
   at once: a redirect back with a code, or `error=access_denied` when `deny`), `POST /token`
@@ -17,6 +19,7 @@ import base64
 import hashlib
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlencode
@@ -74,6 +77,9 @@ class FakeMcp:
     deny: bool = False
     rotate: bool = False
     calls: list[Call] = field(default_factory=list[Call])
+    answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=dict[str, Callable[[dict[str, Any]], dict[str, Any]]]
+    )
     # What the token endpoint and the server saw, for tests.
     access_tokens: set[str] = field(default_factory=set[str])
     refresh_tokens: set[str] = field(default_factory=set[str])
@@ -149,6 +155,8 @@ class FakeMcp:
             self.calls.append(Call(request.headers.get("host", ""), name, arguments))
             text = f"{name} got {json.dumps(arguments, sort_keys=True)}"
             result = {"content": [{"type": "text", "text": text}, {"type": "image", "data": "x"}]}
+            if name in self.answers:
+                result = self.answers[name](arguments)
         else:
             answer = {"jsonrpc": "2.0", "id": message["id"], "error": {"message": "unknown"}}
             return JSONResponse(answer)
