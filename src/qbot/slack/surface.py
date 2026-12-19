@@ -27,6 +27,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, cast
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
@@ -42,7 +43,13 @@ from qbot.surfaces import actions, owners, places
 from qbot.surfaces.actions import ActionRefused
 from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
 from qbot.surfaces.owners import OneTimeCode
-from qbot.surfaces.words import OWNER_ONLY, STATUS_EDIT_EVERY, WORKING, status_line
+from qbot.surfaces.words import (
+    OWNER_ONLY,
+    STATUS_EDIT_EVERY,
+    WORKING,
+    parse_chat_note,
+    status_line,
+)
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.words import is_todo_list
 
@@ -106,8 +113,10 @@ class SlackSurface:
         clock: Clock,
         api: SlackApi,
         claims: OneTimeCode,
+        data_dir: Path,
     ) -> None:
         self._database = database
+        self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
         self._slack = with_rich_text(api)
@@ -190,6 +199,10 @@ class SlackSurface:
         await self._post(where, render.words(render.CLAIMED if claimed else render.CLAIM_REFUSED))
 
     async def _from_owner(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> None:
+        if (note := parse_chat_note(text, "Slack", self._clock())) is not None:
+            saved = await actions.save_note(self._database, self._data_dir, self._clock, note)
+            await self._privately(where, direct, render.words(saved))
+            return
         if (asked := parse_save_as_skill(text)) is not None:
             await self._save_as_skill(asked, where, in_thread)
             return

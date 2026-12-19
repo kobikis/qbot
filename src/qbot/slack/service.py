@@ -3,6 +3,7 @@ tokens are in the Keychain, with the Owner's claim, and its Surface's deliveries
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, Literal
 
 from qbot.db import Database
@@ -34,9 +35,11 @@ class SlackService:
         clock: Clock,
         secret_store: SecretStore,
         web: SlackWeb,
+        data_dir: Path,
         connect: Connect = connect_websocket,
     ) -> None:
         self._database = database
+        self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
         self._secrets = secret_store
@@ -61,6 +64,7 @@ class SlackService:
             clock=self._clock,
             api=api,
             claims=self.claims,
+            data_dir=self._data_dir,
         )
         return self.surface
 

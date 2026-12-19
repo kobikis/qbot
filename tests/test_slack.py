@@ -82,10 +82,13 @@ def models() -> TalkingModels:
 
 
 @pytest.fixture
-def slack_app(settings: Settings, clock: FakeClock, models: TalkingModels) -> Iterator[SlackApp]:
+def slack_app(
+    settings: Settings, clock: FakeClock, models: TalkingModels, authenticator: SoftAuthenticator
+) -> Iterator[SlackApp]:
     with local_client(
         settings, clock=clock, agent_runner=lambda gateway: InProcessAgentRunner(gateway, models)
     ) as client:
+        register_owner(client, authenticator)
         made = SlackApp(client, clock)
         yield made
         client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
@@ -445,6 +448,18 @@ class TestCommands:
         assert slack_app.slack.messages[-1].words == (
             'No lists yet. Send "list groceries: milk, eggs" to start one.'
         )
+
+    def test_note_saves_a_note_and_starts_no_task(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("note Dentist on Friday\nbring the forms", "1.0"))
+        assert slack_app.slack.messages[-1].words == "Saved note: Dentist on Friday"
+        slack_app.send(dm("note", "2.0"))
+        assert slack_app.slack.messages[-1].words.startswith("Saved note: Note from Slack, ")
+        notes = slack_app.client.get("/api/notes").json()
+        assert "Dentist on Friday" in [n["title"] for n in notes["notes"]]
+        assert models.seen == []
 
     def test_facts_are_remembered_and_listed(self, slack_app: SlackApp) -> None:
         slack_app.claim()

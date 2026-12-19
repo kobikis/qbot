@@ -1,5 +1,8 @@
 """The Owner on a Surface: the one person Slack or Telegram answers (ported from
-software-factory's slack-owner.ts and one-time-code.ts).
+software-factory's slack-owner.ts and one-time-code.ts). Both prove who they are with
+`OneTimeCode`: Slack's claim (`SIX_DIGITS`) and Telegram's pairing (`PAIRING_CODE`). Slack keeps
+its Owner in `surface_owners` (`owner`, `set_owner`); Telegram keeps its Owner's user id in the
+Keychain (`qbot.telegram.service`).
 
 The Owner proves who they are there with a one-time code that qbot's Settings page shows: they
 send it to the bot (`claim <code>` on Slack, the pairing code on Telegram), and the sender's id
@@ -52,7 +55,7 @@ def _pairing_code() -> str:
 
 PAIRING_CODE = CodeFormat(
     generate=_pairing_code,
-    normalize=lambda typed: typed.replace(" ", "").replace("-", "").upper(),
+    normalize=lambda typed: "".join(typed.split()).replace("-", "").upper(),
 )
 """A Telegram pairing code: eight characters (about 40 bits) shown as XXXX-XXXX, taken with any
 spaces, dashes or case."""
@@ -111,7 +114,7 @@ class OneTimeCode:
         if self._clock() >= current.expires_at:
             self._open = None
             return "expired"
-        if hmac.compare_digest(self._digest(current.key, typed), current.digest):
+        if hmac.compare_digest(self._digest(current.key, typed[:64]), current.digest):
             self._open = None
             return "ok"
         current.wrong += 1

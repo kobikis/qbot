@@ -58,6 +58,7 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_ga
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
+from support.fake_telegram import FakeTelegram
 from support.fakes import MemorySecretStore
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
@@ -162,6 +163,7 @@ def create_e2e_app() -> FastAPI:
             transport=httpx.ASGITransport(FakeAnthropic(usage=FAKE_USAGE).app)
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
+        telegram_api=FakeTelegram(),
     )
     app.state.tasks.retry_every = RETRY_EVERY
     return app

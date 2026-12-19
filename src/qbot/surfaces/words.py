@@ -1,6 +1,8 @@
-"""The words Slack and Telegram say about a Task, the same as the web's (`web/src/pages/chat/
-progress.ts` and `cost.ts`, ported from software-factory's assistant-task-progress.ts)."""
+"""The words Slack and Telegram both say: about a Task, the same as the web's (`web/src/pages/
+chat/progress.ts` and `cost.ts`, ported from software-factory's assistant-task-progress.ts), and
+about what the Owner sends (`note …`, audio with no words). Nothing here knows a Surface."""
 
+import re
 from datetime import datetime, timedelta
 
 from qbot.tasks.service import TaskCost, TaskView
@@ -81,3 +83,39 @@ def footer_lines(task: TaskView) -> list[str]:
     cost. Made from the Task, never picked out of the answer's text."""
     cost = cost_line(task)
     return [*task.lines, *([cost] if cost is not None else [])]
+
+
+# --- What the Owner sends ---
+
+CANT_LISTEN = "I can't listen to audio yet, so send it as text, or save it with `note`."
+NOTE_TITLE_LENGTH = 80
+_NOTE = re.compile(r"note(?:\s|$)", re.I)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def audio_only(text: str, mime_types: list[str]) -> str | None:
+    """What to say instead of starting a Task when the message has no words and only audio."""
+    if text.strip() or not mime_types:
+        return None
+    return CANT_LISTEN if all(t.startswith("audio/") for t in mime_types) else None
+
+
+def parse_chat_note(text: str, surface: str, now: datetime) -> tuple[str, str] | None:
+    """The Note a chat message saves (`note …`, ported from software-factory's chat-notes.ts):
+    its title and text, or None when it isn't one. The text is everything after `note`; the
+    title its first line, cut at 80 characters, or with no words "Note from Telegram, 16 Dec 2026
+    14:05" (the Mac's own time)."""
+    trimmed = text.strip()
+    if _NOTE.match(trimmed) is None:
+        return None
+    body = trimmed[len("note") :].strip()
+    first = next((line.strip() for line in body.splitlines() if line.strip()), None)
+    if first is None:
+        local = now.astimezone()
+        stamp = f"{local.day} {_MONTHS[local.month - 1]} {local.year} {local:%H:%M}"
+        return f"Note from {surface}, {stamp}", body
+    return first[:NOTE_TITLE_LENGTH], body
+
+
+def note_saved(title: str) -> str:
+    return f"Saved note: {title}"

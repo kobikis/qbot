@@ -9,6 +9,7 @@ does.
 
 import asyncio
 from dataclasses import dataclass
+from pathlib import Path
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
@@ -17,9 +18,10 @@ from qbot.inbox.store import ProposalView
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
 from qbot.lists.items import ListRefused, Toggle
-from qbot.notes.store import Note
+from qbot.notes.store import Note, NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import SaveAsSkill
+from qbot.surfaces.words import note_saved
 from qbot.tasks.service import TaskService, TaskView
 from qbot.todos import store as todos
 from qbot.todos.store import Change, NoSuchTodo, TodoRefused, TodoView
@@ -149,3 +151,14 @@ async def save_as_skill(
         return await skills.save_as_skill(database, tasks, task_id=source.id, name=asked.name)
     except skills.SaveRefused as refused:
         raise ActionRefused(str(refused)) from None
+
+
+async def save_note(database: Database, data_dir: Path, clock: Clock, note: tuple[str, str]) -> str:
+    """`note …` (`qbot.surfaces.words.parse_chat_note`): saves the Note, starting no Task.
+    Returns what to answer."""
+    title, text = note
+    try:
+        saved = await asyncio.to_thread(Notes(database, data_dir, clock).create, title, text)
+    except NoteError as refused:
+        return f"Couldn't save the note: {refused.words}"
+    return note_saved(saved.title)

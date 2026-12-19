@@ -40,8 +40,9 @@ class ChatCommandContext:
     clock: Clock
     surface: Literal["web", "slack", "telegram"]
     thread: str | None = None
-    """Where on Slack or Telegram the words were said (`qbot.surfaces.places.schedule_thread`):
-    a Schedule asked for there answers there."""
+    """Where on the Surface the words came from, for what answers there later (a Schedule's
+    runs): `"<surface>:<place>"` (`qbot.surfaces.places.schedule_thread`), say "telegram:<chat
+    id>" or "slack:<channel and thread>"; None on the web."""
 
 
 @dataclass(frozen=True)
