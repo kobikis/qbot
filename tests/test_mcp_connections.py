@@ -140,6 +140,11 @@ def _listed(setup: Setup, grant: Grant) -> dict[str, dict[str, Any]]:
     return {t["name"]: t for t in answer["tools"] if t["name"].startswith("tasks__")}
 
 
+def _mcp_only(names: list[str]) -> list[str]:
+    """The MCP tools among `names` (other areas' outbound tools close too)."""
+    return [name for name in names if "__" in name]
+
+
 def _call(setup: Setup, grant: Grant, name: str, arguments: dict[str, Any]) -> Any:
     with agent_client(setup.gateway, grant) as agent:
         return agent.post("/tools/call", json={"name": name, "arguments": arguments})
@@ -465,7 +470,8 @@ def test_after_a_private_read_of_the_owners_data_on_tools_close(connected: Setup
     assert connected.fake.calls == []
     # An Ask tool stays open: the Owner sees every call.
     with agent_client(connected.gateway, grant) as agent:
-        assert agent.post("/tools/list", json={}).json()["closed"] == ["tasks__search_tasks"]
+        closed = agent.post("/tools/list", json={}).json()["closed"]
+        assert _mcp_only(closed) == ["tasks__search_tasks"]
 
 
 def test_a_connection_may_receive_what_qbot_read_if_the_owner_says_so(connected: Setup) -> None:
@@ -490,7 +496,7 @@ def test_a_read_from_one_operator_closes_another_operators_on_tools(connected: S
     again = _call(connected, grant, "mail__search_tasks", {"query": "more"})
     closed = _call(connected, grant, "tasks__search_tasks", {"query": "invoice"})
 
-    assert read.json()["closed"] == ["tasks__search_tasks"]
+    assert _mcp_only(read.json()["closed"]) == ["tasks__search_tasks"]
     # Its own operator's tools stay open: it already holds what it answered.
     assert again.status_code == 200
     assert closed.status_code == 403
