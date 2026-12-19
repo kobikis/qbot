@@ -4,10 +4,12 @@ the latest ones, and follow one live over SSE."""
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
+from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 
 router = APIRouter(prefix="/tasks")
@@ -33,12 +35,31 @@ class Ask(BaseModel):
     conversation: ConversationId | None = None
 
 
+class CommandReply(BaseModel):
+    """The app's own answer to a chat command (`qbot.chat_commands`): no Task was started."""
+
+    reply: str
+    open: str | None
+
+
 @router.post("", status_code=201)
-async def ask(body: Ask, tasks: TasksDep) -> TaskView:
-    """Starts a Task, or queues it behind the Conversation's Task at work (status "queued")."""
+async def ask(
+    body: Ask, tasks: TasksDep, request: Request, response: Response
+) -> TaskView | CommandReply:
+    """Answers a chat command itself (200, no Task); otherwise starts a Task, in the named
+    Conversation or a new one, or queues it behind the Conversation's Task at work."""
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
+    state = request.app.state
+    try:
+        # In a worker thread: a write waiting on SQLite's lock never holds up the event loop.
+        command = await run_in_threadpool(run_chat_command, state.database, state.clock, text)
+    except ChatCommandRefused as refused:
+        raise HTTPException(status_code=400, detail=str(refused)) from None
+    if command is not None:
+        response.status_code = 200
+        return CommandReply(reply=command.text, open=command.open)
     try:
         return tasks.start(text, conversation_id=body.conversation)
     except UnknownConversation as unknown:

@@ -5,7 +5,8 @@ An area's routes take these as parameters (`db: DbDep`). Tests swap a provider w
 """
 
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -54,3 +55,23 @@ SecretStoreDep = Annotated[SecretStore, Depends(get_secret_store)]
 def timestamp(moment: datetime) -> str:
     """How times are stored: UTC ISO 8601 to the second, so they sort as text."""
     return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+@contextmanager
+def writing(db: sqlite3.Connection) -> Generator[None]:
+    """Wrap a route's writes in it, with `DbDep`'s connection. They run in a transaction of their
+    own, committed when the block ends, so the write lock is held only that long:
+    - what the request did before is committed first. The session check has read, and a SQLite
+      transaction that has read can't write once another connection has committed: it fails at
+      once as "database is locked". A fresh one whose first statement writes waits instead;
+    - it commits in the route's own thread, not at the dependency's teardown, which waits for the
+      event loop, where the gateway may itself be waiting for the lock.
+    """
+    if db.in_transaction:
+        db.commit()
+    try:
+        yield
+    except BaseException:
+        db.rollback()
+        raise
+    db.commit()

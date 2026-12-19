@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { EMPTY_SCHEDULE_DRAFT, scheduleBody, scheduleDraft, type Schedule } from "./schedules";
+
+const schedule: Schedule = {
+  number: 3,
+  text: "Summarise my mail",
+  rule: { kind: "weekly", days: ["mon", "fri"], time: "07:30" },
+  timeZone: "Asia/Jerusalem",
+  skipIf: { kind: "unread-mail", from: "dana@example.com" },
+  status: "active",
+  madeIn: "page",
+  createdAt: "2026-12-03T05:00:00+00:00",
+  nextRunAt: "2026-12-04T05:30:00+00:00",
+  lastRun: null,
+  tracked: [],
+  when: "every Monday and Friday at 07:30 (Asia/Jerusalem)",
+  nextRun: "Next run Fri 4 Dec, 07:30",
+  lastResult: "Hasn't run yet",
+};
+
+describe("the Schedules form", () => {
+  it("sends the rule its repeat picks, and no skip check when both fields are empty", () => {
+    expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, text: "  Weather  " })).toEqual({
+      text: "Weather",
+      rule: { kind: "daily", time: "08:00" },
+      skipIf: null,
+    });
+    expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, repeat: "once", date: "2026-12-24", time: "09:00" }).rule).toEqual({
+      kind: "once",
+      date: "2026-12-24",
+      time: "09:00",
+    });
+    expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, repeat: "monthly", day: "15" }).rule).toEqual({ kind: "monthly", day: 15, time: "08:00" });
+  });
+
+  it("sends a skip check with what was filled in", () => {
+    expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, skipMatching: " invoice " }).skipIf).toEqual({ kind: "unread-mail", matching: "invoice" });
+  });
+
+  it("is filled in with a schedule's values to edit it", () => {
+    const draft = scheduleDraft(schedule);
+    expect(draft).toMatchObject({ text: "Summarise my mail", repeat: "weekly", days: ["mon", "fri"], time: "07:30", skipFrom: "dana@example.com", skipMatching: "" });
+    expect(scheduleBody(draft)).toEqual({ text: "Summarise my mail", rule: schedule.rule, skipIf: schedule.skipIf });
+  });
+});

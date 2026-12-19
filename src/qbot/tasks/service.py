@@ -57,7 +57,7 @@ from qbot.gateway import Gateway
 from qbot.inbox import store as inbox
 from qbot.tasks import events
 from qbot.tasks.context import context_tokens
-from qbot.tasks.prompt import DEFAULT_MODEL, system_prompt
+from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
 log = logging.getLogger("qbot.tasks")
@@ -497,7 +497,9 @@ class TaskService:
                 task_id=task_id,
                 thread_id=thread_id,
                 text=row["text"],
-                system_prompt=system_prompt(self._clock()),
+                system_prompt=system_prompt(
+                    self._clock(), area_prompt_parts(self._database, task_id)
+                ),
                 model=self._model,
                 key=grant.key,
                 resume=row["runs"] > 0,

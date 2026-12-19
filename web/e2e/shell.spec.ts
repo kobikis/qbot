@@ -17,7 +17,7 @@ test("every place is in the sidebar and opens its page", async ({ page }) => {
 test("a page path loads on its own, and 127.0.0.1 moves to localhost", async ({ page }) => {
   await page.goto("/todos");
   await expect(page.getByRole("heading", { level: 1, name: "To-dos" })).toBeVisible();
-  await expect(page.getByText("Nothing here yet.")).toBeVisible();
+  await expect(page.getByRole("form", { name: "New to-do" })).toBeVisible();
 
   const port = new URL(page.url()).port;
   await page.goto(`http://127.0.0.1:${port}/inbox`);

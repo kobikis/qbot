@@ -1,16 +1,17 @@
 import { CircleAlert, MessageSquarePlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { conversationDetail, tasksPath, type Conversations } from "./conversations";
 import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
-import type { Task } from "./tasks";
+import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
 /** Follows a working or waiting Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
@@ -50,6 +51,7 @@ export default function ChatPage() {
   const [error, setError] = useState<string>();
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
 
   const update = useCallback((task: Task) => {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
@@ -107,10 +109,16 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const task = await api<Task>("/api/tasks", { body: { text, conversation: open } });
-      setTasks((current) => [...(current ?? []), task]);
+      const sent = await api<Task | CommandReply>("/api/tasks", { body: { text, conversation: open } });
       setText("");
-      if (open === undefined && task.conversationId !== null) openChat(task.conversationId);
+      // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
+      if (isCommandReply(sent)) {
+        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
+        if (sent.open !== null) void navigate(sent.open);
+        return;
+      }
+      setTasks((current) => [...(current ?? []), sent]);
+      if (open === undefined && sent.conversationId !== null) openChat(sent.conversationId);
       loadPast();
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {

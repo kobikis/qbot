@@ -27,6 +27,10 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change. It must be safe to run twice: a Task resumed after the agent stopped re-runs the step that was under way.
 - A **Proposal kind** (something the agent may only propose: a Fact, a List value change, a Skill…) is a gateway tool with `proposal=ProposalKind(id=, label=, describe=)`, in the area's own `gateway_tools.py`. The agent pauses before each call (`interrupt_on`), the Inbox shows `describe`'s words, and the gateway runs the tool only once the Owner approves (`qbot.inbox`, ADR-0003 amendment).
 - When the agent is down, Tasks queue and a Task in flight resumes once (`qbot.tasks.service`). A Playwright spec that disturbs the whole app (the agent going down) is a `web/e2e/*.after.spec.ts`, run after every other spec.
+- Work the app does on its own clock (Schedules' runs, Watch checks) is a **timer job**: `src/qbot/<area>/timer_jobs.py` exporting `jobs = [TimerJob(...)]` (see `qbot.timer`). Tests tick it with a `FakeClock`.
+- Words the app answers itself in chat, with no model (`schedule …`, `schedules`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands` (see `qbot.chat_commands`).
+- An area's part of one Task's system prompt is `src/qbot/<area>/task_prompt.py` exporting `prompt_part(db, task_id)` (see `qbot.tasks.prompt`).
+- A route that writes runs its writes in `with qbot.deps.writing(db):`, or a busy database fails it as "locked".
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules
