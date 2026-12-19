@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from httpx import AsyncBaseTransport
+from starlette.datastructures import State
 
 from qbot.auth.ceremonies import Ceremonies
 from qbot.auth.guard import local_only
@@ -16,6 +17,8 @@ from qbot.deps import Clock, utc_now
 from qbot.gateway import Gateway, gateway_port
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.github.client import GitHubApi
+from qbot.github.service import GitHub
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
 from qbot.routing import include_area_routers
@@ -46,6 +49,7 @@ def create_app(
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
+    github_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
     telegram_api: BotApi | None = None,
 ) -> FastAPI:
@@ -53,7 +57,8 @@ def create_app(
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
     Docker and every area's gateway tools. Tests pass `anthropic` (an upstream with a fake's
     transport) and `ollama_transport` (to a fake Ollama), which Settings → Model's checks and the
-    gateway both use.
+    gateway both use, and `github_transport` (to a fake GitHub), which Settings → GitHub and the
+    GitHub tools use (`app.state.github`).
 
     `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
@@ -71,7 +76,12 @@ def create_app(
     store = secret_store if secret_store is not None else KeychainSecretStore()
     now = clock if clock is not None else utc_now
     ollama = Ollama(ollama_transport)
+    # The app's state, made first so that the gateway's tools reach it (`ToolContext.state`).
+    state = State()
+    github_api = GitHubApi(github_transport)
+    state.github = GitHub(github_api, store, database, now)
     gateway = Gateway(
+        state=state,
         database=database,
         secret_store=store,
         clock=now,
@@ -115,8 +125,10 @@ def create_app(
             await http_telegram.aclose()
         await tasks.aclose()
         await ollama.aclose()
+        await github_api.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state = state
     app.state.settings = settings
     app.state.database = database
     app.state.secret_store = store
