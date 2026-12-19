@@ -13,6 +13,10 @@ thread with the decisions: an approved call runs (the gateway checks it was appr
 one becomes a refusal the model reads. The decisions are used only while those interrupts are
 still pending: a run that resumes after the agent stopped mid-decision just carries on.
 
+**Skills** (`qbot.agent.skills`): the Owner's enabled Skills, listed by the gateway at the start
+of each run and served read-only at `/skills/`, through SkillsMiddleware subclassed to rescan every
+run. A read of a Skill's file is reported as the step `read_skill`.
+
 **Resuming** (`TaskRequest.resume`, qbot#6): when the agent stopped under a Task, the app runs it
 once more and the graph carries on from the thread's last checkpoint, re-running the step that was
 under way from its start (so qbot's tools must be safe to run twice). If the thread has nothing
@@ -25,8 +29,9 @@ container does, so the app resumes the Task rather than failing it.
 private read (`qbot.agent.private_reads`); the gateway refuses them whatever the agent does.
 
 **Subagents** (ADR-0003): deepagents' default general-purpose Subagent is replaced by qbot's own
-(same name, so deepagents doesn't add its default), which carries the private-read middleware, as
-deepagents' Subagents don't inherit the parent's. It has the parent's tools and `interrupt_on`.
+(same name, so deepagents doesn't add its default), as deepagents' Subagents don't inherit the
+parent's middleware. It carries qbot's own middleware (private reads, Skills, Facts) in the
+parent's order, and has the parent's tools, backend and `interrupt_on`.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -34,7 +39,7 @@ from typing import Any, Literal, cast
 
 import httpx
 from deepagents import create_deep_agent  # pyright: ignore[reportUnknownVariableType]
-from deepagents.backends import StateBackend
+from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.subagents import SubAgent
 from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
@@ -57,6 +62,13 @@ from qbot.agent.protocol import (
     PlanItem,
     StepEvent,
     TaskRequest,
+)
+from qbot.agent.skills import (
+    SKILLS_ROUTE,
+    GatewaySkillFiles,
+    RescanningSkillsMiddleware,
+    gateway_skills,
+    skill_read,
 )
 from qbot.agent.tools import gateway_tools
 
@@ -84,13 +96,14 @@ SUBAGENT_PROMPT = (
 )
 
 
-def qbot_subagent(middleware: PrivateReadMiddleware) -> SubAgent:
-    """qbot's general-purpose Subagent, with its own instance of the private-read middleware."""
+def qbot_subagent(middleware: list[AgentMiddleware[Any, Any, Any]]) -> SubAgent:
+    """qbot's general-purpose Subagent, with its own instances of qbot's middleware (private
+    reads, Skills, Facts), which deepagents' default would lack."""
     return {
         "name": SUBAGENT_NAME,
         "description": SUBAGENT_DESCRIPTION,
         "system_prompt": SUBAGENT_PROMPT,
-        "middleware": [cast(AgentMiddleware[Any, Any, Any], middleware)],
+        "middleware": middleware,
     }
 
 
@@ -180,24 +193,36 @@ async def run_task(
 ) -> None:
     try:
         found = await gateway_tools(gateway)
+        skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
+        backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})
+        facts = await load_facts(gateway)
 
-        def private_reads() -> PrivateReadMiddleware:
-            return PrivateReadMiddleware(read_before=request.read_private, closed=found.closed)
+        def qbot_middleware() -> list[AgentMiddleware[Any, Any, Any]]:
+            """qbot's own middleware, fresh for the agent and for its Subagent, in this order.
+            FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11). The
+            Skills middleware has a name of its own, so deepagents keeps it here, before the
+            Facts. The private-read middleware's note comes before both."""
+            return [
+                cast(
+                    AgentMiddleware[Any, Any, Any],
+                    PrivateReadMiddleware(read_before=request.read_private, closed=found.closed),
+                ),
+                RescanningSkillsMiddleware(backend),
+                FactsMiddleware(facts),
+            ]
 
-        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11).
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             TodoListMiddleware(),
             MessageFilesMiddleware(request),
-            cast(AgentMiddleware[Any, Any, Any], private_reads()),
-            FactsMiddleware(await load_facts(gateway)),
+            *qbot_middleware(),
         ]
         agent = create_deep_agent(
             model=model,
             tools=found.tools,
             system_prompt=request.system_prompt,
             middleware=middleware,
-            subagents=[qbot_subagent(private_reads())],
-            backend=StateBackend(),
+            subagents=[qbot_subagent(qbot_middleware())],
+            backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(found.needs_approval),
         )
@@ -227,7 +252,8 @@ async def run_task(
                         if node.startswith(_HITL_NODE):
                             continue
                         for call in message.tool_calls:
-                            await emit(StepEvent(tool=call["name"]))
+                            read = skill_read(call["name"], call["args"])
+                            await emit(StepEvent(tool="read_skill" if read else call["name"]))
                 if "todos" in update:
                     plan = _plan(update["todos"])
                     if plan is not None:

@@ -25,7 +25,8 @@ run on Anthropic's side): after a private read the gateway refuses such a call.
 
 A refused call reaches the model as words (`closed_words`), and the Owner gets a line under the
 answer, once per tool (`skipped_line`). What a Task read is kept in `task_private_reads`, so the
-closing lasts across the Task's runs and a restart.
+closing lasts across the Task's runs and a restart. A Task handed another Task's answer (Save as
+skill's drafting Task) starts as having read what that Task read (`carry`).
 """
 
 import sqlite3
@@ -74,6 +75,26 @@ def record(db: sqlite3.Connection, grant: Grant, tool: GatewayTool[Any]) -> None
         (grant.task_id, source(tool)),
     )
     grant.read_private = True
+
+
+def note_read_before(db: sqlite3.Connection, grant: Grant) -> None:
+    """Records that the Task started as having read the Owner's own data (its Conversation's
+    flag), so the Task's record is whole for `carry` (call it as a run starts)."""
+    if grant.read_private_before:
+        db.execute(
+            "INSERT OR IGNORE INTO task_private_reads (task_id, source) VALUES (?, ?)",
+            (grant.task_id, OWNER_DATA),
+        )
+
+
+def carry(db: sqlite3.Connection, *, source_task: str, task: str) -> None:
+    """`task` starts as having read what `source_task` read, held by the same operators: it is
+    handed `source_task`'s answer (a Save as skill drafting Task, `qbot.skills.proposals`)."""
+    db.execute(
+        "INSERT OR IGNORE INTO task_private_reads (task_id, source) "
+        "SELECT ?, source FROM task_private_reads WHERE task_id = ?",
+        (task, source_task),
+    )
 
 
 def sources(db: sqlite3.Connection, grant: Grant) -> set[str]:

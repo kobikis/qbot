@@ -41,8 +41,11 @@ whatever the agent does. The agent's own middleware only keeps the model's view 
   search), which run on Anthropic's side and could put what was read in a URL. After a private
   read the gateway refuses a model call that carries any of them.
 - A Task whose Conversation read something private starts as having read the Owner's own data.
+  A Save as skill drafting Task is handed another Task's answer, so it starts as having read
+  what that Task read (held by the same operators).
 - **The model's view:** qbot's middleware keeps a private-read flag and the closed tools in the
   agent's state, from the gateway's answers, and leaves the closed tools out of each model call,
   saying they are closed rather than missing. Both fields have reducers, so a read inside a
   Subagent reaches its parent, also from Subagents running side by side. deepagents' default
-  general-purpose Subagent is replaced by qbot's own, which carries the same middleware.
+  general-purpose Subagent is replaced by qbot's own, which carries qbot's middleware in the
+  main agent's order: private reads, Skills, then the Facts.

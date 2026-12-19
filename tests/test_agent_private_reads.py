@@ -18,16 +18,21 @@ import support.closing_area
 from qbot.agent.fake_model import ScriptedChatModel
 from qbot.agent.gateway_client import GatewayClient
 from qbot.agent.protocol import AgentEvent, AnswerEvent, TaskRequest
-from qbot.agent.run import SUBAGENT_DESCRIPTION, run_task
+from qbot.agent.run import SUBAGENT_DESCRIPTION, SUBAGENT_PROMPT, run_task
+from qbot.agent.skills import SKILLS_PROMPT
+from qbot.facts import store as facts
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
+from support.clients import FakeClock
 from support.closing_area.connections.gateway_tools import CALLS
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, make_gateway, open_task
 
 pytestmark = pytest.mark.anyio
+
+SKILLS_HEADING = SKILLS_PROMPT.splitlines()[0]
 
 
 class Watching(ScriptedChatModel):
@@ -194,6 +199,32 @@ async def test_qbots_own_subagent_replaces_the_default_general_purpose_one(
     assert DEFAULT_GENERAL_PURPOSE_DESCRIPTION not in task_tool
 
 
+async def test_qbots_subagent_gets_the_skills_and_the_facts_in_the_agents_order(
+    gateway: Gateway,
+) -> None:
+    with gateway.database.connect() as db:
+        facts.add(db, FakeClock()(), "Answer in Hebrew")
+    await _run(
+        gateway,
+        open_task(gateway),
+        _call("read_notes", "c1", text="dentist"),
+        _hand_off("c2", "Tell Slack the dentist's number."),
+        "Slack is closed.",  # The Subagent.
+        "I didn't post it.",
+    )
+
+    parent, subagent = _system(Watching.seen[1]), _system(Watching.seen[2])
+    assert subagent.startswith(SUBAGENT_PROMPT)
+    for prompt in (parent, subagent):
+        closed, skills, owner_facts = (
+            prompt.index("Closed for the rest of this Task"),
+            prompt.index(SKILLS_HEADING),
+            prompt.index("Answer in Hebrew"),
+        )
+        assert closed < skills < owner_facts
+        assert prompt.rstrip().endswith("1. Answer in Hebrew")
+
+
 async def test_a_task_whose_conversation_read_something_private_starts_closed(
     gateway: Gateway,
 ) -> None:
@@ -206,7 +237,8 @@ async def test_a_task_whose_conversation_read_something_private_starts_closed(
 
 
 class Delegating(Watching):
-    """Hands two parts to Subagents at once; each Subagent reads what its part names."""
+    """Hands two parts to Subagents at once; each Subagent reads the Notes its part names, so
+    both write the private-read fields back in the same step."""
 
     @override
     def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
@@ -215,10 +247,10 @@ class Delegating(Watching):
         if isinstance(last, ToolMessage):
             # A Subagent's read came back, or both Subagents reported to the parent.
             reply = AIMessage(content=f"Done after {last.name}.")
-        elif "notes" in last.text and len(messages) <= 3:
-            reply = _call("read_notes", "s-notes", text="dentist")
-        elif "mail" in last.text and len(messages) <= 3:
-            reply = _call("search_mail", "s-mail", text="flights")
+        elif "dentist" in last.text:
+            reply = _call("read_notes", "s-dentist", text="dentist")
+        elif "passport" in last.text:
+            reply = _call("read_notes", "s-passport", text="passport")
         else:
             reply = AIMessage(
                 content="",
@@ -228,7 +260,7 @@ class Delegating(Watching):
                         "args": {"description": d, "subagent_type": "general-purpose"},
                         "id": f"c-{n}",
                     }
-                    for n, d in enumerate(("Look in the notes.", "Look in the mail."))
+                    for n, d in enumerate(("Find the dentist.", "Find the passport."))
                 ],
             )
         return ChatResult(generations=[ChatGeneration(message=reply)])
@@ -258,7 +290,6 @@ async def test_parallel_subagents_both_close_the_tools_in_their_parent(gateway: 
         await client.aclose()
 
     assert emitted[-1] == AnswerEvent(text="Done after task.")
-    assert sorted(CALLS) == ["read_notes: dentist", "search_mail: flights"]
+    assert sorted(CALLS) == ["read_notes: dentist", "read_notes: passport"]
     parent_after = Watching.tools[-1]
-    # Both reads reached the parent: the Notes read closed even Gmail's own tools.
     assert {"post_message", "create_event", "search_mail", "fetch_page"}.isdisjoint(parent_after)
