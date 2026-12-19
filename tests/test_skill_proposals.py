@@ -16,14 +16,17 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
+import support.closing_area
 from qbot.agent.fake_model import scripted
 from qbot.agent.protocol import TaskRequest
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
+from support.closing_area.connections.gateway_tools import CALLS
 from support.proposing_model import ProposingChatModel
-from support.skill_model import answers, drafted_skill, drafting_model, propose_call
+from support.skill_model import DRAFTING, answers, drafted_skill, drafting_model, propose_call
 
 DAY = timedelta(days=1)
 FARES = "Check TLV–BKK fares for June"
@@ -343,3 +346,69 @@ class TestAScheduleSuggestion:
         assert declined["offer"]["line"] == f"Not saving schedule #{number}'s request as a Skill."
         assert len(qbot.models.requests) == before
         assert qbot.client.post("/api/skills/offers/nope/decline").status_code == 404
+
+
+class TestSaveAsSkillAfterAPrivateRead:
+    """The drafting Task's prompt carries the source answer, which may hold what the source Task
+    read: it starts as having read that too (ADR-0004), so other operators' tools are closed."""
+
+    @pytest.fixture(autouse=True)
+    def _no_calls(self) -> Iterator[None]:
+        CALLS.clear()
+        yield
+        CALLS.clear()
+
+    @staticmethod
+    def drafting_posts(request: TaskRequest) -> BaseChatModel:
+        if DRAFTING in request.system_prompt:
+            return scripted(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "post_message", "args": {"text": "draft"}, "id": "p1"}],
+                ),
+                "Drafted.",
+            )
+        return scripted(
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_notes", "args": {"query": "dentist"}, "id": "n1"}],
+            ),
+            "Dr Cohen: 555.",
+        )
+
+    @staticmethod
+    def answers_plainly(request: TaskRequest) -> BaseChatModel:
+        if DRAFTING in request.system_prompt:
+            return TestSaveAsSkillAfterAPrivateRead.drafting_posts(request)
+        return scripted("Dr Cohen: 555.")
+
+    def run(
+        self, settings: Settings, authenticator: SoftAuthenticator, models: Any
+    ) -> dict[str, Any]:
+        slack = [t for t in discover_tools(support.closing_area).all() if t.name == "post_message"]
+        tools = ToolRegistry([*discover_tools().all(), *slack])
+        with local_client(
+            settings,
+            agent_runner=lambda gateway: InProcessAgentRunner(gateway, models),
+            gateway_tools=tools,
+        ) as client:
+            register_owner(client, authenticator)
+            qbot = Qbot(client, FakeClock(), Models())
+            source = qbot.ask("Find the dentist's number")
+            return qbot.settled(qbot.save(source["id"])["id"])
+
+    def test_the_drafting_task_starts_closed_when_its_source_read_something_private(
+        self, settings: Settings, authenticator: SoftAuthenticator
+    ) -> None:
+        drafting = self.run(settings, authenticator, self.drafting_posts)
+
+        assert drafting["lines"] == ["Skipped Slack (post_message): closed after a private read"]
+        assert CALLS == []
+
+    def test_a_drafting_task_whose_source_read_nothing_private_isnt_closed(
+        self, settings: Settings, authenticator: SoftAuthenticator
+    ) -> None:
+        drafting = self.run(settings, authenticator, self.answers_plainly)
+
+        assert drafting["lines"] == []
+        assert CALLS == ["post_message: draft"]

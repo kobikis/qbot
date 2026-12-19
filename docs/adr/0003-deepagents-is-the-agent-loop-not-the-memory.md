@@ -19,7 +19,7 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 
 **Workarounds qbot carries:**
 - SkillsMiddleware is subclassed to rescan Skills on every run, until #5416 is fixed.
-- The private-read middleware (ADR-0004) is added to every Subagent, and deepagents' default general-purpose Subagent is replaced, because Subagents don't inherit the main agent's middleware.
+- The private-read middleware (ADR-0004), the Skills and the Facts are added to every Subagent, and deepagents' default general-purpose Subagent is replaced by qbot's own, because Subagents don't inherit the main agent's middleware.
 
 Why: deepagents saves writing a loop, planning, Subagents and approvals, but it treats prompt injection as out of scope and is 0.x beta with frequent releases. The research is in `docs/design/2026-12-19-split/deepagents.md`.
 

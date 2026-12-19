@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from qbot.db import Database
 from qbot.deps import timestamp
+from qbot.gateway import private_reads
 from qbot.schedules import service as schedules
 from qbot.schedules.rules import ScheduleError
 from qbot.skills import library
@@ -120,7 +121,8 @@ def _start_draft(
     schedule: int | None,
 ) -> TaskView:
     """Starts the drafting Task (call it on the event loop). Nothing awaits between the start and
-    the record, so its run can't read its prompt before the app knows it drafts."""
+    the record, so its run can't read its prompt before the app knows it drafts. Its prompt
+    carries the source's answer, so it starts as having read what the source read (ADR-0004)."""
     task = tasks.start(save_as_skill_text(name))
     with database.connect() as db:
         db.execute(
@@ -128,6 +130,7 @@ def _start_draft(
             "VALUES (?, ?, ?, ?, ?)",
             (task.id, source_task_id, request, name, schedule),
         )
+        private_reads.carry(db, source_task=source_task_id, task=task.id)
     return task
 
 

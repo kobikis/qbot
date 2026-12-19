@@ -7,7 +7,9 @@ It serves, to a caller with a running Task's key:
 - `POST /ollama/api/chat`: the model call on Ollama, to Ollama on this Mac, for the Task's model;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
-  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`). After a
+  private read, other operators' outbound tools are refused for the rest of the Task
+  (`qbot.gateway.private_reads`, ADR-0004); both answers say which tools are closed;
 - `POST /skills/list`, `POST /skills/read`: the Owner's enabled Skills, and their files one by one
   (`qbot.skills.library`), recording each Skill the Task read.
 - `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
@@ -37,7 +39,7 @@ from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, OLLAMA_PATH, Model
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.facts.prompt import facts_prompt
-from qbot.gateway import checkpoints
+from qbot.gateway import checkpoints, private_reads
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
 from qbot.gateway.grants import Grant, Grants
@@ -243,6 +245,14 @@ class Gateway:
         if grant.model.provider != "anthropic":
             raise Refused(403, NOT_ON_CLAUDE)
         body = checked_model_call(await request.body(), grant.model.name)
+        carried = private_reads.model_tools(body)
+        if carried:
+            with self.database.connect() as db:
+                read = private_reads.sources(db, grant)
+            if read:
+                raise Refused(
+                    403, private_reads.MODEL_TOOLS_CLOSED.format(tools=", ".join(carried))
+                )
         if grant.budget_usd is not None and grant.budget_spent and "count_tokens" not in path:
             grant.budget_stopped = True
             raise Refused(402, budget_words(grant.budget_usd))
@@ -323,7 +333,14 @@ class Gateway:
 
     async def _tools_list(self, request: Request) -> dict[str, Any]:
         await _parsed(request, _Empty, limit=1024)
-        return {"tools": [tool.spec() for tool in self.tools.all()]}
+        with self.database.connect() as db:
+            private_reads.note_read_before(db, request.state.grant)
+            read = private_reads.sources(db, request.state.grant)
+        tools = self.tools.all()
+        return {
+            "tools": [tool.spec() for tool in tools],
+            "closed": private_reads.closed(tools, read),
+        }
 
     async def _tools_call(self, request: Request) -> dict[str, Any]:
         grant: Grant = request.state.grant
@@ -342,6 +359,13 @@ class Gateway:
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
         with self.database.connect() as db:
+            read = private_reads.sources(db, grant)
+            if private_reads.closes(tool, read):
+                to = tool.outbound.name if tool.outbound is not None else tool.name
+                line = private_reads.skipped_line(tool.name, to)
+                if line not in grant.answer_lines:
+                    grant.add_answer_line(line)
+                raise Refused(403, private_reads.closed_words(tool.name, to))
             if tool.proposal is not None and not inbox.take_approval(
                 db,
                 thread_id=grant.thread_id,
@@ -360,6 +384,9 @@ class Gateway:
             )
             outcome = tool.run(context, arguments)
             result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome
+            if tool.private_read:
+                private_reads.record(db, grant, tool)
+                read = private_reads.sources(db, grant)
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]
@@ -367,7 +394,11 @@ class Gateway:
             {"type": "image", "mime_type": image.mime_type, "base64": image.base64}
             for image in result.images
         ]
-        return {"content": content}
+        return {
+            "content": content,
+            "private_read": tool.private_read,
+            "closed": private_reads.closed(self.tools.all(), read),
+        }
 
     # --- The Owner's Skills ---
 

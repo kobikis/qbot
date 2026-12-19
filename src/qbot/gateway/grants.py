@@ -41,10 +41,16 @@ class Grant:
     usage: Usage = field(default_factory=Usage)
     # Set when the gateway refused a model call because the budget was spent.
     budget_stopped: bool = False
+    # Whether the Task started as having read something private (its Conversation had): that
+    # read counts as the Owner's own data (`qbot.gateway.private_reads`).
+    read_private_before: bool = field(init=False, default=False)
 
     @property
     def budget_spent(self) -> bool:
         return self.budget_usd is not None and self.usage.usd >= self.budget_usd
+
+    def __post_init__(self) -> None:
+        self.read_private_before = self.read_private
 
     def add_answer_line(self, line: str) -> None:
         """A line the app adds under the Task's answer ("Added 1 to-do."), from a tool's run."""

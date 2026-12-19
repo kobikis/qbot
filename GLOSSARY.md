@@ -79,3 +79,11 @@ _Avoid_: Queue, approvals list, notifications
 **Proposal**:
 Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule asked for in chat, a Skill, a call to an Ask tool, or a changed list value.
 _Avoid_: Request, suggestion, pending action
+
+**Private read**:
+qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. After one, tools that could carry what was read to someone else are closed for the rest of the Task.
+_Avoid_: Taint, sensitive read
+
+**Operator**:
+Whoever runs the server an app's tools talk to, such as Google for both Gmail and Calendar. A private read from one app doesn't close the tools of another app with the same operator.
+_Avoid_: Provider, vendor, host

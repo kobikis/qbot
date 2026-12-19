@@ -12,13 +12,16 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 import support.approval_area
+import support.closing_area
+from qbot.agent.fake_model import scripted
 from qbot.agent.protocol import ModelChoice, TaskRequest
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
-from qbot.gateway.tools import discover_tools
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks.context import context_tokens
 from qbot.tasks.prompt import system_prompt
@@ -27,6 +30,7 @@ from qbot.tasks.service import QUEUED, WAITING
 from support.agents import DyingAgent, Script, TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
+from support.closing_area.connections.gateway_tools import CALLS
 
 
 @pytest.fixture
@@ -292,6 +296,39 @@ def test_a_conversation_remembers_a_private_read_and_its_next_task_starts_with_i
     assert grants[2].read_private
     assert grants[4].read_private
     assert not grants[3].read_private
+
+
+def _calls(name: str) -> BaseChatModel:
+    """A model that calls the closing area's `name` tool once, then answers."""
+    call = {"name": name, "args": {"text": "hi"}, "id": f"{name}-1"}
+    return scripted(AIMessage(content="", tool_calls=[call]), "Done.")
+
+
+def test_after_a_private_read_a_follow_up_starts_with_other_operators_tools_closed(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    CALLS.clear()
+    closing = discover_tools(support.closing_area).all()
+    tools = ToolRegistry([t for t in closing if t.name in {"read_notes", "post_message"}])
+
+    def model(request: TaskRequest) -> BaseChatModel:
+        return _calls("read_notes" if request.text == "Read my notes" else "post_message")
+
+    with local_client(
+        settings,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, model),
+        gateway_tools=tools,
+    ) as client:
+        register_owner(client, authenticator)
+        read = _ask(client, "Read my notes")
+        _ended(client, read["id"])
+        follow_up = _ended(client, _ask(client, "Post it", read["conversationId"])["id"])
+        elsewhere = _ended(client, _ask(client, "Post it")["id"])
+
+    assert follow_up["lines"] == ["Skipped Slack (post_message): closed after a private read"]
+    assert elsewhere["lines"] == []
+    assert CALLS == ["read_notes: hi", "post_message: hi"]
+    CALLS.clear()
 
 
 def test_the_agent_is_told_the_conversations_thread_and_the_models_context(
