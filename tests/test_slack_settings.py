@@ -127,17 +127,13 @@ def test_connecting_keeps_the_tokens_in_the_keychain_and_never_sends_them_back(
     [
         (
             {"botToken": "", "appToken": APP_TOKEN},
-            {
-                "bot": "Paste the bot token. Copy the Bot User OAuth Token from the app's OAuth & "
-                "Permissions page."
-            },
+            "Paste the bot token. Copy the Bot User OAuth Token from the app's OAuth & "
+            "Permissions page.",
         ),
         (
             {"botToken": BOT_TOKEN, "appToken": "xoxb-wrong"},
-            {
-                "app": "An app token starts with xapp-. Make one under the app's Basic "
-                "Information → App-Level Tokens, with the connections:write scope."
-            },
+            "An app token starts with xapp-. Make one under the app's Basic "
+            "Information → App-Level Tokens, with the connections:write scope.",
         ),
     ],
 )
@@ -145,7 +141,7 @@ def test_a_token_that_wont_do_says_why_and_nothing_is_saved(
     app_client: TestClient,
     secrets: MemorySecretStore,
     tokens: dict[str, str],
-    expected: dict[str, str],
+    expected: str,
 ) -> None:
     response = app_client.put("/api/slack/tokens", json=tokens)
     assert response.status_code == 400
@@ -158,22 +154,18 @@ def test_a_token_that_wont_do_says_why_and_nothing_is_saved(
     [
         (
             Slack(bot="invalid_auth"),
-            {
-                "bot": "Slack doesn't recognise this bot token. Copy the Bot User OAuth Token "
-                "from the app's OAuth & Permissions page."
-            },
+            "Slack doesn't recognise this bot token. Copy the Bot User OAuth Token "
+            "from the app's OAuth & Permissions page.",
         ),
         (
             Slack(app="missing_scope"),
-            {
-                "app": "This app token lacks the connections:write scope. Make one under the "
-                "app's Basic Information → App-Level Tokens, with the connections:write scope."
-            },
+            "This app token lacks the connections:write scope. Make one under the "
+            "app's Basic Information → App-Level Tokens, with the connections:write scope.",
         ),
     ],
 )
 def test_slack_refusing_a_token_is_said_in_words(
-    app_client: TestClient, secrets: MemorySecretStore, expected: dict[str, str]
+    app_client: TestClient, secrets: MemorySecretStore, expected: str
 ) -> None:
     response = app_client.put("/api/slack/tokens", json=TOKENS)
     assert response.status_code == 400

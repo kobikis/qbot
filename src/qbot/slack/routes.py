@@ -4,7 +4,7 @@
   open claim. No token is ever sent back.
 - `PUT /api/slack/tokens {botToken, appToken}`: checks both with Slack, keeps them in the
   Keychain (`slack-bot-token`, `slack-app-token`, listed in Settings → Secrets) and connects.
-  400 `{bot?, app?}` with why each won't do.
+  400 with why one won't do (the bot token's problem first).
 - `DELETE /api/slack/tokens`: forgets them and disconnects.
 - `POST /api/slack/claim`: a one-time code (shown once, 10 minutes) for the Owner to DM the bot
   as `claim <code>`. `DELETE /api/slack/owner`: forgets the Owner; Slack answers no one.
@@ -13,7 +13,6 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from qbot.db import Database
@@ -81,16 +80,12 @@ async def slack_view(slack: SlackDep, database: DatabaseDep) -> SlackView:
     return _view(slack, database)
 
 
-@router.put("/tokens", response_model=SlackView)
-async def connect(body: Tokens, slack: SlackDep, database: DatabaseDep) -> SlackView | JSONResponse:
+@router.put("/tokens")
+async def connect(body: Tokens, slack: SlackDep, database: DatabaseDep) -> SlackView:
     check = await slack.connect(body.botToken, body.appToken)
     if not check.ok:
-        detail = {
-            key: words
-            for key, words in (("bot", check.bot_problem), ("app", check.app_problem))
-            if words is not None
-        }
-        return JSONResponse({"detail": detail}, status_code=400)
+        detail = " ".join(w for w in (check.bot_problem, check.app_problem) if w is not None)
+        raise HTTPException(status_code=400, detail=detail)
     return _view(slack, database)
 
 

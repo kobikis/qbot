@@ -58,6 +58,8 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_ga
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
+from support.fake_slack import FakeSlack, FakeSocketMode
+from support.fake_slack import web_transport as slack_transport
 from support.fake_telegram import FakeTelegram
 from support.fakes import MemorySecretStore
 from support.list_scripts import list_script
@@ -164,6 +166,8 @@ def create_e2e_app() -> FastAPI:
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
         telegram_api=FakeTelegram(),
+        slack_transport=slack_transport(slack=FakeSlack()),
+        slack_connect=FakeSocketMode().connect,
     )
     app.state.tasks.retry_every = RETRY_EVERY
     return app
