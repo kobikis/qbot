@@ -85,6 +85,10 @@ def checkpoint(path: Path) -> Fields | None:
         return None
     except (OSError, ValueError) as error:
         raise Unreadable(f"{path} isn't a checkpoint qbot can read ({error}).") from None
+    # With fakes in software-factory's world (canned agents, the fake tracker…) the Foreman saves
+    # `{checkpoint, fakeWorld}`; the Owner's data is the inner checkpoint either way.
+    if isinstance(value, dict) and "checkpoint" in value and "version" not in value:
+        value = cast(Fields, value)["checkpoint"]
     if not isinstance(value, dict) or cast(Fields, value).get("version") != 1:
         raise Unreadable(f"{path} isn't a version 1 checkpoint of software-factory's Foreman.")
     return cast(Fields, value)
