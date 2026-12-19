@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -110,11 +112,17 @@ def test_a_read_then_a_write_waits_for_another_writer_instead_of_failing(tmp_pat
         db.execute("CREATE TABLE counter (n INTEGER)")
         db.execute("INSERT INTO counter VALUES (0)")
 
-    with database.connect() as db:
-        db.execute("SELECT n FROM counter").fetchone()
+    def task_writes() -> None:
         with database.connect() as task:
             task.execute("UPDATE counter SET n = n + 1")
+
+    task = threading.Thread(target=task_writes)
+    with database.connect() as db:
+        db.execute("SELECT n FROM counter").fetchone()
+        task.start()
+        time.sleep(0.05)  # The Task's write waits for this transaction.
         db.execute("UPDATE counter SET n = n + 10")
+    task.join(5)
 
     with database.connect() as db:
         assert db.execute("SELECT n FROM counter").fetchone()[0] == 11
@@ -125,7 +133,7 @@ def test_a_write_transaction_holds_the_write_lock_from_its_start(tmp_path: Path)
     database = Database(tmp_path / "qbot.db", migrations=tmp_path / "none")
     (tmp_path / "none").mkdir()
     database.migrate()
-    with database.write() as db:
+    with database.connect() as db:
         db.execute("SELECT count(*) FROM schema_migrations").fetchone()
         other = sqlite3.connect(database.path, timeout=0)
         with pytest.raises(sqlite3.OperationalError, match="locked"):
@@ -142,7 +150,7 @@ def test_a_write_transaction_that_fails_leaves_nothing(tmp_path: Path) -> None:
     database.migrate()
 
     def fail_after_writing() -> None:
-        with database.write() as db:
+        with database.connect() as db:
             db.execute("INSERT INTO schema_migrations VALUES ('a', 'b', 'c')")
             raise RuntimeError
 

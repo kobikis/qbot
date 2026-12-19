@@ -111,8 +111,7 @@ def drafting_prompt(db: sqlite3.Connection, task_id: str) -> str | None:
     return skill_draft_prompt(request=draft.request, answer=answer, name=draft.name)
 
 
-def _start_draft(
-    database: Database,
+async def _start_draft(
     tasks: TaskService,
     *,
     source_task_id: str,
@@ -120,39 +119,40 @@ def _start_draft(
     name: str | None,
     schedule: int | None,
 ) -> TaskView:
-    """Starts the drafting Task (call it on the event loop). Nothing awaits between the start and
-    the record, so its run can't read its prompt before the app knows it drafts. Its prompt
-    carries the source's answer, so it starts as having read what the source read (ADR-0004)."""
-    task = tasks.start(save_as_skill_text(name))
-    with database.connect() as db:
+    """Starts the drafting Task, recorded as one with it, so its run can't read its prompt before
+    the app knows it drafts. Its prompt carries the source's answer, so it starts as having read
+    what the source read (ADR-0004)."""
+
+    def record(db: sqlite3.Connection, task_id: str) -> None:
         db.execute(
             "INSERT INTO skill_drafts (task_id, source_task_id, request, name, schedule) "
             "VALUES (?, ?, ?, ?, ?)",
-            (task.id, source_task_id, request, name, schedule),
+            (task_id, source_task_id, request, name, schedule),
         )
-        private_reads.carry(db, source_task=source_task_id, task=task.id)
-    return task
+        private_reads.carry(db, source_task=source_task_id, task=task_id)
+
+    return await tasks.start(save_as_skill_text(name), then=record)
 
 
-def save_as_skill(
+async def save_as_skill(
     database: Database, tasks: TaskService, *, task_id: str, name: str | None = None
 ) -> TaskView:
     """`save as skill [name]` under the Task `task_id`: starts a Task that drafts a Skill from
-    its request and answer (call it on the event loop). `SaveRefused` says why not."""
+    its request and answer. `SaveRefused` says why not."""
     if name is not None and (not KEBAB.match(name) or len(name) > NAME_LIMIT):
         raise SaveRefused(BAD_NAME)
     source = tasks.get(task_id)
     if source is None:
         raise SaveRefused(NO_SUCH_ANSWER)
-    with database.connect() as db:
+    with database.read() as db:
         if draft_of(db, task_id) is not None:
             raise SaveRefused(DRAFTS_ALREADY)
     if source.status == "failed":
         raise SaveRefused(FAILED)
     if source.status != "done" or source.answer is None:
         raise SaveRefused(NOT_ANSWERED)
-    return _start_draft(
-        database, tasks, source_task_id=task_id, request=source.text, name=name, schedule=None
+    return await _start_draft(
+        tasks, source_task_id=task_id, request=source.text, name=name, schedule=None
     )
 
 
@@ -288,12 +288,12 @@ class Decided:
     task: TaskView | None = None
 
 
-def decide_offer(
+async def decide_offer(
     database: Database, tasks: TaskService, now: datetime, offer_id: str, *, accept: bool
 ) -> Decided:
-    """The Owner's yes or no on an offer (call it on the event loop): Draft it starts a drafting
-    Task; Switch changes the Schedule's text. `OfferRefused` says why not."""
-    with database.write() as db:
+    """The Owner's yes or no on an offer: Draft it starts a drafting Task; Switch changes the
+    Schedule's text. `OfferRefused` says why not."""
+    async with database.transaction() as db:
         offer = offer_view(db, offer_id)
         if offer is None:
             raise OfferRefused(NO_SUCH_OFFER, 404)
@@ -325,18 +325,17 @@ def decide_offer(
             (status, timestamp(now), offer_id),
         )
     if request is not None:
-        answer_task = _start_draft(
-            database,
+        answer_task = await _start_draft(
             tasks,
             source_task_id=offer.taskId,
             request=request,
             name=None,
             schedule=offer.schedule,
         )
-        with database.connect() as db:
+        async with database.transaction() as db:
             db.execute(
                 "UPDATE skill_offers SET draft_task_id = ? WHERE id = ?", (answer_task.id, offer_id)
             )
-    with database.connect() as db:
+    with database.read() as db:
         decided = offer_view(db, offer_id)
     return Decided(offer=decided or offer, task=answer_task)

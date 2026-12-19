@@ -41,7 +41,7 @@ class ChatCommandContext:
     surface: Literal["web", "slack", "telegram"]
     thread: str | None = None
     """Where on the Surface the words came from, for what answers there later (a Schedule's
-    runs): "telegram" for the Owner's Telegram chat; None on the web."""
+    runs): "telegram:<chat id>" for a Telegram chat; None on the web."""
 
 
 @dataclass(frozen=True)

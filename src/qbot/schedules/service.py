@@ -158,7 +158,7 @@ def create(
     thread: str | None = None,
 ) -> Schedule:
     """Made on the Schedules page: active at once. Asked for in chat: waiting for approval.
-    `thread` is where its runs answer besides the web ("telegram": the Owner's Telegram chat)."""
+    `thread` is where its runs answer besides the web ("telegram:<chat id>": that Telegram chat)."""
     count = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
     if count >= MAX_SCHEDULES:
         raise ScheduleError(f"There are {MAX_SCHEDULES} schedules already. Delete one first.")

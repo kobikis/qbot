@@ -4,9 +4,9 @@ with no model. Schedules start their due runs here; Watches (#19) check their so
 **To add a job** (an area such as watches), write `src/qbot/<area>/timer_jobs.py`:
 
     async def _check(ctx: TimerContext) -> None:
-        with ctx.database.connect() as db:
-            ...                                   # what's due, by ctx.clock()
-        ctx.tasks.start("…")                      # a Task, if the job starts one
+        async with ctx.database.transaction() as db:
+            ...                                   # what's due, by ctx.clock() (see qbot.db)
+        await ctx.tasks.start("…")                # a Task, if the job starts one
 
     jobs = [TimerJob(name="watches", run=_check, every=timedelta(minutes=30))]
 

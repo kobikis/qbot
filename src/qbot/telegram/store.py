@@ -128,14 +128,14 @@ class ScheduleRun:
     late: bool
 
 
-def new_schedule_runs(db: sqlite3.Connection, now: datetime) -> list[ScheduleRun]:
-    """Recent runs of Schedules made on Telegram that the bot hasn't followed yet."""
+def new_schedule_runs(db: sqlite3.Connection, thread: str, now: datetime) -> list[ScheduleRun]:
+    """Recent runs of Schedules asked for in this chat (`thread`) the bot hasn't followed yet."""
     rows = db.execute(
         "SELECT r.task_id, r.schedule, r.late, s.text FROM schedule_runs r "
         "JOIN schedules s ON s.number = r.schedule "
-        "WHERE s.thread = 'telegram' AND r.at >= ? "
+        "WHERE s.thread = ? AND r.at >= ? "
         "AND r.task_id NOT IN (SELECT task_id FROM telegram_tasks) ORDER BY r.at",
-        (timestamp(now - RUNS_SEEN_FOR),),
+        (thread, timestamp(now - RUNS_SEEN_FOR)),
     ).fetchall()
     return [ScheduleRun(r["task_id"], r["schedule"], r["text"], bool(r["late"])) for r in rows]
 

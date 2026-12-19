@@ -91,7 +91,6 @@ def create_app(
         runner=runner,
         models=TaskModels(database, ollama),
     )
-    tasks.recover_unfinished()
     http_telegram: HttpBotApi | None = None
     if telegram_api is None:
         http_telegram = telegram_api = HttpBotApi()
@@ -106,7 +105,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        tasks.begin()
+        await tasks.begin()
         await telegram.start()
         timer.start()
         yield

@@ -71,6 +71,11 @@ def as_words(text: str) -> str:
     return text if match is None else match[1] + text[match.end() :]
 
 
+def place(chat_id: int) -> str:
+    """Where a Schedule asked for in this chat answers (`schedules.thread`)."""
+    return f"telegram:{chat_id}"
+
+
 def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -338,7 +343,7 @@ class TelegramBot:
             return True
         try:
             command = await asyncio.to_thread(
-                run_chat_command, self._database, self._clock, text, "telegram", "telegram"
+                run_chat_command, self._database, self._clock, text, "telegram", place(chat_id)
             )
         except ChatCommandRefused as refused:
             await self.send(chat_id, str(refused), "why a command couldn't be done")
@@ -444,11 +449,16 @@ class TelegramBot:
             return None if fresh else store.continued(db, chat_id, now)
 
         conversation_id = await self._db(conversation)
+
+        def followed(db: sqlite3.Connection, task_id: str) -> None:
+            store.add_task(db, task_id, chat_id, "asked", now)
+
         try:
-            view = self._tasks.start(text, checked, conversation_id=conversation_id)
+            view = await self._tasks.start(
+                text, checked, conversation_id=conversation_id, then=followed
+            )
         except UnknownConversation:
-            view = self._tasks.start(text, checked)
-        await self._db(lambda db: store.add_task(db, view.id, chat_id, "asked", now))
+            view = await self._tasks.start(text, checked, then=followed)
         await self._status_message(chat_id, view)
 
     async def _status_message(self, chat_id: int, view: TaskView) -> None:
@@ -477,7 +487,7 @@ class TelegramBot:
             await self.send(chat_id, words.NO_ANSWER_TO_SAVE, "that there's nothing to save")
             return
         try:
-            draft = skills.save_as_skill(
+            draft = await skills.save_as_skill(
                 self._database, self._tasks, task_id=task_id, name=parsed.name if parsed else None
             )
         except skills.SaveRefused as refused:
@@ -537,7 +547,7 @@ class TelegramBot:
         elif (offered := words.offer_press(data)) is not None:
             accept, offer_id = offered
             try:
-                decided = skills.decide_offer(
+                decided = await skills.decide_offer(
                     self._database, self._tasks, now, offer_id, accept=accept
                 )
             except skills.OfferRefused as refused:
@@ -567,7 +577,7 @@ class TelegramBot:
         except inbox.AlreadyDecided as decided:
             await answer(str(decided))
             return
-        self._tasks.after_decision(view.taskId)
+        await self._tasks.after_decision(view.taskId)
         await answer("Approved." if approve else "Rejected.")
         await edit(words.proposal_decided(view))
         await self._db(lambda db: store.settle(db, "proposal", proposal_id))
@@ -685,7 +695,7 @@ class TelegramBot:
             if owner is None:
                 return
             now = self._clock()
-            for run in await self._db(lambda db: store.new_schedule_runs(db, now)):
+            for run in await self._db(lambda db: store.new_schedule_runs(db, place(owner), now)):
                 await self._db(lambda db: store.add_task(db, run.task_id, owner, "schedule", now))
                 said = words.schedule_run_started(run.schedule, run.text, run.late)
                 message_id = await self.send(owner, said, "a schedule's run")

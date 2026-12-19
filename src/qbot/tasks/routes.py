@@ -57,7 +57,7 @@ async def ask(
     files = message_files(body.files)
     state = request.app.state
     try:
-        # In a worker thread: a write waiting on SQLite's lock never holds up the event loop.
+        # In a worker thread: a chat command's writes may wait for SQLite's lock (`qbot.db`).
         command = await run_in_threadpool(run_chat_command, state.database, state.clock, text)
     except ChatCommandRefused as refused:
         raise HTTPException(status_code=400, detail=str(refused)) from None
@@ -65,7 +65,7 @@ async def ask(
         response.status_code = 200
         return CommandReply(reply=command.text, open=command.open)
     try:
-        return tasks.start(text, conversation_id=body.conversation, files=files)
+        return await tasks.start(text, conversation_id=body.conversation, files=files)
     except UnknownConversation as unknown:
         raise HTTPException(status_code=404, detail=str(unknown)) from None
 
