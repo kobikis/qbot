@@ -120,7 +120,9 @@ def create_app(
         clock=now,
         gateway=gateway,
         runner=runner,
-        models=TaskModels(database, ollama),
+        models=TaskModels(
+            database, ollama, anthropic=gateway.anthropic, secret_store=store, clock=now
+        ),
     )
     slack_web = HttpSlackWeb(slack_transport)
     slack = SlackService(

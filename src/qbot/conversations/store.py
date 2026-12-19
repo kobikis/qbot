@@ -156,3 +156,16 @@ def latest(db: sqlite3.Connection, limit: int = LISTED) -> tuple[int, list[Summa
         )
         for row in rows
     ]
+
+
+def model_choice(db: sqlite3.Connection, conversation_id: str) -> str | None:
+    """The Chat page's model picker as the Owner last left it here: a Claude model's id, or None
+    for Auto."""
+    row = db.execute(
+        "SELECT model_choice FROM conversations WHERE id = ?", (conversation_id,)
+    ).fetchone()
+    return None if row is None else row["model_choice"]
+
+
+def remember_model_choice(db: sqlite3.Connection, conversation_id: str, model: str | None) -> None:
+    db.execute("UPDATE conversations SET model_choice = ? WHERE id = ?", (model, conversation_id))

@@ -36,6 +36,8 @@ class Grant:
     answer_lines: list[str] = field(default_factory=list[str])
     # Each Task stops at this estimated cost (Claude only); None means no budget (Ollama: free).
     budget_usd: float | None = None
+    # Set when the budget is what is left of the month's limit for Claude: that limit.
+    monthly_limit_usd: float | None = None
     # Where Ollama is, for a Task on Ollama: set by the app, never by the agent.
     ollama_base: str | None = None
     usage: Usage = field(default_factory=Usage)
@@ -70,6 +72,7 @@ class Grants:
         model: ModelChoice,
         *,
         budget_usd: float | None = None,
+        monthly_limit_usd: float | None = None,
         ollama_base: str | None = None,
         read_private: bool = False,
     ) -> Grant:
@@ -79,6 +82,7 @@ class Grants:
             model=model,
             key=secrets.token_hex(32),
             budget_usd=budget_usd,
+            monthly_limit_usd=monthly_limit_usd,
             ollama_base=ollama_base,
             read_private=read_private,
         )

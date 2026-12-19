@@ -1,7 +1,9 @@
 """What qbot may run on, and the rules for each choice, in the Owner's words.
 
-- **Claude:** one of `CLAUDE_MODELS`, with a per-Task budget in dollars and whole cents. `PRICES`
-  turn a model call's usage into its estimated cost (Anthropic's list prices, per million tokens).
+- **Claude:** a routine model and a model for harder requests, each one of `CLAUDE_MODELS`, with
+  a per-Task budget in dollars and whole cents (and a monthly limit, `qbot.model.monthly`).
+  `PRICES` turn a model call's usage into its estimated cost (Anthropic's list prices, per
+  million tokens).
 - **Ollama:** an address on this Mac's loopback (plain http, a host and port only) and a model
   that runs here, never one of Ollama's cloud models.
 
@@ -23,12 +25,14 @@ class ClaudeModel:
 
 
 CLAUDE_MODELS = (
+    ClaudeModel("claude-haiku-5-5", "Haiku 5.5", "Fastest and cheapest, for quick lookups"),
     ClaudeModel("claude-sonnet-5-5", "Sonnet 5.5", "Balanced: good answers at a moderate cost"),
     ClaudeModel("claude-opus-5-5", "Opus 5.5", "Most capable, but slower and the most expensive"),
-    ClaudeModel("claude-haiku-5-5", "Haiku 5.5", "Fastest and cheapest, for quick lookups"),
 )
 CLAUDE_MODEL_IDS = tuple(model.id for model in CLAUDE_MODELS)
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+# Most work runs on the routine model; harder requests on the other (`qbot.model.routing`).
+DEFAULT_ROUTINE_MODEL = "claude-haiku-5-5"
+DEFAULT_HARDER_MODEL = "claude-sonnet-5-5"
 # The key check's model: one token back from it costs a fraction of a cent.
 CHECK_MODEL = "claude-haiku-5-5"
 

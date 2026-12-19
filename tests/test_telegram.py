@@ -151,6 +151,18 @@ def test_the_owners_message_is_a_task_and_its_answer_comes_back(phone: Phone) ->
     assert phone.task("Anything urgent in my mail?")["status"] == "done"
 
 
+def test_a_message_naming_a_model_runs_on_it_and_the_agent_never_sees_the_prefix(
+    phone: Phone,
+) -> None:
+    phone.telegram.message(OWNER, "Opus: plan my week")
+
+    eventually(lambda: len(phone.to_owner()) == 2)
+    assert phone.to_owner()[1].startswith("Answer to plan my week")
+    task = phone.task("plan my week")
+    assert task["status"] == "done"
+    assert task["model"] == "Opus 5.5"
+
+
 def test_the_working_message_says_so_until_the_task_ends(
     phone: Phone, models: TalkingModels
 ) -> None:

@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { conversationDetail, tasksPath, type Conversations } from "./conversations";
 import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
+import { AUTO, conversationPath, pickerChoices, type PickerSource } from "./model-picker";
 import { inProgress, statusLine } from "./progress";
 import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./skill-actions";
 import { TaskProgress } from "./task-progress";
@@ -53,6 +54,8 @@ export default function ChatPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
+  const [modelSource, setModelSource] = useState<PickerSource>();
+  const [picked, setPicked] = useState(AUTO);
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -66,6 +69,25 @@ export default function ChatPage() {
   }, []);
 
   useEffect(loadPast, [loadPast]);
+
+  // The model picker: hidden on Ollama; in an open Conversation, on the Owner's last choice there.
+  useEffect(() => {
+    api<PickerSource>("/api/model").then(setModelSource, () => undefined);
+  }, []);
+  useEffect(() => {
+    let current = true;
+    setPicked(AUTO);
+    if (open !== undefined) {
+      api<{ model: string }>(conversationPath(open)).then(
+        (remembered) => current && setPicked(remembered.model),
+        () => undefined,
+      );
+    }
+    return () => {
+      current = false;
+    };
+  }, [open]);
+  const modelChoices = pickerChoices(modelSource);
 
   // The open Conversation's Tasks; none open is a new chat, empty until its first message.
   useEffect(() => {
@@ -140,7 +162,12 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const body = files.length > 0 ? { text, conversation: open, files: await sentFiles(files) } : { text, conversation: open };
+      const body = {
+        text,
+        conversation: open,
+        ...(modelChoices.length > 0 && { model: picked }),
+        ...(files.length > 0 && { files: await sentFiles(files) }),
+      };
       const sent = await api<Task | CommandReply>("/api/tasks", { body });
       setText("");
       setFiles([]);
@@ -221,6 +248,25 @@ export default function ChatPage() {
             <Button type="submit" disabled={sending || text.trim() === ""}>
               Ask
             </Button>
+            {modelChoices.length > 0 && (
+              <>
+                <label htmlFor="ask-model" className="sr-only">
+                  Model
+                </label>
+                <select
+                  id="ask-model"
+                  value={picked}
+                  onChange={(event) => setPicked(event.target.value)}
+                  className="h-9 rounded-lg border border-border bg-background px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  {modelChoices.map((choice) => (
+                    <option key={choice.value} value={choice.value}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <MessageFiles files={files} onChange={setFiles} onRefused={setError} />
             <span id="ask-hint" className="text-xs text-muted-foreground">
               Enter to send, Shift+Enter for a new line

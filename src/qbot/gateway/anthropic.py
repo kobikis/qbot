@@ -1,8 +1,10 @@
 """The model call: the agent's Anthropic client points at the gateway, which adds the Owner's key
 (from the Keychain) and forwards to api.anthropic.com.
 
-It also makes Settings → Model's check (`check_key`): one minimal request with a pasted or saved
-key, on the cheapest model, so the key goes to the same one host.
+It also makes the app's own short calls, on the trusted side, so the key goes to the same one
+host: Settings → Model's check (`check_key`: one minimal request with a pasted or saved key, on
+the cheapest model) and the routing question before an Owner's Task (`brief_answer`,
+`qbot.model.task`).
 
 Only the Messages API is forwarded (`/v1/messages`, `/v1/messages/count_tokens`), as one JSON
 object, for the Task's own model, never with `mcp_servers` (MCP goes through the gateway,
@@ -17,6 +19,8 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx
+
+from qbot.gateway.usage import Usage, claude_usage
 
 ANTHROPIC = "https://api.anthropic.com"
 ANTHROPIC_KEY_SECRET = "anthropic-api-key"  # noqa: S105 (a name, not a value)
@@ -83,6 +87,14 @@ def key_check_words(response: httpx.Response, api_key: str) -> KeyCheck:
             False, f"Claude couldn't answer the check ({status}). Try again in a minute."
         )
     return KeyCheck(False, f"Claude answered the check with an error ({status}): {said}")
+
+
+@dataclass(frozen=True)
+class BriefAnswer:
+    """What a short call answered, and what it used."""
+
+    text: str
+    usage: Usage
 
 
 class Refused(Exception):
@@ -187,6 +199,46 @@ class AnthropicUpstream:
             cause = _scrubbed(str(error) or type(error).__name__, api_key)
             return KeyCheck(False, f"Couldn't reach Claude: {cause}")
         return key_check_words(response, api_key)
+
+    async def brief_answer(
+        self, api_key: str, model: str, *, system: str, text: str, max_tokens: int
+    ) -> BriefAnswer | None:
+        """One short question from the app (no tools, no history) on `model`; None if Claude
+        couldn't answer it. The key goes only into this request's header."""
+        try:
+            response = await self._client.post(
+                "/v1/messages",
+                headers={
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                content=json.dumps(
+                    {
+                        "model": model,
+                        "max_tokens": max_tokens,
+                        "system": system,
+                        "messages": [{"role": "user", "content": text}],
+                    }
+                ).encode(),
+                timeout=30.0,
+            )
+        except httpx.HTTPError:
+            return None
+        if not response.is_success:
+            return None
+        try:
+            body: Any = response.json()
+        except ValueError:
+            return None
+        content: Any = cast(dict[str, Any], body).get("content") if isinstance(body, dict) else None
+        blocks = cast(list[Any], content) if isinstance(content, list) else []
+        words = "".join(
+            str(cast(dict[str, Any], block).get("text", ""))
+            for block in blocks
+            if isinstance(block, dict) and cast(dict[str, Any], block).get("type") == "text"
+        )
+        return BriefAnswer(text=words, usage=claude_usage(response.content, model))
 
     async def aclose(self) -> None:
         await self._client.aclose()

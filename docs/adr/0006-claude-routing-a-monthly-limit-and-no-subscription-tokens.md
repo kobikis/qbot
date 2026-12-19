@@ -1,0 +1,15 @@
+# Claude by routing and a monthly limit, never a subscription token
+
+The Owner pays for Claude through an Anthropic API key. To keep that bill small (qbot#37, decided 2026-12-19), qbot runs most work on a cheap **routine model** and only harder requests on a stronger one, and it stops spending at a **monthly limit** on top of each Task's budget.
+
+**Routing.** A Task's model is chosen once, when its first run starts; its later runs reuse it.
+- Schedules and Watches run on the routine model (Haiku 5.5 by default).
+- A request from the Owner runs on the Claude model they named, if they named one: a message starting `haiku:`, `sonnet:` or `opus:` (the prefix is taken off what the agent sees), or the Chat page's picker, which each Conversation remembers. Otherwise the app asks the routine model one short question about the message alone: routine, or harder (multi-step planning, long writing, careful analysis)? "Harder" runs on the model for harder requests (Sonnet 5.5 by default); anything else on the routine model. If the question fails, the request runs on the model for harder requests: a wrong guess costs money, not a bad answer.
+- The question is asked by the app, with its own Anthropic client and the Owner's key, like Settings → Model's key check. It never goes through the agent (ADR-0001), and only the Owner's words go in it. What it costs is added to that Task's cost.
+- On Ollama, nothing is routed, and a Claude model named for a request is refused.
+
+**The monthly limit** ($10 by default, $1 to $500) counts every Task's estimated cost, the routing question included, for the Tasks started since the 1st in the Owner's time zone. Once that reaches the limit, a new Task on Claude ends at once, before any model call, saying so and when the month turns. A running Task's budget at the gateway is the smaller of its own budget and what the month has left, and a Task stopped by the month's limit says so. Ollama costs nothing, so it neither counts nor stops. The cost is the gateway's estimate from Anthropic's list prices, so the limit is a guard, not the bill: Tasks running side by side each see what the others had spent when they started, and can together go a little past it.
+
+**Why not a Claude subscription.** A Claude Pro or Max subscription would have cost a flat fee, but qbot refuses its tokens (`sk-ant-oat…`) and only takes an API key. Anthropic accepts subscription tokens only from Claude Code, and its docs bar third-party products from offering claude.ai login or using those credentials. qbot is such a product: its own app and gateway would carry the token. So Settings → Model refuses one in words, and never stores or repeats it.
+
+**Not done:** a button to answer again with the stronger model; it may follow.

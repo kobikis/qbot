@@ -19,14 +19,19 @@ interface ClaudeModel {
 /** Settings → Model as the API sends it (qbot.model.routes.ModelView). Never the key itself. */
 export interface ModelView {
   readonly provider: Provider;
-  readonly claudeModel: string;
+  readonly routineModel: string;
+  readonly harderModel: string;
   readonly taskBudgetUsd: number;
+  readonly monthlyLimitUsd: number;
+  /** What the Tasks started this month cost, from the 1st in the Owner's time zone. */
+  readonly monthSpentUsd: number;
   readonly ollamaUrl: string;
   readonly ollamaModel: string | null;
   readonly keySaved: boolean;
   readonly keyCheck: { readonly works: boolean; readonly at: string } | null;
   readonly claudeModels: readonly ClaudeModel[];
   readonly budgetBounds: { readonly min: number; readonly max: number; readonly default: number };
+  readonly monthlyLimitBounds: { readonly min: number; readonly max: number; readonly default: number };
 }
 
 const CLAUDE_CONSOLE_KEYS_URL = "https://platform.claude.com/settings/keys";
@@ -47,8 +52,16 @@ export function dollars(amount: number): string {
 /** What the next Task runs on, in one line. */
 export function modelSummary(model: ModelView): string {
   if (model.provider === "ollama") return `Tasks run on ${model.ollamaModel ?? "a local model"} on Ollama, on this Mac, free.`;
-  const label = model.claudeModels.find((choice) => choice.id === model.claudeModel)?.label ?? model.claudeModel;
-  return `Tasks run on Claude ${label}, up to ${dollars(model.taskBudgetUsd)} a Task.`;
+  const label = (id: string) => model.claudeModels.find((choice) => choice.id === id)?.label ?? id;
+  return (
+    `Tasks run on Claude ${label(model.routineModel)}, or ${label(model.harderModel)} for harder requests, ` +
+    `up to ${dollars(model.taskBudgetUsd)} a Task and ${dollars(model.monthlyLimitUsd)} a month.`
+  );
+}
+
+/** "This month: $3.27 of $10". */
+export function monthSpend(model: ModelView): string {
+  return `This month: $${model.monthSpentUsd.toFixed(2)} of ${dollars(model.monthlyLimitUsd)}`;
 }
 
 /** The budget as typed, if it is a number of dollars; the server checks the bounds and cents. */
@@ -105,9 +118,12 @@ export function ModelSettings() {
 function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: ModelView) => void }) {
   const id = useId();
   const [provider, setProvider] = useState<Provider>(model.provider);
-  const [claudeModel, setClaudeModel] = useState(model.claudeModel);
+  const [routineModel, setRoutineModel] = useState(model.routineModel);
+  const [harderModel, setHarderModel] = useState(model.harderModel);
   const [budget, setBudget] = useState(String(model.taskBudgetUsd));
   const [budgetProblem, setBudgetProblem] = useState<string>();
+  const [limit, setLimit] = useState(String(model.monthlyLimitUsd));
+  const [limitProblem, setLimitProblem] = useState<string>();
   const [apiKey, setApiKey] = useState("");
   const [ollamaUrl, setOllamaUrl] = useState(model.ollamaUrl);
   const [ollamaModel, setOllamaModel] = useState(model.ollamaModel ?? "");
@@ -119,14 +135,16 @@ function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: Mode
   async function save() {
     const claude = provider === "anthropic";
     let taskBudgetUsd: number | undefined;
+    let monthlyLimitUsd: number | undefined;
     if (claude) {
       taskBudgetUsd = parseBudget(budget);
-      if (taskBudgetUsd === undefined) {
-        setBudgetProblem("The Task budget is a number of dollars, like 1 or 2.50.");
-        return;
-      }
+      monthlyLimitUsd = parseBudget(limit);
+      setBudgetProblem(taskBudgetUsd === undefined ? "The Task budget is a number of dollars, like 1 or 2.50." : undefined);
+      setLimitProblem(monthlyLimitUsd === undefined ? "The monthly limit is a number of dollars, like 10 or 25.50." : undefined);
+      if (taskBudgetUsd === undefined || monthlyLimitUsd === undefined) return;
     }
     setBudgetProblem(undefined);
+    setLimitProblem(undefined);
     setBusy("save");
     try {
       if (claude && apiKey.trim() !== "") {
@@ -135,13 +153,16 @@ function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: Mode
       }
       const saved = await api<ModelView>("/api/model", {
         method: "PUT",
-        body: claude ? { provider, claudeModel, taskBudgetUsd } : { provider, ollamaUrl: ollamaUrl.trim(), ollamaModel },
+        body: claude
+          ? { provider, routineModel, harderModel, taskBudgetUsd, monthlyLimitUsd }
+          : { provider, ollamaUrl: ollamaUrl.trim(), ollamaModel },
       });
       onSaved(saved);
       showToast({ kind: "success", title: "Saved: the next Task uses it." });
     } catch (caught) {
       const words = problem(caught);
       if (words.startsWith("The Task budget")) setBudgetProblem(words);
+      else if (words.startsWith("The monthly limit")) setLimitProblem(words);
       else showToast({ kind: "error", title: "Couldn't save the model", description: words });
     } finally {
       setBusy(undefined);
@@ -209,8 +230,21 @@ function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: Mode
       {provider === "anthropic" ? (
         <>
           <div className="flex flex-col gap-1.5">
-            <Label id={`${id}-model`}>Model</Label>
-            <SegmentedControl labelledBy={`${id}-model`} choices={claudeChoices} value={claudeModel} onChange={setClaudeModel} />
+            <Label id={`${id}-routine`}>Routine model</Label>
+            <SegmentedControl labelledBy={`${id}-routine`} choices={claudeChoices} value={routineModel} onChange={setRoutineModel} />
+            <Hint>
+              For most requests, and every Schedule and Watch. Before each request of yours, qbot asks it one short question: is this routine, or
+              does it need more reasoning?
+            </Hint>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label id={`${id}-harder`}>Model for harder requests</Label>
+            <SegmentedControl labelledBy={`${id}-harder`} choices={claudeChoices} value={harderModel} onChange={setHarderModel} />
+            <Hint>
+              For requests that need multi-step planning, long writing or careful analysis, and when the question fails. Start a message with
+              haiku:, sonnet: or opus: to pick the model yourself.
+            </Hint>
           </div>
 
           <div className="flex max-w-[480px] flex-col gap-1.5">
@@ -237,6 +271,37 @@ function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: Mode
               <Hint id={`${id}-budget-help`}>
                 Each Task stops at this estimated cost: from {dollars(model.budgetBounds.min)} to {dollars(model.budgetBounds.max)}. The cost of each Task
                 shows under its answer.
+              </Hint>
+            )}
+          </div>
+
+          <div className="flex max-w-[480px] flex-col gap-1.5">
+            <Label htmlFor={`${id}-limit`}>Monthly limit ($)</Label>
+            <Input
+              id={`${id}-limit`}
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              value={limit}
+              onChange={(event) => {
+                setLimit(event.target.value);
+                setLimitProblem(undefined);
+              }}
+              aria-invalid={limitProblem !== undefined}
+              aria-describedby={limitProblem !== undefined ? `${id}-limit-problem` : `${id}-limit-help`}
+              className="max-w-[160px] font-mono"
+            />
+            <p data-testid="month-spend" className="m-0 text-sm">
+              {monthSpend(model)}
+            </p>
+            {limitProblem !== undefined ? (
+              <p id={`${id}-limit-problem`} role="alert" className="m-0 text-xs leading-relaxed text-failed">
+                {limitProblem}
+              </p>
+            ) : (
+              <Hint id={`${id}-limit-help`}>
+                Once this month&apos;s Tasks have cost this much, new Tasks on Claude don&apos;t start until the 1st: from{" "}
+                {dollars(model.monthlyLimitBounds.min)} to {dollars(model.monthlyLimitBounds.max)}. Tasks on Ollama don&apos;t count.
               </Hint>
             )}
           </div>

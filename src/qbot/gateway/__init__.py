@@ -3,7 +3,7 @@
 It holds no secret itself: it reads the Owner's from the `SecretStore` when it adds one to a call.
 It serves, to a caller with a running Task's key:
 - `POST /anthropic/v1/messages` (and `count_tokens`): the model call on Claude, with the Owner's
-  key added, until the Task's budget is spent;
+  key added, until the Task's budget is spent (its own, or what is left of the month's limit);
 - `POST /ollama/api/chat`: the model call on Ollama, to Ollama on this Mac, for the Task's model;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
@@ -70,6 +70,13 @@ MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024
 def budget_words(budget_usd: float) -> str:
     return (
         f"This Task has spent its {dollars(budget_usd)} budget. Stop and answer with what you have."
+    )
+
+
+def monthly_limit_words(limit_usd: float) -> str:
+    return (
+        f"qbot has reached its {dollars(limit_usd)} monthly limit for Claude. Stop and answer "
+        "with what you have."
     )
 
 
@@ -177,18 +184,21 @@ class Gateway:
         model: ModelChoice,
         *,
         budget_usd: float | None = None,
+        monthly_limit_usd: float | None = None,
         ollama_base: str | None = None,
         read_private: bool = False,
     ) -> Grant:
         """A grant for a Task that is starting: its key goes to the agent on stdin only. On
-        Claude, the gateway refuses model calls once the Task's usage reaches `budget_usd`; on
-        Ollama, it forwards to `ollama_base`. `read_private`: the Task starts as having read
-        something private (its Conversation's)."""
+        Claude, the gateway refuses model calls once the Task's usage reaches `budget_usd`
+        (`monthly_limit_usd` set when that is what is left of the month's limit, so the refusal
+        names it); on Ollama, it forwards to `ollama_base`. `read_private`: the Task starts as
+        having read something private (its Conversation's)."""
         return self.grants.issue(
             task_id,
             thread_id,
             model,
             budget_usd=budget_usd,
+            monthly_limit_usd=monthly_limit_usd,
             ollama_base=ollama_base,
             read_private=read_private,
         )
@@ -268,6 +278,8 @@ class Gateway:
                 )
         if grant.budget_usd is not None and grant.budget_spent and "count_tokens" not in path:
             grant.budget_stopped = True
+            if grant.monthly_limit_usd is not None:
+                raise Refused(402, monthly_limit_words(grant.monthly_limit_usd))
             raise Refused(402, budget_words(grant.budget_usd))
         try:
             api_key = await run_in_threadpool(self.secret_store.read, ANTHROPIC_KEY_SECRET)

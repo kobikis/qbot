@@ -158,6 +158,16 @@ class TestTasks:
         assert working.thread_ts == "5.0"
         assert slack_app.slack.messages.index(working) < slack_app.slack.messages.index(answer)
 
+    def test_a_message_naming_a_model_runs_on_it_and_the_agent_never_sees_the_prefix(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("haiku: what's on today?", "5.0"))
+        slack_app.message("qbot: Answer to what's on today?")
+        [task] = [t for t in slack_app.client.get("/api/tasks").json() if t["status"] == "done"]
+        assert task["text"] == "what's on today?"
+        assert task["model"] == "Haiku 5.5"
+
     def test_a_reply_in_the_thread_continues_its_conversation(
         self, slack_app: SlackApp, models: TalkingModels
     ) -> None:

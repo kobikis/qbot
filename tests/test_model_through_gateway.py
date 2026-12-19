@@ -98,8 +98,10 @@ def test_a_task_on_claude_reaches_the_model_only_through_the_gateway(
     assert view["status"] == "done", view["failure"]
     assert view["answer"] == ANSWER
     assert view["plan"] == [{"text": "Answer through the gateway", "status": "in_progress"}]
-    # The model server saw the Owner's key on every call, never the Task's.
+    # The model server saw the Owner's key on every call (the app's routing question, then the
+    # agent's two), never the Task's.
     [request] = requests
-    assert fake.keys == [OWNER_KEY, OWNER_KEY]
+    assert fake.keys == [OWNER_KEY] * 3
+    assert len(fake.classifications) == 1
     assert request.key not in str(fake.bodies)
-    assert fake.bodies[0]["model"] == "claude-sonnet-5-5"
+    assert fake.bodies[0]["model"] == "claude-haiku-5-5"
