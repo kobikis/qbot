@@ -14,6 +14,14 @@ Default five roles: needs-triage, needs-info, ready-for-agent, ready-for-human, 
 
 Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 
+## Layout
+
+- `src/qbot/`: the Python package (the app now; the agent in `src/qbot/agent/`). Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
+- `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
+- `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
+- `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
+- How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
+
 ## Rules
 
 - **The trust model is the product.** Read `docs/adr/0001`–`0004` before touching the agent, the gateway, tools, MCP or approvals.
@@ -22,7 +30,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
   - Nothing the model proposes takes effect without the Owner.
 - **Never put secrets in the repo, an env file, a log line or a test.** Secrets live in the macOS Keychain. Never run `security` against the Keychain from an agent, and never print a token value.
 - **Default tests use fakes only:** a scripted chat model, and fake Slack, Telegram, GitHub, MCP and Ollama. Contract tests against real services are opt-in and run by the Owner.
-- **Exact pins** for deepagents, langchain and langgraph (ADR-0003). Upgrade them only in a ticket of their own.
+- **Exact pins** for every dependency, Python and npm, and for deepagents, langchain and langgraph above all (ADR-0003). Upgrade them only in a ticket of their own. No Dependabot or Renovate. uv and npm skip releases under 3 days old (`exclude-newer` in `pyproject.toml`, `web/.npmrc`), and npm runs no install scripts.
 - **Run `make check` before every PR.** It covers ruff, pyright, pytest, Vitest and Playwright.
 - **Commit with explicit paths.** Never `git add -A`.
 - **main is protected.** PRs merge only when the Owner says "merge".

@@ -19,3 +19,15 @@ You talk to it in its web UI, in Slack and in Telegram.
 | **UI** | React + TypeScript (Vite), served by the app on `127.0.0.1:3100`, signed in with a passkey |
 
 Why it's shaped this way: `docs/adr/`. The words it uses: `GLOSSARY.md`.
+
+## Develop
+
+You need [uv](https://docs.astral.sh/uv/) and Node 26.
+
+```sh
+make deps    # Python and UI dependencies, from the lockfiles
+make dev     # FastAPI with reload, plus Vite with hot reload proxying /api to it
+make check   # ruff, pyright, tsc, pytest, Vitest and Playwright: run before every PR
+```
+
+`make help` lists every target.

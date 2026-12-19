@@ -1,0 +1,93 @@
+/*
+ * The UI's design tokens, in shadcn/ui's names. Components use them through Tailwind
+ * (`bg-card`, `text-muted-foreground`…), never raw hex. Dark first, light from the system
+ * setting. These are software-factory's core colours; the app shell (#3) ports the rest of its
+ * look (the theme override, fonts, type scale).
+ */
+@import "tailwindcss";
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+:root {
+  color-scheme: dark;
+  --radius: 8px;
+  --background: #0a0a0b;
+  --foreground: #ededef;
+  --card: #111114;
+  --card-foreground: #ededef;
+  --popover: #131316;
+  --popover-foreground: #ededef;
+  --primary: #7c8cff;
+  --primary-foreground: #0a0a0b;
+  --secondary: #1d1d22;
+  --secondary-foreground: #ededef;
+  --muted: #1d1d22;
+  --muted-foreground: #9a9aa3;
+  --accent: #1d1d22;
+  --accent-foreground: #ededef;
+  --destructive: #f85149;
+  --border: #26262b;
+  --border-subtle: #1e1e23;
+  --input: #33333a;
+  --ring: #7c8cff;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --background: #fafafb;
+    --foreground: #18181b;
+    --card: #ffffff;
+    --card-foreground: #18181b;
+    --popover: #ffffff;
+    --popover-foreground: #18181b;
+    --primary: #4a55d6;
+    --primary-foreground: #ffffff;
+    --secondary: #e9e9ee;
+    --secondary-foreground: #18181b;
+    --muted: #e9e9ee;
+    --muted-foreground: #5c5c66;
+    --accent: #e9e9ee;
+    --accent-foreground: #18181b;
+    --destructive: #c9302c;
+    --border: #dcdce2;
+    --border-subtle: #ebebef;
+    --input: #c9c9d1;
+    --ring: #4a55d6;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-sm text-foreground antialiased;
+  }
+}
