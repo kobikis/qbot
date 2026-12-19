@@ -70,7 +70,7 @@ Skill…) also gets `proposal=ProposalKind(id=, label=, describe=)`:
 The agent then pauses before each call to it (deepagents' `interrupt_on`, ADR-0003), the app puts
 a Proposal in the Inbox with `describe`'s words (plain text), and `run` runs only when the Owner
 approves, once: the gateway refuses any call to it that doesn't match an approved Proposal of
-the same thread, so an agent that skips the pause gets nowhere. `describe` may raise
+the same Task, so an agent that skips the pause gets nowhere. `describe` may raise
 `NotProposable(reason)` (no such List, say): the model is told why and nothing reaches the Inbox.
 Tools may share a kind (one label per kind id). See `qbot.inbox`.
 

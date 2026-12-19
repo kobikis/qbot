@@ -7,6 +7,7 @@ import re
 from qbot.chat_commands import ChatCommandContext, ChatCommandRefused, ChatReply
 from qbot.schedules import service
 from qbot.schedules.rules import ScheduleError, parse_schedule_words, schedule_words
+from qbot.time_zone import owner_time_zone
 
 _LIST = re.compile(r"\s*schedules\s*[.?!]?\s*", re.I)
 _CHANGE = re.compile(r"\s*schedule\s+(pause|resume|delete)\s+#?(\d{1,9})\s*[.!]?\s*", re.I)
@@ -33,7 +34,7 @@ def _schedules(ctx: ChatCommandContext, text: str) -> ChatReply | None:
         words = schedule_words(text)
         if words is None:
             return None
-        now, zone = ctx.clock(), service.owner_time_zone()
+        now, zone = ctx.clock(), owner_time_zone()
         asked = parse_schedule_words(words, now, zone)
         made = service.create(
             ctx.db,

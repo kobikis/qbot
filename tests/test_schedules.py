@@ -9,15 +9,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from qbot.schedules.service import owner_time_zone
+from qbot.mcp.service import McpNetwork
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
+from qbot.time_zone import owner_time_zone
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
+from support.fake_mcp import FakeMcp, tool
 from support.schedule_agent import RecordingModel
 
 TZ = "Asia/Jerusalem"
@@ -395,6 +398,88 @@ class TestASchedulesSkipCheck:
     ) -> None:
         qbot.create(skipIf={"kind": "unread-mail", "from": "dana"})
         qbot.mail.failure = "Gmail isn't connected."
+
+        qbot.run(HOUR)
+
+
+UNREAD_TOKEN = "fake-header-token"  # noqa: S105 - the fake MCP server's
+
+
+@pytest.fixture
+def gmail(
+    settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Qbot, FakeMcp, list[dict[str, Any]]]]:
+    """qbot with its real skip check: Gmail is an MCP connection whose search_threads is On,
+    answering with the unread threads it is given."""
+    monkeypatch.setenv("QBOT_TIME_ZONE", TZ)
+    monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
+    clock = FakeClock()
+    clock.now = datetime(2026, 12, 3, 5, 0, tzinfo=UTC)
+    model = RecordingModel()
+    unread: list[dict[str, Any]] = []
+    mcp = FakeMcp(
+        auth="token",
+        token=UNREAD_TOKEN,
+        token_header="x-api-key",  # noqa: S106 - a header's name
+        tools=[tool("search_threads", "Searches Gmail threads.", read=True)],
+        answers={
+            "search_threads": lambda _: {
+                "structuredContent": {"threads": list(unread)},
+                "content": [],
+            }
+        },
+    )
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, model),
+        mcp_network=McpNetwork(transport=httpx.ASGITransport(mcp)),
+    ) as client:
+        register_owner(client, authenticator)
+        added = client.post(
+            "/api/mcp",
+            json={
+                "name": "gmail",
+                "url": "https://gmailmcp.googleapis.com/mcp",
+                "signIn": "header-token",
+                "header": "X-Api-Key",
+                "token": UNREAD_TOKEN,
+            },
+        )
+        assert added.status_code == 201, added.text
+        [listed] = added.json()["tools"]
+        switched = client.put(
+            "/api/mcp/gmail/tools/search_threads/switch",
+            json={"switch": "on", "seen": listed["version"], "confirmed": False},
+        )
+        assert switched.status_code == 200, switched.text
+        yield Qbot(client, clock, model, FakeMailCounter()), mcp, unread
+
+
+class TestASchedulesSkipCheckThroughGmail:
+    def test_counts_unread_mail_through_the_gmail_connection_and_skips_on_none(
+        self, gmail: tuple[Qbot, FakeMcp, list[dict[str, Any]]]
+    ) -> None:
+        qbot, mcp, _ = gmail
+        qbot.create(skipIf={"kind": "unread-mail", "from": "dana@example.com", "matching": "bill"})
+
+        qbot.tick(HOUR)
+
+        [call] = mcp.calls
+        assert (call.host, call.tool, call.arguments["query"]) == (
+            "gmailmcp.googleapis.com",
+            "search_threads",
+            "is:unread from:(dana@example.com) bill",
+        )
+        assert qbot.tasks() == []
+        assert qbot.schedule(1)["lastRun"]["outcome"] == "skipped"
+
+    def test_lets_the_run_go_ahead_when_gmail_has_unread_mail(
+        self, gmail: tuple[Qbot, FakeMcp, list[dict[str, Any]]]
+    ) -> None:
+        qbot, _, unread = gmail
+        qbot.create(skipIf={"kind": "unread-mail", "from": "dana@example.com"})
+        unread.append({"id": "t1", "messages": [{"id": "m1", "subject": "Bill"}]})
 
         qbot.run(HOUR)
 

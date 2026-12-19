@@ -11,14 +11,11 @@ once at the next tick, marked late; it never runs again to catch up.
 
 import json
 import math
-import os
 import sqlite3
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
@@ -68,25 +65,6 @@ type MadeIn = Literal["page", "chat"]
 class NoSuchSchedule(ScheduleError):
     def __init__(self) -> None:
         super().__init__(NO_SUCH_SCHEDULE)
-
-
-def owner_time_zone(env: Mapping[str, str] | None = None) -> str:
-    """The Owner's IANA time zone: `QBOT_TIME_ZONE`, else this Mac's, else UTC."""
-    configured = (os.environ if env is None else env).get("QBOT_TIME_ZONE", "")
-    candidates = [configured]
-    try:
-        link = str(Path("/etc/localtime").resolve())
-        candidates.append(link.partition("zoneinfo/")[2])
-    except OSError:
-        pass
-    for name in candidates:
-        if name:
-            try:
-                ZoneInfo(name)
-            except ZoneInfoNotFoundError, ValueError:
-                continue
-            return name
-    return "UTC"
 
 
 def check_text(value: object) -> str:

@@ -16,12 +16,13 @@ from functools import cache
 from importlib.util import find_spec
 
 from qbot.db import Database
+from qbot.time_zone import owner_zone
 
 type PromptPart = Callable[[sqlite3.Connection, str], str | None]
 
 
 def system_prompt(now: datetime, parts: list[str] | None = None) -> str:
-    local = now.astimezone()
+    local = now.astimezone(owner_zone())
     prompt = (
         "You are qbot, the Owner's personal assistant. Answer the Owner's request helpfully "
         "and briefly, in Markdown.\n"

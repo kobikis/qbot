@@ -141,7 +141,10 @@ class _Subprocess:
             while line := await stdout.readline():
                 yield line
         except ValueError:
-            log.warning("The agent wrote a line over %s bytes; it is stopped.", MAX_LINE_BYTES)
+            # Its stdout ends here while it still runs: the run stops it and removes its container.
+            raise DockerError(
+                f"The agent wrote a line over {MAX_LINE_BYTES} bytes; it is stopped."
+            ) from None
 
     async def wait(self) -> int:
         code = await self._process.wait()
@@ -155,9 +158,10 @@ class _Subprocess:
             self._process.kill()
 
 
-async def spawn_docker(args: Sequence[str]) -> AgentProcess:
+async def spawn_docker(args: Sequence[str], *, program: str = "docker") -> AgentProcess:
+    """`docker <args>`, its stdio piped (`program` stands in for docker in tests)."""
     process = await asyncio.create_subprocess_exec(
-        "docker",
+        program,
         *args,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,

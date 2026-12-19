@@ -2,26 +2,36 @@
 locked down, on an internal network whose only exit is the relay to the gateway. Docker itself
 is faked: these tests never run it (the CI job and `make agent-smoke` do)."""
 
+import asyncio
 import json
 import re
+import sys
+import time
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from qbot.agent.protocol import TaskRequest
+from qbot.agent.protocol import ModelChoice, TaskRequest
 from qbot.container.code_hash import CODE_LABEL, agent_code_hash, image_files
 from qbot.container.docker import (
     DOCKER_NOT_RUNNING,
     STALE_IMAGE,
+    AgentProcess,
     DockerAgentRunner,
     DockerError,
     docker_cli_env,
     image_missing,
     network_not_internal,
+    spawn_docker,
 )
-from qbot.container.spec import AgentContainerSpec, container_names, docker_run_args
+from qbot.container.spec import (
+    AgentContainerSpec,
+    agent_container_spec,
+    container_names,
+    docker_run_args,
+)
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner, runner_from_env
 from qbot.tasks.service import WAITING
@@ -352,3 +362,40 @@ def test_a_container_that_dies_mid_task_is_started_again_to_resume_it(
     first, again = (TaskRequest.model_validate_json(p.stdin) for p in containers.processes)
     assert (first.resume, again.resume) == (False, True)
     assert first.key != again.key
+
+
+def test_an_agent_that_writes_an_over_long_line_is_stopped_and_its_container_removed() -> None:
+    """Its stdout ends early while it still runs: qbot mustn't wait on it forever."""
+    docker = FakeDocker()
+    # A real process standing in for `docker run -i`: one line too long, then it hangs.
+    script = "import sys, time; sys.stdout.write('x' * 2_000_000 + chr(10)); sys.stdout.flush(); "
+    script += "time.sleep(60)"
+
+    async def spawn(_: Sequence[str]) -> AgentProcess:
+        return await spawn_docker(["-c", script], program=sys.executable)
+
+    runner = DockerAgentRunner(
+        gateway_port=3180, docker=docker, spawn=spawn, code_hash=lambda: CODE
+    )
+    request = TaskRequest(
+        task_id="tlong",
+        thread_id="tlong",
+        text="hi",
+        system_prompt="",
+        model=ModelChoice(provider="anthropic", name="claude"),
+        key="k",
+    )
+    lines: list[str] = []
+
+    async def run() -> None:
+        async for line in runner.run(request):
+            lines.append(line)
+
+    started = time.monotonic()
+    with pytest.raises(DockerError):
+        asyncio.run(asyncio.wait_for(run(), timeout=10))
+
+    assert time.monotonic() - started < 10
+    assert lines == []
+    name = agent_container_spec("tlong", container_names(), runner.image).name
+    assert ["rm", "-f", name] in docker.calls

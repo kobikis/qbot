@@ -408,6 +408,28 @@ class TestAWatchsCheck:
         assert notice["status"] == "done"
         assert qbot.model.requests == []
 
+    def test_a_notice_that_couldnt_be_told_is_told_at_the_next_check(
+        self, qbot: Qbot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # qbot fails (or stops) between seeing the new mail and telling it: it isn't lost.
+        qbot.approved()
+        tasks = qbot.app.state.tasks
+        tell = tasks.tell
+
+        async def fails(*_: Any, **__: Any) -> Any:
+            raise RuntimeError("qbot stopped")
+
+        monkeypatch.setattr(tasks, "tell", fails)
+        qbot.google.mail = [_invoice("m1")]
+        qbot.tick(MINUTES_30)
+        assert qbot.notices() == []
+
+        monkeypatch.setattr(tasks, "tell", tell)
+        qbot.tick(MINUTES_30)
+        assert qbot.notices() == ["Watch 'Invoices from Dana': Invoice m1 from Dana <dana@x.com>"]
+        qbot.tick(MINUTES_30)
+        assert len(qbot.notices()) == 1
+
     def test_isnt_checked_again_before_30_minutes(self, qbot: Qbot) -> None:
         qbot.approved()
         qbot.tick(timedelta(minutes=29))

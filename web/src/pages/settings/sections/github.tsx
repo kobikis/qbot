@@ -42,10 +42,10 @@ const GITHUB_TOKEN_GUIDE =
 export const GITHUB_NOTIFICATIONS_TOKEN_PAGE =
   "https://github.com/settings/tokens/new?scopes=notifications&description=qbot%20notifications";
 
-/** The repository permissions to give the token, as GitHub's token page names them. Write is for comments and issues the Owner approves. */
+/** The repository permissions to give the token, as GitHub's token page names them: read-only, since qbot makes no GitHub writes before cutover. */
 export const GITHUB_PERMISSIONS = [
-  { name: "Issues", access: "Read and write" },
-  { name: "Pull requests", access: "Read and write" },
+  { name: "Issues", access: "Read-only" },
+  { name: "Pull requests", access: "Read-only" },
   { name: "Contents", access: "Read-only" },
   { name: "Actions", access: "Read-only" },
   { name: "Commit statuses", access: "Read-only" },
@@ -267,9 +267,8 @@ function ConnectGitHub({
             ))}
           </ul>
           <Hint>
-            qbot uses this token only for the reads listed above and for
-            comments and issues you approve; give it no more than these
-            permissions.
+            qbot uses this token only for the reads listed above; give it no
+            more than these permissions.
           </Hint>
           <div className="flex flex-wrap items-center gap-2.5">
             <LinkButton href={GITHUB_TOKEN_PAGE}>

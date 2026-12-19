@@ -2,23 +2,44 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from qbot.schedules import service
 from qbot.schedules.rules import SkipCheck
 from qbot.timer import TimerContext, TimerJob
+from qbot.watches.checks import AppSources
 
 log = logging.getLogger("qbot.schedules")
 
 type UnreadMailCounter = Callable[[str | None, str | None], Awaitable[int]]
-"""Counts the Owner's unread mail from a sender and/or matching words: the skip check. The app
-keeps one at `app.state.unread_mail` once Gmail is connected through MCP; until then, and when a
-count fails, the run goes ahead, so nothing is missed."""
+"""Counts the Owner's unread mail from a sender and/or matching words: the skip check. It is
+Gmail's `search_threads` through the Owner's MCP connection (`gmail_unread`), unless a test puts
+another at `app.state.unread_mail`. Not connected, or when a count fails, the run goes ahead, so
+nothing is missed."""
+
+
+def gmail_query(sender: str | None, matching: str | None) -> str:
+    """The skip check's Gmail search, written by qbot, never by a model (software-factory's
+    `gmailSearchArguments`)."""
+    parts = ["is:unread"]
+    if sender and (cleaned := sender.replace("(", " ").replace(")", " ").strip()):
+        parts.append(f"from:({cleaned})")
+    if matching and matching.strip():
+        parts.append(matching.strip())
+    return " ".join(parts)
+
+
+def gmail_unread(state: Any) -> UnreadMailCounter:
+    """The real count: the unread threads Gmail finds (at most a page), through `read_on`."""
+
+    async def count(sender: str | None, matching: str | None) -> int:
+        return len(await AppSources(state).mail(gmail_query(sender, matching)))
+
+    return count
 
 
 async def _counts_nothing(ctx: TimerContext, check: SkipCheck) -> bool:
-    counter: UnreadMailCounter | None = getattr(ctx.state, "unread_mail", None)
-    if counter is None:
-        return False
+    counter: UnreadMailCounter = getattr(ctx.state, "unread_mail", None) or gmail_unread(ctx.state)
     try:
         return await counter(check.sender, check.matching) == 0
     except Exception:

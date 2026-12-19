@@ -8,9 +8,9 @@ watch starts then queues until the agent is back, like any other (`qbot.tasks.se
 
 import sqlite3
 
-from qbot.schedules.service import owner_time_zone
 from qbot.surfaces import places
 from qbot.tasks import external_reads
+from qbot.time_zone import owner_time_zone
 from qbot.timer import TimerContext, TimerJob
 from qbot.watches import checks, service
 from qbot.watches.service import Firing, Watch
@@ -34,7 +34,7 @@ def _answers_on(
 
 async def _fire(ctx: TimerContext, watch: Watch, firing: Firing) -> None:
     def then(db: sqlite3.Connection, task_id: str) -> None:
-        service.fired(db, watch.number, task_id, firing.title, ctx.clock())
+        service.fired(db, watch.number, task_id, firing, ctx.clock())
         if firing.answer is not None and firing.title is not None:
             # The notice quotes someone's mail, notification or event title.
             external_reads.mark(db, task_id, f"Watch #{watch.number}", ctx.clock())

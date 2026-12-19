@@ -6,9 +6,8 @@ from typing import Literal
 
 type Permission = Literal["metadata", "issues", "pulls", "contents", "actions", "statuses"]
 
-# The reads qbot checks a token can make, one per asked permission. Write on Issues and Pull
-# requests is asked for (for approved comments and issues, after cutover) but never checked:
-# checking it would mean writing.
+# The reads qbot checks a token can make, one per asked permission. Every permission is asked
+# for read-only: qbot makes no GitHub writes before cutover.
 CHECKED_PERMISSIONS: tuple[Permission, ...] = (
     "metadata",
     "issues",

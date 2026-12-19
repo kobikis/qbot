@@ -4,11 +4,9 @@ with day words at the end, `todos`, and the day those words name in the Owner's 
 Ported from software-factory's todo-lines.ts (#263, #270). Pure: no database, no clock.
 """
 
-import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Days of the week from Sunday, each with the short names the Owner may use.
 _WEEKDAY_WORDS: tuple[tuple[str, ...], ...] = (
@@ -126,18 +124,6 @@ def due_day(words: str, today: str) -> str | None:
     this_year = f"{year}-{month:02d}-{day:02d}"
     due = this_year if this_year >= today else f"{year + 1}-{month:02d}-{day:02d}"
     return due if is_calendar_date(due) else None
-
-
-def owner_zone() -> tzinfo | None:
-    """The Owner's time zone: `QBOT_TIME_ZONE` (an IANA name, e.g. Asia/Jerusalem) when set, else
-    None, meaning the Mac's own (qbot runs on the Owner's Mac)."""
-    name = os.environ.get("QBOT_TIME_ZONE", "").strip()
-    if not name:
-        return None
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError, ValueError:
-        return None
 
 
 def local_date(now: datetime, zone: tzinfo | None) -> str:

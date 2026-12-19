@@ -358,6 +358,17 @@ def test_the_system_prompt_says_a_follow_up_may_refer_to_earlier_turns() -> None
     assert "a follow-up may refer to them" in prompt
 
 
+def test_the_system_prompts_today_is_in_the_owners_time_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The same zone as To-dos' "today" and Schedules: QBOT_TIME_ZONE, not the process's own.
+    monkeypatch.setenv("QBOT_TIME_ZONE", "Pacific/Kiritimati")
+
+    prompt = system_prompt(datetime(2026, 12, 19, 23, 30, tzinfo=UTC))
+
+    assert "Today is Sunday, 20 December 2026, and the time is 13:30 (+14)." in prompt
+
+
 def test_the_demo_models_follow_up_answer_names_the_earlier_turns(owner: TestClient) -> None:
     first = _ask(owner, "What should I pack for Lisbon?")
     assert "Earlier in this conversation" not in (_ended(owner, first["id"])["answer"] or "")

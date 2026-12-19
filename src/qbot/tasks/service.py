@@ -245,6 +245,8 @@ class TaskService:
         self._state: AgentState = "up"
         self._problem: str | None = None
         self._recovery: asyncio.Task[None] | None = None
+        # Asked for again while a recovery runs (its wait_first): it goes round once more.
+        self._recover_again: bool | None = None
         self.retry_every = RETRY_EVERY
         self._closing = False
 
@@ -560,12 +562,22 @@ class TaskService:
 
     def _recover(self, *, wait_first: bool) -> None:
         if self._recovery is not None and not self._recovery.done():
+            # The agent went again while the queue drained: once through, it starts over.
+            self._recover_again = wait_first and self._recover_again is not False
             return
+        self._recover_again = None
         self._recovery = asyncio.get_running_loop().create_task(
             self._recover_then_drain(wait_first)
         )
 
     async def _recover_then_drain(self, wait_first: bool) -> None:
+        while True:
+            await self._recover_once(wait_first)
+            if self._recover_again is None:
+                return
+            wait_first, self._recover_again = self._recover_again, None
+
+    async def _recover_once(self, wait_first: bool) -> None:
         if wait_first:
             await asyncio.sleep(self.retry_every)
         while True:
@@ -584,14 +596,21 @@ class TaskService:
         await self._drain()
 
     async def _drain(self) -> None:
-        """Runs every waiting Task, in the order they were asked."""
-        async with self._database.transaction() as db:
+        """Runs every waiting Task, in the order they were asked. Each stops waiting as it is
+        launched, so one qbot stops before reaching still waits (and isn't charged a stop)."""
+        with self._database.read() as db:
             rows = db.execute(
                 "SELECT t.id FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id "
                 "WHERE r.waiting = 1 AND t.status = 'working' ORDER BY t.started_at, t.rowid"
             ).fetchall()
-            db.execute("UPDATE task_agent_runs SET waiting = 0 WHERE waiting = 1")
         for row in rows:
+            async with self._database.transaction() as db:
+                taken = db.execute(
+                    "UPDATE task_agent_runs SET waiting = 0 WHERE task_id = ? AND waiting = 1",
+                    (row["id"],),
+                ).rowcount
+            if not taken:
+                continue  # Launched meanwhile.
             handed = self._launch(row["id"])
             self._notify(row["id"])
             # In order: the next one starts once this one's request has reached the agent.
