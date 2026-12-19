@@ -51,6 +51,7 @@ def test_a_new_note_comes_back_with_its_times_and_no_attachments(
         "createdAt": "2026-12-19T09:00:00+00:00",
         "updatedAt": "2026-12-19T09:00:00+00:00",
         "attachments": [],
+        "items": None,
     }
     assert owner.get(f"/api/notes/{created['id']}").json() == created
 
@@ -99,6 +100,7 @@ def test_an_edit_changes_what_it_gives_and_moves_updated_at(
         "text": "Tomatoes and basil",
         "updatedAt": "2026-12-19T09:05:00+00:00",
         "attachments": [{**photo, "caption": "The raised bed in June"}],
+        "items": None,
     }
 
 
