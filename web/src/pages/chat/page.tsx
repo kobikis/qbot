@@ -5,6 +5,7 @@ import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { MessageFiles, sentFiles } from "./message-files";
 import { statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import type { Task } from "./tasks";
@@ -40,6 +41,7 @@ export default function ChatPage() {
   const [tasks, setTasks] = useState<readonly Task[]>();
   const [loadError, setLoadError] = useState<string>();
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const followed = useRef(new Map<string, () => void>());
@@ -82,9 +84,11 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const task = await api<Task>("/api/tasks", { body: { text } });
+      const body = files.length > 0 ? { text, files: await sentFiles(files) } : { text };
+      const task = await api<Task>("/api/tasks", { body });
       setTasks((current) => [...(current ?? []), task]);
       setText("");
+      setFiles([]);
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {
       setError(problem(caught));
@@ -142,10 +146,11 @@ export default function ChatPage() {
               {error}
             </p>
           )}
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" disabled={sending || text.trim() === ""}>
               Ask
             </Button>
+            <MessageFiles files={files} onChange={setFiles} onRefused={setError} />
             <span id="ask-hint" className="text-xs text-muted-foreground">
               Enter to send, Shift+Enter for a new line
             </span>

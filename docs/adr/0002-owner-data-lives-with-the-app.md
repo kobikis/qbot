@@ -22,3 +22,4 @@ The agent reaches this data only through typed gateway calls:
   - approvals;
   - Watch checks and tell-me notices.
 - Tasks queue until the agent is back, and a Task in flight resumes once.
+- Attachments on a chat message reach only that message's Task (qbot#9). The app checks them and hands them to the agent with the Task, and keeps nothing on disk. The agent adds an image's bytes to that Task's model calls only, never to the Conversation's saved state, so later Tasks know the file's name but not its contents.

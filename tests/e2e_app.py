@@ -21,10 +21,12 @@ from qbot.app import create_app
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from support.fakes import MemorySecretStore
+from support.recall_model import recall_or
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
-_model = demo_model(delay=MODEL_DELAY)
+# "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
+_model = recall_or(demo_model(delay=MODEL_DELAY))
 
 
 def create_e2e_app() -> FastAPI:
