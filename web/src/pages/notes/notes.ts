@@ -12,6 +12,24 @@ export interface NoteAttachment {
   readonly caption: string;
 }
 
+/** A List's plain item, ticked or not. `addedByQbot`: qbot added it in a Task (its words may come from mail), until the Owner edits it. */
+export interface ListPlainItem {
+  readonly id: string;
+  readonly text: string;
+  readonly done: boolean;
+  readonly addedByQbot: boolean;
+}
+
+/** A List's `key: value` entry. */
+export interface ListEntry {
+  readonly id: string;
+  readonly key: string;
+  readonly value: string;
+  readonly addedByQbot: boolean;
+}
+
+export type ListItem = ListPlainItem | ListEntry;
+
 export interface Note {
   readonly id: string;
   readonly title: string;
@@ -19,7 +37,44 @@ export interface Note {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly attachments: readonly NoteAttachment[];
+  /** A List's items (qbot#10); null for a Note that isn't a List. */
+  readonly items?: readonly ListItem[] | null;
 }
+
+/** A Note that is a List. */
+export type List = Note & { readonly items: readonly ListItem[] };
+
+export const isList = (note: Note): note is List => Array.isArray(note.items);
+export const isEntry = (item: ListItem): item is ListEntry => "key" in item;
+export const isPlainItem = (item: ListItem): item is ListPlainItem => !("key" in item);
+
+/** The longest a List's name can be: twin of qbot.lists.items.NAME_MAX. */
+export const LIST_NAME_MAX = 40;
+
+/** How a List is counted, as chat counts it: "2 open", "3" entries, "1 open, 1 entry", "empty". */
+export function listCounts(items: readonly ListItem[]): string {
+  const plain = items.filter(isPlainItem);
+  const entries = items.length - plain.length;
+  const open = `${plain.filter((item) => !item.done).length} open`;
+  if (plain.length > 0 && entries > 0) return `${open}, ${entries} ${entries === 1 ? "entry" : "entries"}`;
+  if (plain.length > 0) return open;
+  return entries > 0 ? String(entries) : "empty";
+}
+
+/** A change to one List, as its route takes it: items to add go as typed, and qbot reads them as chat does. */
+export type ListChange =
+  | { readonly type: "toggle"; readonly itemId: string }
+  | { readonly type: "remove"; readonly itemId: string }
+  | { readonly type: "clear" }
+  | { readonly type: "move"; readonly itemId: string; readonly to: number }
+  | { readonly type: "edit"; readonly itemId: string; readonly text?: string; readonly key?: string; readonly value?: string }
+  | { readonly type: "add"; readonly items: string };
+
+export const createList = (title: string) => api<List>("/api/lists", { body: { title } });
+
+export const changeList = (listId: string, change: ListChange) => api<List>(`/api/lists/${encodeURIComponent(listId)}`, { method: "PATCH", body: { change } });
+
+export const getNote = (noteId: string) => api<Note>(notePath(noteId));
 
 export interface NotePage {
   readonly notes: readonly Note[];

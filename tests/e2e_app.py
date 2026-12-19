@@ -14,6 +14,8 @@ A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the 
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
 waits in the Inbox, and the answer says what the Owner decided.
 
+"add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
+
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
@@ -38,6 +40,7 @@ from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fakes import MemorySecretStore
+from support.list_scripts import list_script
 from support.proposing_model import ProposingChatModel, send_call
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
@@ -60,6 +63,7 @@ def _model(request: TaskRequest) -> BaseChatModel:
     return (
         track_script(request.text, delay=MODEL_DELAY)
         or todo_script(request, delay=MODEL_DELAY)
+        or list_script(request, delay=MODEL_DELAY)
         or _demo(request)
     )
 

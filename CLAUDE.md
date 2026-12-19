@@ -20,6 +20,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
   - `src/qbot/agent/`: the untrusted agent (its image holds only this, `docker/agent.Dockerfile`); it imports nothing else of qbot.
   - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress.
   - `src/qbot/notes/`: Notes and their Attachments (files under `<data dir>/attachments/`), full-text search (`search.py`), and `search_notes`, the agent's only Note tool.
+  - `src/qbot/lists/`: Lists, Notes with items: `items.py` (the words and limits, pure, every Surface), `store.py`, `chat.py` (`list …` replies for every Surface), and the agent's `add_list_items` and `change_list_value` (a Proposal).
 - `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
 - `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
@@ -30,6 +31,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - When the agent is down, Tasks queue and a Task in flight resumes once (`qbot.tasks.service`). A Playwright spec that disturbs the whole app (the agent going down) is a `web/e2e/*.after.spec.ts`, run after every other spec.
 - Work the app does on its own clock (Schedules' runs, Watch checks) is a **timer job**: `src/qbot/<area>/timer_jobs.py` exporting `jobs = [TimerJob(...)]` (see `qbot.timer`). Tests tick it with a `FakeClock`.
 - Words the app answers itself in chat, with no model (`schedule …`, `schedules`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands` (see `qbot.chat_commands`).
+- A gateway tool that hands the model words that may come from outside (mail, a web page, a List holding the agent's items) marks the Task with `qbot.tasks.external_reads.mark` before it returns them.
 - An area's part of one Task's system prompt is `src/qbot/<area>/task_prompt.py` exporting `prompt_part(db, task_id)` (see `qbot.tasks.prompt`).
 - A route that writes runs its writes in `with qbot.deps.writing(db):`, or a busy database fails it as "locked".
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.

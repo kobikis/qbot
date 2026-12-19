@@ -5,6 +5,10 @@ Only the Owner adds or changes a Note (software-factory ADR-0021): these writes 
 the Owner's API only, never from a gateway tool. The agent only searches
 (`qbot.notes.gateway_tools`).
 
+A List (qbot#10) is a Note with items in place of text: it comes back with its `items`, and
+`qbot.lists.store` changes it (the agent may add items, capped and tagged); here it is only read
+or deleted.
+
 Each change is one write transaction (`Database.write`, holding the write lock from its start)
 that also rewrites the Note's search entry (`qbot.notes.search`), so the index never disagrees
 with the Note. A change that can't be done raises `NoteError` with
@@ -20,6 +24,8 @@ from typing import Any
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.lists.items import ListItem
+from qbot.lists.rows import items_for
 from qbot.notes import search
 from qbot.notes.files import TYPES, AttachmentFiles, Kind, plain_name, problem
 
@@ -30,6 +36,7 @@ MAX_ATTACHMENTS = 50
 
 NO_SUCH_NOTE = "There's no such Note."
 NO_SUCH_ATTACHMENT = "This Note has no such Attachment."
+A_LIST = "That's a List: change its items instead."
 
 
 class NoteError(Exception):
@@ -59,6 +66,8 @@ class Note:
     created_at: str
     updated_at: str
     attachments: tuple[Attachment, ...]
+    items: tuple[ListItem, ...] | None = None
+    """A List's items (qbot#10, `qbot.lists`); None for a Note that isn't a List."""
 
 
 def _check_title(title: str) -> str:
@@ -101,6 +110,7 @@ def load(db: sqlite3.Connection, note_ids: list[str]) -> list[Note]:
         row["id"]: row
         for row in db.execute(f"SELECT * FROM notes WHERE id IN ({marks})", note_ids)  # noqa: S608
     }
+    items = items_for(db, note_ids)
     files: dict[str, list[Attachment]] = {}
     for row in db.execute(
         f"SELECT * FROM note_attachments WHERE note_id IN ({marks}) ORDER BY position",  # noqa: S608
@@ -115,6 +125,7 @@ def load(db: sqlite3.Connection, note_ids: list[str]) -> list[Note]:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             attachments=tuple(files.get(row["id"], [])),
+            items=items.get(row["id"]),
         )
         for note_id in note_ids
         if (row := rows.get(note_id)) is not None
@@ -209,6 +220,8 @@ class Notes:
         """Changes what is given; what is left out stays. `captions` by Attachment id."""
         with self._database.write() as db:
             note = self._one(db, note_id)
+            if note.items is not None:
+                raise NoteError(409, A_LIST)
             ids = {a.id for a in note.attachments}
             for attachment_id, caption in (captions or {}).items():
                 if attachment_id not in ids:
@@ -249,7 +262,8 @@ class Notes:
         caption = _check_caption(caption)
         attachment_id = uuid.uuid4().hex
         # The file is written whole first, outside the write lock; the row naming it comes after.
-        self.get(note_id)
+        if self.get(note_id).items is not None:
+            raise NoteError(409, A_LIST)
         self.files.write(attachment_id, data)
         try:
             with self._database.write() as db:
