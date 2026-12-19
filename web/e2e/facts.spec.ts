@@ -47,16 +47,20 @@ test("the Owner writes Facts in Settings and the chat, and every Task gets them 
   await page.getByRole("button", { name: "Delete fact 2" }).click();
   await expect(facts(page)).toHaveText([/My manager is Dana Levi/, /Answer in Hebrew/]);
 
-  // In the chat: `remember` adds one with no Task; `facts` lists them.
+  // In the chat: `remember` adds one with no Task and opens Settings → Facts; `facts` too.
   await page.goto("/chat");
   await ask(page, "remember The cabin is in Metula");
-  const reply = page.getByRole("status", { name: "qbot's reply" });
-  await expect(reply).toContainText("Remembered: The cabin is in Metula (fact 3)");
-  await expect(reply).toContainText(PRIVACY);
-  await expect(reply.getByRole("link", { name: "Settings → Facts" })).toHaveAttribute("href", "/settings/facts");
-  await expect(page.getByRole("textbox", { name: "Ask qbot" })).toHaveValue("");
+  await expect(page.getByText("Remembered: The cabin is in Metula (fact 3)", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/facts$/);
+  await expect(facts(page)).toHaveText([/My manager is Dana Levi/, /Answer in Hebrew/, /The cabin is in Metula/]);
+  await page.goto("/chat");
+  await expect(page.getByRole("listitem", { name: "remember The cabin is in Metula" })).toHaveCount(0);
   await ask(page, "facts");
-  for (const line of ["1. My manager is Dana Levi", "2. Answer in Hebrew", "3. The cabin is in Metula"]) await expect(reply).toContainText(line);
+  await expect(page.getByText("Facts (3 of 50), sent with every question:", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/facts$/);
+  await page.goto("/chat");
+  await ask(page, "remember");
+  await expect(page.getByText('Say what to remember: "remember <fact>".', { exact: true })).toBeVisible();
 
   // Every Task gets them, in order, after qbot's rules.
   const question = `Show my facts (${Date.now()})`;
@@ -68,7 +72,8 @@ test("the Owner writes Facts in Settings and the chat, and every Task gets them 
 
   // `forget fact N` removes one; the next Task no longer gets it.
   await ask(page, "forget fact 1");
-  await expect(reply).toHaveText(/^Forgot fact 1: My manager is Dana Levi/);
+  await expect(page.getByText("Forgot fact 1: My manager is Dana Levi", { exact: true })).toBeVisible();
+  await page.goto("/chat");
   const next = `Show my facts again (${Date.now()})`;
   await ask(page, next);
   const nextTask = page.getByRole("listitem", { name: next });

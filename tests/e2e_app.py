@@ -6,8 +6,9 @@ Later tickets wire their fakes (fake Slack…) in here.
 
 The agent runs in-process on the scripted fake model (`qbot.agent.fake_model.demo_script`: a
 Plan, then a Markdown answer), through the real gateway, slowly enough for the Chat page's live
-progress to be seen. A spec that needs another script swaps `_model` for one that picks a script by
-the question's words.
+progress to be seen. A Task whose text is `track: name = 612 $` tracks that value instead
+(`support.schedule_agent`). A spec that needs another script adds to `_model`, which picks a
+script by the question's words. The app's timer ticks every second, on the real clock.
 
 A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the test-only
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
@@ -42,9 +43,13 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fact_scripts import fact_script
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
+from support.schedule_agent import track_script
+from support.todo_scripts import todo_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
+# The timer ticks each second, so a Schedule's run starts within a second of its minute.
+TIMER_SECONDS = 1.0
 _demo = demo_model(delay=MODEL_DELAY)
 SEND = "Send a message:"
 
@@ -53,7 +58,14 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
-    return fact_script(request, delay=MODEL_DELAY) or _demo(request)
+    # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos;
+    # "Propose a fact: …" and "Show my facts" are Facts'.
+    return (
+        track_script(request.text, delay=MODEL_DELAY)
+        or todo_script(request, delay=MODEL_DELAY)
+        or fact_script(request, delay=MODEL_DELAY)
+        or _demo(request)
+    )
 
 
 AGENT_DOWN = "(agent down)"
@@ -94,6 +106,7 @@ def create_e2e_app() -> FastAPI:
         gateway_tools=ToolRegistry(
             [*discover_tools().all(), *discover_tools(support.approval_area).all()]
         ),
+        timer_seconds=TIMER_SECONDS,
     )
     app.state.tasks.retry_every = RETRY_EVERY
     return app

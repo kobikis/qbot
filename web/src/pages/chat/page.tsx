@@ -1,15 +1,16 @@
 import { CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
-import type { Task } from "./tasks";
+import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
 /** Follows a working Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
@@ -44,10 +45,9 @@ export default function ChatPage() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
-  // What the app answered a chat command (`todo …`, `todos`) with: no Task, no model.
-  const [reply, setReply] = useState<CommandAnswer>();
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
 
   const update = useCallback((task: Task) => {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
@@ -85,17 +85,16 @@ export default function ChatPage() {
     if (text.trim() === "" || sending) return;
     setSending(true);
     setError(undefined);
-    setReply(undefined);
     try {
-      const command = await api<CommandAnswer>("/api/commands", { body: { text } });
-      if (command.reply !== null) {
-        setReply(command);
-        setText("");
+      const sent = await api<Task | CommandReply>("/api/tasks", { body: { text } });
+      setText("");
+      // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
+      if (isCommandReply(sent)) {
+        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
+        if (sent.open !== null) void navigate(sent.open);
         return;
       }
-      const task = await api<Task>("/api/tasks", { body: { text } });
-      setTasks((current) => [...(current ?? []), task]);
-      setText("");
+      setTasks((current) => [...(current ?? []), sent]);
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {
       setError(problem(caught));
@@ -147,7 +146,6 @@ export default function ChatPage() {
             aria-describedby="ask-hint"
             className="resize-y"
           />
-          {reply !== undefined && reply.reply !== null && <CommandReply reply={reply.reply} see={reply.see} />}
           {error !== undefined && (
             <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
               <CircleAlert aria-hidden className="size-4 shrink-0" />
@@ -206,27 +204,5 @@ function TaskItem({ task, now }: { task: Task; now: number }) {
         </ul>
       )}
     </li>
-  );
-}
-
-/** What /api/commands says: the app's reply to a chat command, or null when it's a Task. */
-interface CommandAnswer {
-  readonly reply: string | null;
-  readonly see: { readonly label: string; readonly path: string } | null;
-}
-
-/** The app's answer to a chat command, as plain text, with the place to see more. */
-function CommandReply({ reply, see }: { reply: string; see: CommandAnswer["see"] }) {
-  return (
-    <div role="status" aria-label="qbot's reply" className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-card px-3 py-2 text-sm">
-      <p data-testid="command-reply" className="m-0 whitespace-pre-wrap">
-        {reply}
-      </p>
-      {see !== null && (
-        <Link to={see.path} className="self-start text-xs text-link underline underline-offset-2">
-          {see.label}
-        </Link>
-      )}
-    </div>
   );
 }
