@@ -10,15 +10,21 @@ and Node 26 on PATH.
 make deps                       # uv sync, npm ci and Playwright's Chromium, from the lockfiles
 make web                        # builds the UI into web/dist
 export QBOT_STATE="$(mktemp -d)"
-uv run --locked uvicorn qbot.app:create_app --factory --host 127.0.0.1 --port 3100 > "$QBOT_STATE/server.log" 2>&1 &
+QBOT_DATA_DIR="$QBOT_STATE/data" uv run --locked uvicorn e2e_app:create_e2e_app --factory --app-dir tests \
+  --host 127.0.0.1 --port 3100 > "$QBOT_STATE/server.log" 2>&1 &
 ```
 
-The app listens on http://127.0.0.1:3100 (loopback only) and serves the UI and `/api`. `make deps` takes about
-a minute from a fresh clone, the UI build a few seconds.
+This is the e2e app (`tests/e2e_app.py`): the real app with an empty data dir under `QBOT_DATA_DIR` and secrets
+in memory, never the Keychain. Never boot `qbot.app` itself in a sandbox: its secrets go to the Keychain and its
+data to `~/.local/share/qbot`. It listens on 127.0.0.1:3100 only; open the UI at http://localhost:3100
+(passkeys need a domain name, and the app sends 127.0.0.1 there). `make deps` takes about a minute from a
+fresh clone, the UI build a few seconds.
 
 ## Seed
 
-None. The app starts empty.
+None. The app starts empty, with no Owner: the first visit registers a passkey. Every `/api` route but
+`/api/health` and the login (`/api/auth/*`) answers 401 until then. Playwright signs in with Chromium's
+virtual authenticator (see `web/e2e/passkey.spec.ts`).
 
 ## Health check
 
@@ -31,7 +37,7 @@ answers, read `$QBOT_STATE/server.log`.
 
 ## Required secrets
 
-None. Tests and the sandbox use fakes only.
+None. Tests and the sandbox use fakes only: secrets go to an in-memory store.
 
 ## Test
 

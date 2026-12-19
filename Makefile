@@ -8,7 +8,12 @@ SHELL := /bin/bash
 QBOT_E2E_PORT     ?= 3199
 QBOT_DEV_PORT     ?= 5173
 QBOT_DEV_API_PORT ?= 3101
+# `make dev` keeps its database apart from the service's (~/.local/share/qbot).
+QBOT_DEV_DATA_DIR ?= $(CURDIR)/.dev-data
 export QBOT_E2E_PORT QBOT_DEV_PORT QBOT_DEV_API_PORT
+
+SERVICE_LABEL := gui/$(shell id -u)/local.qbot
+SERVICE_LOG   := $(HOME)/Library/Logs/qbot/service.log
 
 UV  := uv run --locked
 NPM := npm --prefix web
@@ -67,11 +72,31 @@ e2e: $(PY_STAMP) web ## Playwright against the app on QBOT_E2E_PORT, serving the
 ##@ Run
 
 .PHONY: dev
-dev: $(PY_STAMP) $(WEB_STAMP) ## FastAPI with reload on QBOT_DEV_API_PORT, and Vite on QBOT_DEV_PORT proxying /api to it
-	@$(UV) uvicorn qbot.app:create_app --factory --reload --reload-dir src \
+dev: $(PY_STAMP) $(WEB_STAMP) ## FastAPI with reload on QBOT_DEV_API_PORT, and Vite on QBOT_DEV_PORT proxying /api to it (open http://localhost:QBOT_DEV_PORT)
+	@QBOT_PORT=$(QBOT_DEV_API_PORT) QBOT_UI_PORT=$(QBOT_DEV_PORT) QBOT_DATA_DIR=$(QBOT_DEV_DATA_DIR) \
+		$(UV) uvicorn qbot.app:create_app --factory --reload --reload-dir src \
 		--host 127.0.0.1 --port $(QBOT_DEV_API_PORT) & api=$$!; \
 	trap 'kill $$api 2>/dev/null' EXIT; \
 	$(NPM) run dev
+
+##@ Service (the launchd agent local.qbot, on http://localhost:3100)
+
+.PHONY: install-service
+install-service: ## Build the UI, then write and load the launchd agent local.qbot (starts at login, restarts on exit)
+	scripts/install-service.sh
+
+.PHONY: restart
+restart: ## Restart the service
+	launchctl kickstart -k $(SERVICE_LABEL)
+
+.PHONY: uninstall-service
+uninstall-service: ## Stop and remove the launchd agent (keeps the data and logs)
+	-launchctl bootout $(SERVICE_LABEL)
+	rm -f $(HOME)/Library/LaunchAgents/local.qbot.plist
+
+.PHONY: logs
+logs: ## Follow the service's log
+	tail -f "$(SERVICE_LOG)"
 
 ##@ Help
 
