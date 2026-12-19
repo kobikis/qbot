@@ -66,11 +66,11 @@ def create_app(
         else runner_from_env(gateway, gateway_port())
     )
     tasks = TaskService(database=database, clock=now, gateway=gateway, runner=runner)
-    tasks.fail_unfinished()
+    tasks.recover_unfinished()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        tasks.start_queued()
+        tasks.begin()
         yield
         await tasks.aclose()
 

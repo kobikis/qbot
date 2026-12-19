@@ -1,5 +1,5 @@
 import { Circle, CircleCheck, LoaderCircle } from "lucide-react";
-import { planCount, stepsSummary } from "./progress";
+import { inProgress, planCount, stepsSummary } from "./progress";
 import type { PlanItem, Task } from "./tasks";
 
 const PLAN_STATUS: Record<PlanItem["status"], string> = { completed: "done", in_progress: "in progress", pending: "to do" };
@@ -11,7 +11,7 @@ const PLAN_STATUS: Record<PlanItem["status"], string> = { completed: "done", in_
  */
 export function TaskProgress({ task }: { task: Task }) {
   const latest = task.steps.at(-1)?.text;
-  if (task.status === "working") {
+  if (inProgress(task)) {
     return (
       <>
         {latest !== undefined && (

@@ -30,19 +30,16 @@ from qbot.tasks.runner import AgentUnavailable
 
 log = logging.getLogger("qbot.container")
 
-DOCKER_NOT_RUNNING = (
-    "Docker isn't running, so qbot's agent can't start. Start Docker Desktop, then ask again."
-)
+# While one of these holds, Tasks wait in the queue and the UI's banner says it (qbot#6).
+DOCKER_NOT_RUNNING = "Docker isn't running, so qbot's agent can't start. Start Docker Desktop."
 REBUILD = "make agent-image"
 
 
 def image_missing(image: str) -> str:
-    return f"qbot's agent image {image} is missing. Build it with `{REBUILD}`, then ask again."
+    return f"qbot's agent image {image} is missing. Build it with `{REBUILD}`."
 
 
-STALE_IMAGE = (
-    f"qbot's agent image is older than qbot's code. Rebuild it with `{REBUILD}`, then ask again."
-)
+STALE_IMAGE = f"qbot's agent image is older than qbot's code. Rebuild it with `{REBUILD}`."
 
 
 def network_not_internal(network: str) -> str:

@@ -2,8 +2,8 @@ import type { Task } from "./tasks";
 
 /**
  * A Task's progress in words, ported from software-factory #265 (assistant-task-progress.ts):
- * "Queued: I'll take this once I've answered the last one." while it waits for the Task before
- * it, "Working (1m 20s): Updating its Plan · 2 of 5 done" while it works, "Done in 2m 05s" or
+ * "Working (1m 20s): Updating its Plan · 2 of 5 done" while it works, "Waiting (12s)" while it
+ * waits for qbot's agent (qbot#6), "Done in 2m 05s" or
  * "Failed after 7s" once it ends, and its steps folded into "12 steps, 2m 05s".
  */
 
@@ -27,14 +27,16 @@ export function planCount(task: Task): string | undefined {
   return `${task.plan.filter((item) => item.status === "completed").length} of ${task.plan.length} done`;
 }
 
-/** What a message waiting for the Conversation's Task at work says (as Slack and Telegram will). */
-export const QUEUED = "Queued: I'll take this once I've answered the last one.";
+/** Whether the Task hasn't ended: it works, or waits for qbot's agent. */
+export function inProgress(task: Task): boolean {
+  return task.status === "working" || task.status === "queued";
+}
 
 /** The Task's status in one line. */
 export function statusLine(task: Task, now: number): string {
-  if (task.status === "queued") return QUEUED;
   if (task.status === "done") return `Done in ${worked(task, now)}`;
   if (task.status === "failed") return `Failed after ${worked(task, now)}`;
+  if (task.status === "queued") return `Waiting (${worked(task, now)})`;
   const latest = task.steps.at(-1)?.text;
   const count = planCount(task);
   return `Working (${worked(task, now)})${latest === undefined ? "" : `: ${latest}`}${count === undefined ? "" : ` · ${count}`}`;

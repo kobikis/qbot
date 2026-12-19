@@ -24,7 +24,8 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
-- A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change.
+- A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change. It must be safe to run twice: a Task resumed after the agent stopped re-runs the step that was under way.
+- When the agent is down, Tasks queue and a Task in flight resumes once (`qbot.tasks.service`). A Playwright spec that disturbs the whole app (the agent going down) is a `web/e2e/*.after.spec.ts`, run after every other spec.
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules

@@ -7,22 +7,17 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { conversationDetail, tasksPath, type Conversations } from "./conversations";
-import { statusLine } from "./progress";
+import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import type { Task } from "./tasks";
 
-/** Whether the Task is still to end: waiting its turn, or working. */
-function active(task: Task): boolean {
-  return task.status === "queued" || task.status === "working";
-}
-
-/** Follows a queued or working Task over SSE until it ends, calling `onTask` with each new view of it. */
+/** Follows a working or waiting Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
   const source = new EventSource(`/api/tasks/${encodeURIComponent(id)}/events`);
   source.addEventListener("task", (event) => {
     const task = JSON.parse((event as MessageEvent<string>).data) as Task;
     onTask(task);
-    if (!active(task)) source.close();
+    if (!inProgress(task)) source.close();
   });
   // The stream ends when the Task does; on any break, read the Task once more instead of retrying.
   source.onerror = () => {
@@ -86,19 +81,19 @@ export default function ChatPage() {
     };
   }, [open]);
 
-  // Follow each queued or working Task once; a Task that ended needs no stream.
+  // Follow each working or waiting Task once; a Task that ended needs no stream.
   useEffect(() => {
     for (const task of tasks ?? []) {
-      if (active(task) && !followed.current.has(task.id)) {
+      if (inProgress(task) && !followed.current.has(task.id)) {
         followed.current.set(task.id, follow(task.id, update));
-      } else if (!active(task) && followed.current.has(task.id)) {
+      } else if (!inProgress(task) && followed.current.has(task.id)) {
         followed.current.get(task.id)?.();
         followed.current.delete(task.id);
       }
     }
   }, [tasks, update]);
 
-  const working = (tasks ?? []).some((task) => task.status === "working");
+  const working = (tasks ?? []).some(inProgress);
   const now = useNow(working);
 
   function openChat(id: string | undefined) {
@@ -235,6 +230,11 @@ function TaskItem({ task, now }: { task: Task; now: number }) {
         {statusLine(task, now)}
       </p>
       <TaskProgress task={task} />
+      {task.notice !== null && (
+        <p data-testid="task-notice" className="m-0 text-sm text-muted-foreground">
+          {task.notice}
+        </p>
+      )}
       {task.answer !== null && <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />}
       {task.failure !== null && <p className="m-0 text-sm text-failed">{task.failure}</p>}
       {task.lines.length > 0 && (

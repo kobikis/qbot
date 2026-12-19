@@ -10,7 +10,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import BaseMessage, HumanMessage
 
 from qbot.agent.protocol import TaskRequest
 from qbot.gateway import Gateway
@@ -18,7 +20,8 @@ from qbot.gateway.grants import Grant
 from qbot.settings import Settings
 from qbot.tasks.prompt import system_prompt
 from qbot.tasks.runner import InProcessAgentRunner
-from support.agents import TalkingModels
+from qbot.tasks.service import QUEUED, WAITING
+from support.agents import DyingAgent, Script, TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
 
@@ -209,7 +212,7 @@ def test_queued_messages_run_after_a_restart(
     def runner(gateway: Any) -> InProcessAgentRunner:
         return InProcessAgentRunner(gateway, models)
 
-    models.hold("Find my flight")
+    release = models.hold("Find my flight")
     with local_client(settings, agent_runner=runner) as client:
         register_owner(client, authenticator)
         first = _ask(client, "Find my flight")
@@ -217,12 +220,18 @@ def test_queued_messages_run_after_a_restart(
         _wait_until(lambda: models.sent("Find my flight"))
         cookies = dict(client.cookies)
 
-    # The same browser, still signed in, once qbot is back: the queue moves on its own.
+    # The same browser, still signed in, once qbot is back: the Task in flight resumes (#6),
+    # and the message queued behind it waits for it, then runs.
     with local_client(settings, agent_runner=runner, cookies=cookies) as client:
-        assert client.get(f"/api/tasks/{first['id']}").json()["status"] == "failed"
-        done = _ended(client, queued["id"])
+        assert client.get(f"/api/tasks/{queued['id']}").json()["status"] == "queued"
+        release.set()
+        done = [_ended(client, task["id"]) for task in (first, queued)]
 
-    assert done["answer"] == "Answer to And the hotel"
+    assert [task["answer"] for task in done] == [
+        "Answer to Find my flight",
+        "Answer to And the hotel",
+    ]
+    assert [t for t, _ in models.seen][-1] == "And the hotel"
 
 
 class _PrivateReader:
@@ -320,3 +329,37 @@ def test_the_demo_models_follow_up_answer_names_the_earlier_turns(owner: TestCli
     assert answer.endswith(
         "Earlier in this conversation (1 turn): *What should I pack for Lisbon?*"
     )
+
+
+def test_while_the_agent_is_down_a_follow_up_waits_behind_its_conversations_task(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    def reply(messages: list[BaseMessage]) -> str:
+        return f"Answer to {[m.text for m in messages if isinstance(m, HumanMessage)][-1]}"
+
+    script = Script(reply=reply)
+    agents: list[DyingAgent] = []
+
+    def runner(gateway: Gateway) -> DyingAgent:
+        agents.append(DyingAgent(gateway, script))
+        return agents[-1]
+
+    with local_client(settings, agent_runner=runner) as client:
+        register_owner(client, authenticator)
+        app = client.app
+        assert isinstance(app, FastAPI)
+        app.state.tasks.retry_every = 0.02
+        agents[0].down = "Docker isn't running."
+        first = _ask(client, "Find my flight")
+        _wait_until(lambda: client.get(f"/api/tasks/{first['id']}").json()["notice"] == WAITING)
+        follow_up = _ask(client, "And the hotel", first["conversationId"])
+        assert (follow_up["status"], follow_up["notice"]) == ("queued", QUEUED)
+
+        agents[0].down = None
+        done = [_ended(client, task["id"]) for task in (first, follow_up)]
+
+    assert [task["answer"] for task in done] == [
+        "Answer to Find my flight",
+        "Answer to And the hotel",
+    ]
+    assert any("Answer to Find my flight" in m.text for m in script.seen[-1])

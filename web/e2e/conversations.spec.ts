@@ -20,7 +20,8 @@ test("a follow-up reaches the model with the earlier turn; New chat starts anoth
   await ask.fill(followUp);
   await page.getByRole("button", { name: "Ask", exact: true }).click();
   const queued = page.getByRole("listitem", { name: followUp });
-  await expect(queued.getByTestId("task-status")).toHaveText("Queued: I'll take this once I've answered the last one.");
+  await expect(queued.getByTestId("task-status")).toHaveText(/^Waiting \(\d+s\)$/);
+  await expect(queued.getByTestId("task-notice")).toHaveText("Queued: I'll take this once I've answered the last one.");
 
   await expect(page.getByRole("listitem", { name: first }).getByTestId("task-status")).toHaveText(/^Done in \d+s$/, { timeout: 15_000 });
   const answer = queued.getByTestId("task-answer");

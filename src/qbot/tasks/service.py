@@ -1,8 +1,26 @@
 """Tasks: one request to qbot and its answer. The app starts the agent for it, reads its progress
 as it comes, keeps it in the database, and tells whoever watches (the Chat page, over SSE).
 
-Every Task belongs to a Conversation (`qbot.conversations`), whose id is the agent's thread. A
-message sent while a Task of its Conversation works is queued, and starts when that one ends.
+**When the agent is down** (qbot#6, decision Q25b):
+- If the agent can't start (`AgentUnavailable`: Docker isn't running, the image is missing…), the
+  Task waits in the queue ("queued", with the `WAITING` words) and so does every Task asked after
+  it. The app asks the runner (`PreparedRunner.prepare`) every `retry_every` seconds until it can
+  start, then runs the queue in the order the Tasks were asked.
+- If the agent stops under a Task (its lines end with no answer and no failure: a killed or
+  crashed container), the app restarts it and the Task resumes once from its last checkpoint
+  (`TaskRequest.resume`); new Tasks queue meanwhile. If it stops again, the Task fails with
+  `STOPPED_TWICE`.
+- A Task left working when the app itself stopped resumes when it starts, and that counts as a
+  stop. Shutting the app down cleanly puts its running Tasks back in the queue instead.
+- Schedule runs and Watches that ask qbot start Tasks here, so they queue the same way.
+
+**Conversations** (qbot#7): every Task belongs to one (`qbot.conversations`), whose id is the
+agent's thread, so a follow-up sees the earlier turns. A message sent while a Task of its
+Conversation is working (or waiting for the agent) waits in `queued_tasks` ("queued", with the
+`QUEUED` words) and becomes a Task, with the same id, once that Task has ended: so a Conversation
+has at most one Task at work, and its messages run in the order they were sent. A Conversation
+also remembers whether any of its Tasks read something private (ADR-0004); its next Task starts
+so.
 """
 
 import asyncio
@@ -10,6 +28,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -30,15 +49,20 @@ from qbot.gateway import Gateway
 from qbot.tasks import events
 from qbot.tasks.context import context_tokens
 from qbot.tasks.prompt import DEFAULT_MODEL, system_prompt
-from qbot.tasks.runner import AgentRunner, AgentUnavailable
+from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
 log = logging.getLogger("qbot.tasks")
 
 NO_ANSWER = "qbot's agent stopped without an answer. Ask again."
-RESTARTED = "qbot restarted before this Task finished. Ask again."
+WAITING = "qbot's agent is restarting; I'll answer as soon as it's back."
+STOPPED_TWICE = "Couldn't finish: qbot's agent stopped twice. Ask again."
+QUEUED = "Queued: I'll take this once I've answered the last one."
 UNKNOWN_CONVERSATION = "That conversation isn't there any more: start a new chat."
+# How often the app asks whether the agent can start again, while it can't.
+RETRY_EVERY = 5.0
 
 Status = Literal["queued", "working", "done", "failed"]
+AgentState = Literal["up", "restarting", "down"]
 
 
 class UnknownConversation(LookupError):
@@ -60,6 +84,7 @@ class TaskView(BaseModel):
     conversationId: str | None
     text: str
     status: Status
+    notice: str | None
     startedAt: str
     endedAt: str | None
     answer: str | None
@@ -70,12 +95,30 @@ class TaskView(BaseModel):
     lines: list[str]
 
 
-def _view(row: Any, conversation_id: str | None) -> TaskView:
+class AgentStatus(BaseModel):
+    """Whether the agent can run Tasks now: the UI's banner. `problem` says why it can't, in the
+    Owner's words, while it is down; `waiting` is how many Tasks wait for it."""
+
+    state: AgentState
+    problem: str | None
+    waiting: int
+
+
+_VIEW_SQL = (
+    "SELECT t.rowid AS seq, t.*, COALESCE(r.waiting, 0) AS waiting, c.conversation_id "
+    "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id "
+    "LEFT JOIN conversation_tasks c ON c.task_id = t.id"
+)
+
+
+def _view(row: Any) -> TaskView:
+    queued = row["status"] == "working" and bool(row["waiting"])
     return TaskView(
         id=row["id"],
-        conversationId=conversation_id,
+        conversationId=row["conversation_id"],
         text=row["text"],
-        status=row["status"],
+        status="queued" if queued else row["status"],
+        notice=WAITING if queued else None,
         startedAt=row["started_at"],
         endedAt=row["ended_at"],
         answer=row["answer"],
@@ -88,12 +131,13 @@ def _view(row: Any, conversation_id: str | None) -> TaskView:
 
 
 def _queued_view(queued: conversations.Queued) -> TaskView:
-    """A message waiting its turn: as a Task that hasn't started, sent at `startedAt`."""
+    """A message waiting for its Conversation's Task: a Task not started, sent at `startedAt`."""
     return TaskView(
         id=queued.id,
         conversationId=queued.conversation_id,
         text=queued.text,
         status="queued",
+        notice=QUEUED,
         startedAt=queued.queued_at,
         endedAt=None,
         answer=None,
@@ -122,21 +166,56 @@ class TaskService:
         self._model = model or ModelChoice(provider="anthropic", name=DEFAULT_MODEL)
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
+        self._calls: dict[str, Counter[str]] = {}
+        self._state: AgentState = "up"
+        self._problem: str | None = None
+        self._recovery: asyncio.Task[None] | None = None
+        self.retry_every = RETRY_EVERY
         self._closing = False
 
-    def fail_unfinished(self) -> None:
-        """At start: a Task the last run of the app left working can't finish now."""
+    def recover_unfinished(self) -> None:
+        """At start, for the Tasks the last run of the app left working: one that was running
+        counts a stop of the agent and waits to resume (or fails, if it had stopped before); one
+        that was queued stays queued. `begin` then runs them."""
         with self._database.connect() as db:
-            db.execute(
-                "UPDATE tasks SET status = 'failed', failure = ?, ended_at = ? "
-                "WHERE status = 'working'",
-                (RESTARTED, timestamp(self._clock())),
-            )
+            rows = db.execute(
+                "SELECT t.id, COALESCE(r.stops, 0) AS stops, COALESCE(r.waiting, 0) AS waiting "
+                "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id "
+                "WHERE t.status = 'working'"
+            ).fetchall()
+            for row in rows:
+                if row["waiting"]:
+                    continue
+                if row["stops"] >= 1:
+                    db.execute(
+                        "UPDATE tasks SET status = 'failed', failure = ?, ended_at = ? "
+                        "WHERE id = ?",
+                        (STOPPED_TWICE, timestamp(self._clock()), row["id"]),
+                    )
+                    continue
+                db.execute(
+                    "INSERT INTO task_agent_runs (task_id, runs, stops, waiting) "
+                    "VALUES (?, 1, 1, 1) ON CONFLICT (task_id) "
+                    "DO UPDATE SET runs = MAX(runs, 1), stops = stops + 1, waiting = 1",
+                    (row["id"],),
+                )
+            waiting = db.execute("SELECT 1 FROM task_agent_runs WHERE waiting = 1").fetchone()
+        if waiting is not None:
+            self._state = "restarting"
+
+    def begin(self) -> None:
+        """Once the app runs (on the event loop): checks the agent can start, so the banner says
+        so if it can't, and runs the Tasks that wait."""
+        self._recover(wait_first=False)
+        with self._database.connect() as db:
+            waiting = conversations.waiting(db)
+        for conversation_id in waiting:
+            self._next(conversation_id)
 
     def start(self, text: str, *, conversation_id: str | None = None) -> TaskView:
         """A Task for `text` (call it on the event loop), in Conversation `conversation_id`, or
-        in a new one. It starts now, working, unless a Task of that Conversation is working or
-        waiting: then it is queued behind them. Raises `UnknownConversation`."""
+        in a new one. Returns it working, or queued: behind its Conversation's Task at work, or
+        while the agent is down. Raises `UnknownConversation`."""
         task_id = uuid.uuid4().hex
         now = timestamp(self._clock())
         with self._database.connect() as db:
@@ -144,65 +223,50 @@ class TaskService:
                 conversation_id = conversations.create(db, text, now)
             elif not conversations.exists(db, conversation_id):
                 raise UnknownConversation(UNKNOWN_CONVERSATION)
-            wait = conversations.busy(db, conversation_id)
+            behind = conversations.busy(db, conversation_id)
             conversations.add_task(db, conversation_id, task_id, now)
-            if wait:
+            if behind:
                 conversations.enqueue(db, task_id, text, now)
+                launch = False
             else:
-                self._insert(db, task_id, text)
-        if not wait:
-            self._launch(task_id, text, conversation_id)
+                launch = self._admit(db, task_id, text)
+        if launch:
+            self._launch(task_id)
         view = self.get(task_id)
         if view is None:
             raise LookupError(task_id)
         return view
 
-    def start_queued(self) -> None:
-        """At start (on the event loop): each Conversation's queue moves again."""
-        with self._database.connect() as db:
-            waiting = conversations.waiting(db)
-        for conversation_id in waiting:
-            self._next(conversation_id)
-
-    def _insert(self, db: sqlite3.Connection, task_id: str, text: str) -> None:
+    def _admit(self, db: sqlite3.Connection, task_id: str, text: str) -> bool:
+        """The Task starts now (True), or waits while the agent is down."""
+        waits = self._state != "up"
         db.execute(
             "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
             (task_id, text, timestamp(self._clock())),
         )
-
-    def _launch(self, task_id: str, text: str, conversation_id: str | None) -> None:
-        job = asyncio.get_running_loop().create_task(self._run(task_id, text, conversation_id))
-        self._running.add(job)
-        job.add_done_callback(self._running.discard)
+        db.execute(
+            "INSERT INTO task_agent_runs (task_id, waiting) VALUES (?, ?)", (task_id, int(waits))
+        )
+        return not waits
 
     def _next(self, conversation_id: str) -> None:
-        """Starts the Conversation's oldest waiting message, if any."""
+        """The Conversation's oldest waiting message becomes its Task, if there is one."""
         with self._database.connect() as db:
             queued = conversations.take_next(db, conversation_id)
-            if queued is not None:
-                self._insert(db, queued.id, queued.text)
-        if queued is not None:
-            self._launch(queued.id, queued.text, conversation_id)
-            self._signal(queued.id)
+            launch = queued is not None and self._admit(db, queued.id, queued.text)
+        if queued is None:
+            return
+        if launch:
+            self._launch(queued.id)
+        self._notify(queued.id)
 
     def get(self, task_id: str) -> TaskView | None:
         with self._database.connect() as db:
-            row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            if row is not None:
-                return _view(row, conversations.of_task(db, task_id))
-            queued = conversations.queued(db, task_id)
+            row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
+            queued = None if row is not None else conversations.queued(db, task_id)
+        if row is not None:
+            return _view(row)
         return None if queued is None else _queued_view(queued)
-
-    def recent(self, limit: int = 50) -> list[TaskView]:
-        """The latest Tasks, oldest first."""
-        with self._database.connect() as db:
-            rows = db.execute(
-                "SELECT * FROM (SELECT t.rowid AS seq, t.*, c.conversation_id FROM tasks t "
-                "LEFT JOIN conversation_tasks c ON c.task_id = t.id "
-                "ORDER BY t.started_at DESC, seq DESC LIMIT ?) ORDER BY started_at, seq",
-                (limit,),
-            ).fetchall()
-        return [_view(row, row["conversation_id"]) for row in rows]
 
     def conversation(self, conversation_id: str, limit: int = 100) -> list[TaskView]:
         """A Conversation's latest Tasks, waiting ones too, in the order they were sent.
@@ -221,6 +285,24 @@ class TaskService:
         views = [self.get(task_id) for task_id in reversed(ids)]
         return [view for view in views if view is not None]
 
+    def recent(self, limit: int = 50) -> list[TaskView]:
+        """The latest Tasks, oldest first, as the chat shows them."""
+        with self._database.connect() as db:
+            rows = db.execute(
+                f"SELECT * FROM ({_VIEW_SQL} ORDER BY t.started_at DESC, seq DESC LIMIT ?) "  # noqa: S608
+                "ORDER BY started_at, seq",
+                (limit,),
+            ).fetchall()
+        return [_view(row) for row in rows]
+
+    def agent_status(self) -> AgentStatus:
+        with self._database.connect() as db:
+            waiting = db.execute(
+                "SELECT COUNT(*) FROM task_agent_runs r JOIN tasks t ON t.id = r.task_id "
+                "WHERE r.waiting = 1 AND t.status = 'working'"
+            ).fetchone()[0]
+        return AgentStatus(state=self._state, problem=self._problem, waiting=waiting)
+
     async def watch(self, task_id: str) -> AsyncIterator[TaskView]:
         """The Task now, then again each time it changes, until it ends."""
         while True:
@@ -229,53 +311,139 @@ class TaskService:
             if view is None:
                 return
             yield view
-            if view.status not in {"queued", "working"}:
+            if view.status not in ("queued", "working"):
                 return
             await changed.wait()
 
     async def aclose(self) -> None:
         self._closing = True
-        for job in list(self._running):
+        jobs = [*self._running, *([self._recovery] if self._recovery is not None else [])]
+        for job in jobs:
             job.cancel()
-        await asyncio.gather(*self._running, return_exceptions=True)
+        await asyncio.gather(*jobs, return_exceptions=True)
 
-    def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
-        with self._database.connect() as db:
-            db.execute(f"UPDATE tasks SET {sql} WHERE id = ?", (*params, task_id))  # noqa: S608
-        self._signal(task_id)
-
-    def _signal(self, task_id: str) -> None:
+    def _notify(self, task_id: str) -> None:
         changed = self._changed.pop(task_id, None)
         if changed is not None:
             changed.set()
 
+    def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
+        with self._database.connect() as db:
+            db.execute(f"UPDATE tasks SET {sql} WHERE id = ?", (*params, task_id))  # noqa: S608
+        self._notify(task_id)
+
     def _end(self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]):
+        """The Task ends, and its Conversation's next message, if any, starts."""
         status = "done" if answer is not None else "failed"
+        self._calls.pop(task_id, None)
         self._update(
             task_id,
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
-
-    async def _run(self, task_id: str, text: str, conversation_id: str | None) -> None:
         with self._database.connect() as db:
+            conversation_id = conversations.of_task(db, task_id)
+        if conversation_id is not None and not self._closing:
+            self._next(conversation_id)
+
+    def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
+        """Back in the queue: the agent couldn't start (`ran` False), stopped under it, or the
+        app is shutting down."""
+        with self._database.connect() as db:
+            db.execute("UPDATE tasks SET lines = ? WHERE id = ?", (json.dumps(lines), task_id))
+            db.execute(
+                "UPDATE task_agent_runs SET waiting = 1, runs = runs + ?, stops = stops + ? "
+                "WHERE task_id = ?",
+                (int(ran), int(stopped), task_id),
+            )
+        self._notify(task_id)
+
+    def _launch(self, task_id: str) -> None:
+        job = asyncio.get_running_loop().create_task(self._run(task_id))
+        self._running.add(job)
+        job.add_done_callback(self._running.discard)
+
+    # The agent's health: up, restarting after it stopped, or down saying why.
+
+    def _agent_stopped(self) -> None:
+        if self._state == "up":
+            self._state = "restarting"
+        self._recover(wait_first=False)
+
+    def _agent_unavailable(self, problem: str) -> None:
+        self._state, self._problem = "down", problem
+        self._recover(wait_first=True)
+
+    def _recover(self, *, wait_first: bool) -> None:
+        if self._recovery is not None and not self._recovery.done():
+            return
+        self._recovery = asyncio.get_running_loop().create_task(
+            self._recover_then_drain(wait_first)
+        )
+
+    async def _recover_then_drain(self, wait_first: bool) -> None:
+        if wait_first:
+            await asyncio.sleep(self.retry_every)
+        while True:
+            try:
+                if isinstance(self._runner, PreparedRunner):
+                    await self._runner.prepare()
+                break
+            except AgentUnavailable as unavailable:
+                self._state, self._problem = "down", str(unavailable)
+            except Exception as error:
+                log.exception("Couldn't check qbot's agent can start")
+                self._state = "down"
+                self._problem = f"qbot's agent can't start ({type(error).__name__})."
+            await asyncio.sleep(self.retry_every)
+        self._state, self._problem = "up", None
+        self._drain()
+
+    def _drain(self) -> None:
+        """Runs every waiting Task, in the order they were asked."""
+        with self._database.connect() as db:
+            rows = db.execute(
+                "SELECT t.id FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id "
+                "WHERE r.waiting = 1 AND t.status = 'working' ORDER BY t.started_at, t.rowid"
+            ).fetchall()
+            db.execute("UPDATE task_agent_runs SET waiting = 0 WHERE waiting = 1")
+        for row in rows:
+            self._launch(row["id"])
+            self._notify(row["id"])
+
+    async def _run(self, task_id: str) -> None:
+        """One run of the agent for the Task: to its end, or back into the queue."""
+        with self._database.connect() as db:
+            row = db.execute(
+                "SELECT t.text, t.steps, t.step_count, t.lines, r.runs, r.stops "
+                "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
+                (task_id,),
+            ).fetchone()
+            conversation_id = conversations.of_task(db, task_id)
             read_private = conversation_id is not None and conversations.read_private(
                 db, conversation_id
             )
+        # A Task from before Conversations is a thread of its own.
         thread_id = conversation_id or task_id
         grant = self._gateway.open(task_id, thread_id, self._model, read_private=read_private)
+        # A resumed run goes on with what the last one did: its tool-call counts, its lines.
+        grant.calls.update(self._calls.get(task_id, Counter[str]()))
+        for line in json.loads(row["lines"]):
+            grant.add_answer_line(line)
         answer: str | None = None
         failure: str | None = None
-        steps: list[dict[str, str]] = []
-        step_count = 0
+        unavailable: str | None = None
+        steps: list[dict[str, str]] = json.loads(row["steps"])
+        step_count: int = row["step_count"]
         try:
             request = TaskRequest(
                 task_id=task_id,
                 thread_id=thread_id,
-                text=text,
+                text=row["text"],
                 system_prompt=system_prompt(self._clock()),
                 model=self._model,
                 key=grant.key,
+                resume=row["runs"] > 0,
                 read_private=read_private,
                 context_tokens=context_tokens(self._model),
             )
@@ -301,22 +469,34 @@ class TaskService:
                             failure = NO_ANSWER
                     case FailedEvent(reason=reason):
                         failure = events.one_line(reason, events.REASON_LIMIT) or NO_ANSWER
-        except AgentUnavailable as unavailable:
-            failure = str(unavailable)
+        except AgentUnavailable as error:
+            unavailable = str(error)
         except asyncio.CancelledError:
-            failure = RESTARTED
+            # The app is shutting down: the Task waits for its next start, its stop not counted.
+            self._gateway.close(grant)
+            self._keep_private_read(conversation_id, grant.read_private)
+            self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
-            failure = NO_ANSWER
-        finally:
-            self._gateway.close(grant)
-            if answer is None and failure is None:
-                failure = NO_ANSWER
-            self._end(task_id, answer=answer, failure=failure, lines=list(grant.answer_lines))
-            if conversation_id is not None:
-                if grant.read_private:
-                    with self._database.connect() as db:
-                        conversations.mark_read_private(db, conversation_id)
-                if not self._closing:
-                    self._next(conversation_id)
+        self._gateway.close(grant)
+        self._keep_private_read(conversation_id, grant.read_private)
+        self._calls[task_id] = grant.calls
+        lines = list(grant.answer_lines)
+        if answer is not None or failure is not None:
+            self._end(task_id, answer=answer, failure=failure, lines=lines)
+        elif unavailable is not None:
+            self._requeue(task_id, ran=False, stopped=False, lines=lines)
+            self._agent_unavailable(unavailable)
+        elif row["stops"] >= 1:
+            self._end(task_id, answer=None, failure=STOPPED_TWICE, lines=lines)
+        else:
+            log.warning("Task %s: qbot's agent stopped under it; it resumes once", task_id)
+            self._requeue(task_id, ran=True, stopped=True, lines=lines)
+            self._agent_stopped()
+
+    def _keep_private_read(self, conversation_id: str | None, read_private: bool) -> None:
+        """A Task that read something private marks its Conversation, for the Tasks after it."""
+        if conversation_id is not None and read_private:
+            with self._database.connect() as db:
+                conversations.mark_read_private(db, conversation_id)

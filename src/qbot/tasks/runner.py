@@ -11,9 +11,10 @@ model for each request, e.g. `qbot.agent.fake_model.demo_model()`, or your own
 """
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator, Callable
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import httpx
 from langchain_core.language_models import BaseChatModel
@@ -26,6 +27,8 @@ from qbot.gateway import Gateway
 
 ModelFactory = Callable[[TaskRequest], BaseChatModel]
 
+log = logging.getLogger("qbot.tasks")
+
 
 class AgentUnavailable(Exception):
     """The agent can't start (Docker isn't running, its image is missing or stale…). The message
@@ -34,7 +37,19 @@ class AgentUnavailable(Exception):
 
 class AgentRunner(Protocol):
     def run(self, request: TaskRequest) -> AsyncIterator[str]:
-        """The agent's stdout lines for `request`, until it exits."""
+        """The agent's stdout lines for `request`, until it exits. Raises `AgentUnavailable` if
+        the agent can't start; the Task then waits in the queue (`qbot.tasks.service`)."""
+        ...
+
+
+@runtime_checkable
+class PreparedRunner(Protocol):
+    """A runner that can say, without running a Task, whether the agent could start now (Docker
+    running, the image current…). While the agent is down the app asks it until it can; a runner
+    without it is taken as always able to."""
+
+    async def prepare(self) -> None:
+        """Returns if the agent can start; if not, raises `AgentUnavailable` saying why."""
         ...
 
 
@@ -54,6 +69,9 @@ class InProcessAgentRunner:
             client = GatewayClient(request.key, transport=transport)
             try:
                 await run_task(request, gateway=client, model=self._model(request), emit=emit)
+            except Exception:
+                # As a container that dies: no more lines, and the app resumes the Task.
+                log.exception("Task %s: the in-process agent stopped", request.task_id)
             finally:
                 await client.aclose()
                 await lines.put(None)
