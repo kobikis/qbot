@@ -372,7 +372,8 @@ class Gateway:
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
 
-        def allowed_and_counted(db: sqlite3.Connection) -> None:
+        def allowed_and_counted(db: sqlite3.Connection) -> str | None:
+            """Counts the call, and takes its approval if it needs one (its id)."""
             read = private_reads.sources(db, grant)
             if private_reads.closes(tool, read):
                 to = tool.outbound.name if tool.outbound is not None else tool.name
@@ -380,15 +381,24 @@ class Gateway:
                 if line not in grant.answer_lines:
                     grant.add_answer_line(line)
                 raise Refused(403, private_reads.closed_words(tool.name, to))
-            if tool.proposal is not None and not inbox.take_approval(
-                db,
-                thread_id=grant.thread_id,
-                tool=tool.name,
-                arguments=arguments.model_dump_json(),
-                now=timestamp(self.clock()),
-            ):
-                raise Refused(403, NOT_APPROVED.format(tool=tool.name))
+            approval: str | None = None
+            if tool.proposal is not None:
+                approval = inbox.take_approval(
+                    db,
+                    thread_id=grant.thread_id,
+                    tool=tool.name,
+                    arguments=arguments.model_dump_json(),
+                    now=timestamp(self.clock()),
+                )
+                if approval is None:
+                    raise Refused(403, NOT_APPROVED.format(tool=tool.name))
             grant.calls[tool.name] += 1
+            return approval
+
+        def uncounted() -> None:
+            # An approved call that failed didn't use its approval up: it may be called again.
+            if tool.proposal is not None:
+                grant.calls[tool.name] -= 1
 
         def context(db: sqlite3.Connection) -> ToolContext:
             return ToolContext(
@@ -413,9 +423,16 @@ class Gateway:
             if inspect.iscoroutinefunction(tool.run):
                 # Never holding the write lock across its awaits (`qbot.gateway.tools`).
                 async with self.database.transaction() as db:
-                    allowed_and_counted(db)
-                with self.database.read() as db:
-                    result = await tool.run(context(db), arguments)
+                    approval = allowed_and_counted(db)
+                try:
+                    with self.database.read() as db:
+                        result = await tool.run(context(db), arguments)
+                except Exception:
+                    uncounted()
+                    if approval is not None:
+                        async with self.database.transaction() as db:
+                            inbox.give_back_approval(db, approval)
+                    raise
                 async with self.database.transaction() as db:
                     read = read_after(db)
             else:
@@ -423,12 +440,16 @@ class Gateway:
                 def run_sync() -> tuple[ToolResult, set[str]]:
                     with self.database.connect() as db:
                         allowed_and_counted(db)
-                        outcome = tool.run(context(db), arguments)
-                        if isinstance(outcome, Awaitable):
-                            raise TypeError(
-                                f"Gateway tool {tool.name} awaits: make it `async def`."
-                            )
-                        return outcome, read_after(db)
+                        try:
+                            outcome = tool.run(context(db), arguments)
+                            if isinstance(outcome, Awaitable):
+                                raise TypeError(
+                                    f"Gateway tool {tool.name} awaits: make it `async def`."
+                                )
+                            return outcome, read_after(db)
+                        except Exception:
+                            uncounted()  # Its approval is given back as the write rolls back.
+                            raise
 
                 result, read = await asyncio.to_thread(run_sync)
             return result, read

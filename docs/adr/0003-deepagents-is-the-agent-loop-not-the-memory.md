@@ -29,7 +29,7 @@ Why: deepagents saves writing a loop, planning, Subagents and approvals, but it 
 - a gateway tool marked for approval (`GatewayTool.proposal`) is listed to the agent with `approval: true`, and the agent puts it in `interrupt_on` with only `approve` and `reject` (no edits, no answering for the tool). deepagents' own HumanInTheLoopMiddleware pauses before each call, in batched mode;
 - the agent reports the paused calls; the app checks each against the tool's strict input and words it with the tool's `describe` as a Proposal in the Inbox. A call it can't put to the Owner (no such tool, bad arguments, more than 5 Proposals in one Task) is rejected with words for the model and never shown;
 - Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
-- **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once.** An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
+- **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once** (a run that fails doesn't use the approval up). An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
 
 ## Amendment (qbot#11): how Facts reach a Task
 
