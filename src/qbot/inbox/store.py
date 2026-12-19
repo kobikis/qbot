@@ -429,15 +429,15 @@ def decide(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str)
 
 
 def take_approval(
-    db: sqlite3.Connection, *, thread_id: str, tool: str, arguments: str, now: str
+    db: sqlite3.Connection, *, task_id: str, thread_id: str, tool: str, arguments: str, now: str
 ) -> str | None:
     """For the gateway, as an approved call is about to run: marks one approved, not yet run
-    Proposal of this thread for exactly this call as run, and gives its id. None if there's
-    none."""
+    Proposal of this Task (on its thread) for exactly this call as run, and gives its id. None
+    if there's none: a later Task of the Conversation never runs an earlier one's approval."""
     row = db.execute(
-        "SELECT id FROM proposals WHERE thread_id = ? AND tool = ? AND arguments = ? "
-        "AND status = 'approved' AND ran_at IS NULL ORDER BY rowid LIMIT 1",
-        (thread_id, tool, arguments),
+        "SELECT id FROM proposals WHERE task_id = ? AND thread_id = ? AND tool = ? "
+        "AND arguments = ? AND status = 'approved' AND ran_at IS NULL ORDER BY rowid LIMIT 1",
+        (task_id, thread_id, tool, arguments),
     ).fetchone()
     if row is None:
         return None

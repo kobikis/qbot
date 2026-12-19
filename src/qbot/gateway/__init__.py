@@ -385,6 +385,7 @@ class Gateway:
             if tool.proposal is not None:
                 approval = inbox.take_approval(
                     db,
+                    task_id=grant.task_id,
                     thread_id=grant.thread_id,
                     tool=tool.name,
                     arguments=arguments.model_dump_json(),
