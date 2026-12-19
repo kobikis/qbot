@@ -67,6 +67,7 @@ from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_mcp import FakeMcp
 from support.fake_ollama import FakeOllama
+from support.fake_telegram import FakeTelegram
 from support.fakes import MemorySecretStore
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
@@ -196,6 +197,7 @@ def create_e2e_app() -> FastAPI:
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
         mcp_network=McpNetwork(transport=httpx.ASGITransport(fake_mcp), browser_url=browser_url),
+        telegram_api=FakeTelegram(),
     )
     # Ahead of the UI, which answers every other path.
     app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))
