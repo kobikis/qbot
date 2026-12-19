@@ -22,6 +22,7 @@ from support.agents import TalkingModels
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
+from support.fake_github import FakeGitHub
 from support.fake_telegram import GROUP, OWNER, STRANGER, TOKEN, FakeFile, FakeTelegram, Sent
 from support.fakes import MemorySecretStore
 from support.media import JPEG, OGG, PNG
@@ -61,6 +62,7 @@ class Phone:
         if paired:
             self.secrets.values[OWNER_SECRET] = str(OWNER["id"])
         self.clock = FakeClock()
+        self.github = FakeGitHub()
         self._open: Any = None
         self.client = self._start(first=True)
 
@@ -72,6 +74,7 @@ class Phone:
             agent_runner=lambda gateway: InProcessAgentRunner(gateway, self.model),
             gateway_tools=discover_tools(support.approval_area),
             telegram_api=self.telegram,
+            github_transport=self.github.transport(),
         )
         client: TestClient = self._open.__enter__()
         if first:
@@ -603,6 +606,43 @@ class TestSchedulesOnTelegram:
         )
         phone.sweep()
         assert phone.to_owner() == []
+
+
+class TestWatchesOnTelegram:
+    def test_a_watch_asked_for_here_is_approved_here_and_tells_here(
+        self, phone: Phone, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
+        phone.secrets.write(
+            "github-notifications-token", "".join(["ghp_", "PLANTEDnotifications0123456789"])
+        )
+        phone.github.notifications = []
+        phone.telegram.message(OWNER, "watch github mention then tell me")
+        eventually(
+            lambda: (
+                phone.to_owner()
+                == ["Watch #1 waits for your approval in the Inbox: GitHub mention."]
+            )
+        )
+
+        phone.sweep()
+        proposal = phone.last()
+        assert proposal.text.startswith("Watch: Watch #1: GitHub mention\n\nLooks at GitHub")
+        press = phone.telegram.press(OWNER, proposal.message_id, proposal.data("Approve"))
+        eventually(lambda: phone.telegram.answers() == [(press, "Approved.")])
+        assert phone.client.get("/api/watches").json()["watches"][0]["status"] == "active"
+
+        assert phone.client.portal is not None
+        phone.client.portal.call(phone.app.state.timer.tick)
+        phone.github.notifications = [
+            ("8", "mention", "octo-org/widgets", 12, "issue", "Ping", "2026-12-19T09:10:00Z")
+        ]
+        phone.clock.advance(timedelta(minutes=30))
+        phone.client.portal.call(phone.app.state.timer.tick)
+        phone.sweep()  # the next tick's, as Telegram's job runs before the watches' one
+
+        notice = "Watch 'GitHub mention': Ping from octo-org/widgets"
+        eventually(lambda: phone.to_owner()[-1] == notice)
 
 
 def test_an_album_is_one_message_with_all_its_files(phone: Phone, models: TalkingModels) -> None:

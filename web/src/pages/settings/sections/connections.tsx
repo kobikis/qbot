@@ -16,6 +16,7 @@ import {
   connectionNameProblem,
   readsToAllow,
   schemaText,
+  secretToPaste,
   signInReturn,
   waitingSummary,
   type McpConnection,
@@ -114,12 +115,75 @@ function ConnectionList() {
         ) : (
           <ul aria-label="Connections" className="m-0 flex list-none flex-col gap-4 p-0">
             {page.connections.map((connection) => (
-              <ConnectionCard key={connection.name} connection={connection} onChanged={replace} onRemoved={load} />
+              <ConnectionCard key={connection.name} connection={connection} redirectUri={page.redirectUri} onChanged={replace} onRemoved={load} />
             ))}
           </ul>
         ))}
       {page !== undefined && <AddConnection page={page} onAdded={load} />}
     </div>
+  );
+}
+
+/**
+ * A connection's secret, pasted on its card: a header-token connection's token, or the Owner's
+ * own OAuth client before Connect. A connection imported from software-factory comes without one.
+ */
+function PasteSecret({ connection, redirectUri, onChanged }: { connection: McpConnection; redirectUri: string; onChanged: (changed: McpConnection) => void }) {
+  const wanted = secretToPaste(connection);
+  const [token, setToken] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [sending, setSending] = useState(false);
+  if (wanted === undefined) return null;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setSending(true);
+    const body = wanted === "token" ? { token: token.trim() } : { clientId: clientId.trim(), clientSecret: clientSecret.trim() || null };
+    const saved = await changeConnection(
+      () => api<McpConnection>(path(connection.name, "/secret"), { method: "PUT", body }),
+      onChanged,
+      wanted === "token" ? "Couldn't save the token" : "Couldn't save the client",
+    );
+    setSending(false);
+    if (!saved) return;
+    setToken("");
+    setClientId("");
+    setClientSecret("");
+    showToast({
+      kind: "success",
+      title: wanted === "token" ? `Saved ${connection.name}'s token` : `Saved ${connection.name}'s client`,
+      description: wanted === "token" ? "It's in the Keychain. qbot listed the server's tools." : "It's in the Keychain. Press Connect to sign in.",
+    });
+  }
+
+  return (
+    <form aria-label={wanted === "token" ? `Token for ${connection.name}` : `OAuth client for ${connection.name}`} onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-2">
+      {wanted === "token" ? (
+        <Label className="min-w-0 flex-1">
+          Token
+          <Input name="paste-token" type="password" autoComplete="off" required value={token} onChange={(event) => setToken(event.target.value)} />
+        </Label>
+      ) : (
+        <>
+          <p className="m-0 w-full text-xs text-muted-foreground">
+            If this server doesn&apos;t register qbot by itself (Google&apos;s and Slack&apos;s don&apos;t), give your OAuth client the redirect URL{" "}
+            <code className="font-mono break-all text-foreground">{redirectUri}</code>, paste its ID and secret here, then press Connect.
+          </p>
+          <Label className="min-w-0 flex-1">
+            Client ID
+            <Input name="paste-client-id" autoComplete="off" spellCheck={false} className="font-mono" required value={clientId} onChange={(event) => setClientId(event.target.value)} />
+          </Label>
+          <Label className="min-w-0 flex-1">
+            Client secret (optional)
+            <Input name="paste-client-secret" type="password" autoComplete="off" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} />
+          </Label>
+        </>
+      )}
+      <Button type="submit" size="sm" variant="outline" disabled={sending}>
+        {wanted === "token" ? "Save token" : "Save client"}
+      </Button>
+    </form>
   );
 }
 
@@ -136,10 +200,12 @@ async function changeConnection(run: () => Promise<McpConnection>, onChanged: (c
 
 function ConnectionCard({
   connection,
+  redirectUri,
   onChanged,
   onRemoved,
 }: {
   connection: McpConnection;
+  redirectUri: string;
   onChanged: (changed: McpConnection) => void;
   onRemoved: () => Promise<void>;
 }) {
@@ -245,6 +311,7 @@ function ConnectionCard({
       {connection.signIn === "oauth" && !connection.signedIn && connection.signInProblem === null && connection.problem === null && (
         <p className="m-0 text-sm text-muted-foreground">Press Connect to sign in. qbot lists the server&apos;s tools once you have.</p>
       )}
+      <PasteSecret connection={connection} redirectUri={redirectUri} onChanged={onChanged} />
       {waiting !== undefined && <p className="m-0 text-sm text-needs-you">{waiting} qbot doesn&apos;t use them until you do.</p>}
       <MayReceiveReads connection={connection} onChanged={onChanged} />
       {connection.tools.length > 0 && (

@@ -68,9 +68,23 @@ Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA n
 an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
 Skill.
 
+Watches tell you, or start a Task, when something new appears in your mail, GitHub or calendar. Say it in
+any chat: `watch mail from:dana@x.com subject:invoice then summarise it and tell me the amount`, `watch github
+review_requested owner/repo then tell me` or `watch calendar "interview" then tell me` (a name in quotes may
+come first). It waits for your approval in the Inbox; `watches` lists them, and `watch pause|resume|delete N`
+or the Watches page changes one. qbot checks each every 30 minutes itself, with no model: mail through a
+Gmail connection with `search_threads` On, events through a Calendar connection with `list_events` On
+(Settings → Connections), GitHub through its notifications token (Settings → GitHub). The first check only
+records what's there; then each new item fires once, as a chat of its own, answered where you asked for the
+watch. At most 20 watches and 10 firings a watch a day; one whose check fails 10 times in a row pauses itself.
+
 Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Skills page or with **Save as
 skill** under an answer, which waits for your approval in the Inbox. Don't edit them there: a Skill whose
 files change on disk is left out until you add it again.
+
+Moving from software-factory's Assistant: follow `docs/cutover.md`. `make import-from-software-factory`
+(`DRY_RUN=1` first) copies its Notes, Lists, Facts, Memory, to-dos, Schedules, Watches, MCP connections and
+Assistant skills, read-only and once; no secret comes, and its Schedules and Watches arrive paused.
 
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.

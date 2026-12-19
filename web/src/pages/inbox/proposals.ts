@@ -16,10 +16,13 @@ export interface Proposal {
   readonly status: "waiting" | "approved" | "rejected";
   readonly createdAt: string;
   readonly decidedAt: string | null;
-  readonly taskId: string;
-  readonly taskText: string;
+  /** The Task that proposed it; null for one qbot made from your own words (a watch asked for in chat). */
+  readonly taskId: string | null;
+  readonly taskText: string | null;
   /** Its Task's Conversation, which the link opens; null for a Task from before Conversations. */
   readonly conversationId: string | null;
+  /** For one with no Task: the page that shows what it is about. */
+  readonly see?: { readonly label: string; readonly path: string } | null;
 }
 
 /** The filter that shows every kind. */

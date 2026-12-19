@@ -1,14 +1,27 @@
 """Proposals in the app's database: opened when a Task's run pauses, decided by the Owner, and
 taken (once) by the gateway when the approved call runs.
 
+**App-made Proposals** (`app_proposals`): what the app itself opens from the Owner's chat words,
+with no Task behind it (a Watch, qbot#19). To add a kind, write `src/qbot/<area>/inbox_kinds.py`
+exporting `kinds = [AppProposalKind(id=, label=, decided=)]`, and open one with
+`open_app_proposal`. The Inbox lists them beside the agent's; Approve or Reject calls the kind's
+`decided(db, ref, approved, now)` in the same transaction as the decision. Their view has no
+`taskId` (nothing to resume) and a `see` link to the page that shows what it is about.
+
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
 before the Owner sees it, and the model is told why when the thread resumes.
 """
 
+import importlib
 import json
+import pkgutil
 import sqlite3
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cache
+from importlib.util import find_spec
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -49,6 +62,11 @@ NO_SUCH_PROPOSAL = "There's no such Proposal."
 Status = Literal["waiting", "approved", "rejected"]
 
 
+class SeeAlso(BaseModel):
+    label: str
+    path: str
+
+
 class ProposalView(BaseModel):
     id: str
     kind: str
@@ -60,10 +78,37 @@ class ProposalView(BaseModel):
     status: Status
     createdAt: str
     decidedAt: str | None
-    taskId: str
-    taskText: str
+    # The Task that proposed it; None for one the app made from the Owner's words (a Watch).
+    taskId: str | None
+    taskText: str | None
     # The Conversation of its Task (qbot#7), for the link to it; None for a Task from before.
     conversationId: str | None
+    # An app-made one's page ("See watch #1 on the Watches page").
+    see: SeeAlso | None = None
+
+
+@dataclass(frozen=True)
+class AppProposalKind:
+    """A kind of Proposal the app opens itself (see the module's docstring)."""
+
+    id: str
+    label: str
+    decided: Callable[[sqlite3.Connection, str, bool, str], None]
+    """`(db, ref, approved, now)`: the Owner's decision, in the decision's transaction."""
+    approve: str = "Approve"
+
+
+@cache
+def _app_kinds() -> dict[str, AppProposalKind]:
+    import qbot
+
+    found: dict[str, AppProposalKind] = {}
+    for module in sorted(pkgutil.iter_modules(qbot.__path__), key=lambda m: m.name):
+        name = f"qbot.{module.name}.inbox_kinds"
+        if module.ispkg and find_spec(name) is not None:
+            for kind in importlib.import_module(name).kinds:
+                found[kind.id] = kind
+    return found
 
 
 class AlreadyDecided(Exception):
@@ -224,22 +269,137 @@ def _view(row: sqlite3.Row) -> ProposalView:
     )
 
 
+def _app_view(row: sqlite3.Row) -> ProposalView:
+    see = None
+    if row["see_path"] is not None:
+        see = SeeAlso(label=row["see_label"] or row["see_path"], path=row["see_path"])
+    return ProposalView(
+        id=row["id"],
+        kind=row["kind"],
+        kindLabel=row["kind_label"],
+        approveLabel=row["approve_label"],
+        title=row["title"],
+        detail=row["detail"],
+        status=row["status"],
+        createdAt=row["created_at"],
+        decidedAt=row["decided_at"],
+        taskId=None,
+        taskText=None,
+        conversationId=None,
+        see=see,
+    )
+
+
+def _get_app(db: sqlite3.Connection, proposal_id: str) -> ProposalView | None:
+    row = db.execute(
+        "SELECT * FROM app_proposals WHERE id = ? AND status != 'withdrawn'", (proposal_id,)
+    ).fetchone()
+    return None if row is None else _app_view(row)
+
+
 def get(db: sqlite3.Connection, proposal_id: str) -> ProposalView | None:
     row = db.execute(_VIEW + "WHERE p.id = ? AND p.status != 'refused'", (proposal_id,)).fetchone()
-    return None if row is None else _view(row)
+    return _get_app(db, proposal_id) if row is None else _view(row)
 
 
 def listing(db: sqlite3.Connection) -> list[ProposalView]:
     """The Inbox: waiting Proposals, oldest first, then the latest decided ones, newest first."""
-    waiting = db.execute(
-        _VIEW + "WHERE p.status = 'waiting' ORDER BY p.created_at, p.rowid"
-    ).fetchall()
-    decided = db.execute(
-        _VIEW + "WHERE p.status IN ('approved', 'rejected') "
-        "ORDER BY p.decided_at DESC, p.rowid DESC LIMIT ?",
-        (DECIDED_SHOWN,),
-    ).fetchall()
-    return [_view(row) for row in [*waiting, *decided]]
+    waiting = [
+        _view(row)
+        for row in db.execute(
+            _VIEW + "WHERE p.status = 'waiting' ORDER BY p.created_at, p.rowid"
+        ).fetchall()
+    ] + [
+        _app_view(row)
+        for row in db.execute(
+            "SELECT * FROM app_proposals WHERE status = 'waiting' ORDER BY created_at, rowid"
+        ).fetchall()
+    ]
+    decided = [
+        _view(row)
+        for row in db.execute(
+            _VIEW + "WHERE p.status IN ('approved', 'rejected') "
+            "ORDER BY p.decided_at DESC, p.rowid DESC LIMIT ?",
+            (DECIDED_SHOWN,),
+        ).fetchall()
+    ] + [
+        _app_view(row)
+        for row in db.execute(
+            "SELECT * FROM app_proposals WHERE status IN ('approved', 'rejected') "
+            "ORDER BY decided_at DESC, rowid DESC LIMIT ?",
+            (DECIDED_SHOWN,),
+        ).fetchall()
+    ]
+    waiting.sort(key=lambda p: p.createdAt)
+    decided.sort(key=lambda p: p.decidedAt or "", reverse=True)
+    return [*waiting, *decided[:DECIDED_SHOWN]]
+
+
+def open_app_proposal(
+    db: sqlite3.Connection,
+    kind: AppProposalKind,
+    *,
+    ref: str,
+    title: str,
+    detail: str,
+    see: SeeAlso | None,
+    now: str,
+) -> str:
+    """Opens an app-made Proposal of `kind` about the area's `ref`; returns its id."""
+    proposal_id = uuid.uuid4().hex
+    db.execute(
+        "INSERT INTO app_proposals (id, kind, kind_label, approve_label, ref, title, detail, "
+        "see_path, see_label, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+        (
+            proposal_id,
+            kind.id,
+            kind.label,
+            kind.approve,
+            ref,
+            one_line(title, TITLE_LIMIT) or kind.label,
+            _detail(detail),
+            None if see is None else see.path,
+            None if see is None else see.label,
+            now,
+        ),
+    )
+    return proposal_id
+
+
+def waiting_app_proposal(db: sqlite3.Connection, kind_id: str, ref: str) -> str | None:
+    """The id of the app-made Proposal of `kind_id` about `ref` that waits, if one does."""
+    row = db.execute(
+        "SELECT id FROM app_proposals WHERE kind = ? AND ref = ? AND status = 'waiting'",
+        (kind_id, ref),
+    ).fetchone()
+    return None if row is None else row["id"]
+
+
+def withdraw_app_proposals(db: sqlite3.Connection, kind_id: str, ref: str, now: str) -> None:
+    """What `ref` was is gone: its waiting Proposal leaves the Inbox, undecided."""
+    db.execute(
+        "UPDATE app_proposals SET status = 'withdrawn', decided_at = ? "
+        "WHERE kind = ? AND ref = ? AND status = 'waiting'",
+        (now, kind_id, ref),
+    )
+
+
+def _decide_app(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str) -> None:
+    row = db.execute("SELECT * FROM app_proposals WHERE id = ?", (proposal_id,)).fetchone()
+    if row is None:
+        raise LookupError(proposal_id)
+    status = "approved" if approve else "rejected"
+    changed = db.execute(
+        "UPDATE app_proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'waiting'",
+        (status, now, proposal_id),
+    ).rowcount
+    if changed == 0:
+        raise AlreadyDecided(row["status"])
+    kind = _app_kinds().get(row["kind"])
+    if kind is None:
+        raise LookupError(proposal_id)
+    kind.decided(db, row["ref"], approve, now)
 
 
 def decide(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str) -> ProposalView:
@@ -248,6 +408,12 @@ def decide(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str)
     found = get(db, proposal_id)
     if found is None:
         raise LookupError(proposal_id)
+    if found.taskId is None:
+        _decide_app(db, proposal_id, approve=approve, now=now)
+        view = get(db, proposal_id)
+        if view is None:
+            raise LookupError(proposal_id)
+        return view
     status = "approved" if approve else "rejected"
     changed = db.execute(
         "UPDATE proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'waiting'",

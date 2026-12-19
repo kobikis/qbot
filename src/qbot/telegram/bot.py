@@ -616,11 +616,13 @@ class TelegramBot:
         except inbox.AlreadyDecided as decided:
             await answer(str(decided))
             return
-        await self._tasks.after_decision(view.taskId)
+        if view.taskId is not None:
+            await self._tasks.after_decision(view.taskId)
         await answer("Approved." if approve else "Rejected.")
         await edit(words.proposal_decided(view))
         await self._db(lambda db: store.settle(db, "proposal", proposal_id))
-        self.follow(view.taskId)
+        if view.taskId is not None:
+            self.follow(view.taskId)
 
     async def _tick(
         self,
