@@ -25,6 +25,9 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
 - A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change.
+- Words the app answers itself on any Surface, with no Task (`todo …`, `todos`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands = [...]` (see `qbot.commands`). The web chat sends each message to `/api/commands` first.
+- An area's words for the model go in `src/qbot/<area>/system_prompt.py` exporting `PROMPT` (added by `qbot.tasks.prompt`).
+- A route that writes runs its writes in `with qbot.deps.writing(db):`, or a busy database fails it as "locked".
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules

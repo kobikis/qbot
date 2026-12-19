@@ -15,16 +15,30 @@ import shutil
 from pathlib import Path
 
 from fastapi import FastAPI
+from langchain_core.language_models import BaseChatModel
 
 from qbot.agent.fake_model import demo_model
+from qbot.agent.protocol import TaskRequest
 from qbot.app import create_app
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from support.fakes import MemorySecretStore
+from support.todo_scripts import todo_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
-_model = demo_model(delay=MODEL_DELAY)
+_demo = demo_model(delay=MODEL_DELAY)
+# Scripts that know some questions by their words (each returns None for any other); the rest get
+# the demo script.
+_SCRIPTS = [todo_script]
+
+
+def _model(request: TaskRequest) -> BaseChatModel:
+    for script in _SCRIPTS:
+        model = script(request, delay=MODEL_DELAY)
+        if model is not None:
+            return model
+    return _demo(request)
 
 
 def create_e2e_app() -> FastAPI:
