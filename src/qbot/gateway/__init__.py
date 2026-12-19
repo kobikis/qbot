@@ -62,6 +62,13 @@ def is_loopback(address: str) -> bool:
         return False
 
 
+def _hostname(host_header: str) -> str | None:
+    try:
+        return urlsplit(f"//{host_header}").hostname
+    except ValueError:
+        return None
+
+
 def _refusal(status: int, detail: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
@@ -117,7 +124,6 @@ class Gateway:
         clock: Clock,
         tools: ToolRegistry,
         anthropic: AnthropicUpstream | None = None,
-        client_allowed: Callable[[str], bool] = is_loopback,
     ) -> None:
         self.database = database
         self.secret_store = secret_store
@@ -125,7 +131,6 @@ class Gateway:
         self.tools = tools
         self.anthropic = anthropic if anthropic is not None else AnthropicUpstream()
         self.grants = Grants()
-        self._client_allowed = client_allowed
         self.app = self._build()
 
     def open(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
@@ -167,8 +172,8 @@ class Gateway:
     ) -> Response:
         why: tuple[int, str] | None = None
         client = request.client.host if request.client is not None else ""
-        hostname = urlsplit(f"//{request.headers.get('host', '')}").hostname
-        if not self._client_allowed(client):
+        hostname = _hostname(request.headers.get("host", ""))
+        if not is_loopback(client):
             why = (403, NOT_LOCAL)
         elif hostname != GATEWAY_HOST:
             why = (403, WRONG_HOST)
