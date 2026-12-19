@@ -54,6 +54,23 @@ class Database:
         finally:
             conn.close()
 
+    @contextmanager
+    def write(self) -> Generator[sqlite3.Connection]:
+        """A connection in a write transaction (`BEGIN IMMEDIATE`): it takes the write lock first,
+        waiting for it, so a read and then a write in it can't fail because someone else (a Task's
+        checkpoint) wrote in between. Committed when the block ends, rolled back on error."""
+        conn = self._open(autocommit=True)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
     def applied_migrations(self) -> list[str]:
         with self.connect() as conn:
             conn.execute(_TRACKING_TABLE)

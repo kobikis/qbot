@@ -35,6 +35,9 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 the step that was under way runs again from its start, so a tool may be called again with the same
 arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
 
+A tool that reads the Owner's private data (Notes, Lists, Memory) sets `private_read=True`
+(ADR-0004): a Task that called it has made a private read.
+
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
 call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
 that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
@@ -164,6 +167,9 @@ class GatewayTool[I: ToolInput]:
     max_calls_per_task: int
     max_result_chars: int = DEFAULT_MAX_RESULT_CHARS
     proposal: ProposalKind[I] | None = None
+    # True when a call reads something private of the Owner's (a Note, a List, recalled Memory):
+    # ADR-0004's private read, after which #14 closes other operators' tools for the Task.
+    private_read: bool = False
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
