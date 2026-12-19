@@ -180,6 +180,8 @@ class ToolView(BaseModel):
     unusable: str | None
     # The definition shown: sent back with a switch or a review, so it's set on what was seen.
     version: str
+    # For an action: the warning shown before it goes On.
+    onWarning: str | None
 
 
 class ConnectionView(BaseModel):
@@ -266,6 +268,9 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
                 kind=tool.kind,
                 serverKind=tool.shown.kind,
                 relabelled=tool.label is not None,
+                onWarning=ACTION_ON_WARNING.format(tool=tool.name)
+                if tool.kind == "action"
+                else None,
                 description=tool.shown.description,
                 inputSchema=tool.shown.input_schema,
                 review=tool.review,

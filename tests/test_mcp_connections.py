@@ -337,10 +337,10 @@ def test_arguments_that_dont_fit_the_schema_are_refused(connected: Setup) -> Non
 def test_an_action_goes_on_only_past_the_warning(connected: Setup) -> None:
     refused = connected.switch("create_task", "on")
     assert refused.status_code == 409
-    assert refused.json()["detail"]["needsConfirming"] is True
-    assert refused.json()["detail"]["warning"].startswith(
-        "create_task is an action: it can send, change or delete things"
-    )
+    warning = connected.tool("create_task")["onWarning"]
+    assert warning.startswith("create_task is an action: it can send, change or delete things")
+    assert refused.json()["detail"] == warning
+    assert connected.tool("search_tasks")["onWarning"] is None
     assert connected.tool("create_task")["switch"] == "ask"
 
     assert connected.switch("create_task", "on", confirmed=True).status_code == 200

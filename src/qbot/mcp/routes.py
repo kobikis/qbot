@@ -6,8 +6,9 @@
 - `POST /api/mcp/{name}/sign-in` → `{url}`: where the browser consents (OAuth);
   `POST /api/mcp/sign-in/finish`: the code the authorization server sent back to the UI.
 - `PUT /api/mcp/{name}/may-receive-reads {allowed}`, `POST /api/mcp/{name}/allow-reads`.
-- `PUT /api/mcp/{name}/tools/{tool}/switch {switch, seen, confirmed}` (409 with the warning for
-  an action going On unconfirmed), `PUT …/kind {kind}`, `POST …/review {seen}`.
+- `PUT /api/mcp/{name}/tools/{tool}/switch {switch, seen, confirmed}` (an action goes On only
+  `confirmed`, after the Owner saw its `onWarning`; else 409 with the warning),
+  `PUT …/kind {kind}`, `POST …/review {seen}`.
 
 Secrets come in once and never go back out: a view holds no token.
 """
@@ -20,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from qbot.mcp.definitions import Kind, Switch
 from qbot.mcp.official import OFFICIAL_SERVERS, OfficialServer
 from qbot.mcp.service import (
-    ActionOnNeedsConfirming,
     ConnectionView,
     McpConnections,
     McpRefused,
@@ -89,10 +89,6 @@ class Review(_Body):
 
 
 def _refused(refused: McpRefused) -> HTTPException:
-    if isinstance(refused, ActionOnNeedsConfirming):
-        return HTTPException(
-            status_code=409, detail={"warning": refused.words, "needsConfirming": True}
-        )
     return HTTPException(status_code=refused.status, detail=refused.words)
 
 

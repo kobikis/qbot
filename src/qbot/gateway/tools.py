@@ -282,9 +282,11 @@ class ToolRegistry:
             for tool in source():
                 if tool.name in self._tools or tool.name in found:
                     continue
-                if tool.proposal is not None and self._labels.get(
-                    tool.proposal.id, tool.proposal.label
-                ) != tool.proposal.label:
+                if (
+                    tool.proposal is not None
+                    and self._labels.get(tool.proposal.id, tool.proposal.label)
+                    != tool.proposal.label
+                ):
                     continue
                 found[tool.name] = tool
         return found

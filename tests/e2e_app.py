@@ -23,6 +23,11 @@ web/e2e/facts.spec.ts).
 "recall memory: <words>" calls `recall` and answers with what it found (`support.memory_model`,
 web/e2e/memory.spec.ts).
 
+Every MCP connection reaches one fake MCP server with its own OAuth (tests/support/fake_mcp.py),
+whatever its address, and the browser reaches its consent page at `/fake-mcp/<host>/…` on this
+app. "MCP call: <connection> <title>" calls `<connection>__create_task` with that title, an Ask
+call whose Proposal waits in the Inbox (web/e2e/connections.spec.ts).
+
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
@@ -44,6 +49,8 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
+from starlette.routing import Mount
+from starlette.types import Receive, Scope, Send
 
 import support.approval_area
 from qbot.agent.fake_model import demo_model
@@ -53,10 +60,12 @@ from qbot.container.docker import DOCKER_NOT_RUNNING
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.mcp.service import McpNetwork
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
+from support.fake_mcp import FakeMcp
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
 from support.list_scripts import list_script
@@ -75,6 +84,7 @@ TIMER_SECONDS = 1.0
 # "recall memory: <words>" the Memory-recalling one: recall, then what it found.
 _demo = recall_memory_or(recall_or(demo_model(delay=MODEL_DELAY)))
 SEND = "Send a message:"
+MCP_CALL = "MCP call:"
 # A question with this in it takes longer: long enough to write a follow-up while it works.
 SLOW = "(slow)"
 _slow = demo_model(delay=2.5)
@@ -101,6 +111,10 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
+    if request.text.startswith(MCP_CALL):
+        connection, _, title = request.text.removeprefix(MCP_CALL).strip().partition(" ")
+        call = {"name": f"{connection}__create_task", "args": {"title": title[:200]}, "id": "mcp-1"}
+        return ProposingChatModel(calls=[call])
     if SLOW in request.text:
         return _slow(request)
     # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos;
@@ -144,12 +158,31 @@ class E2EAgent:
             yield line
 
 
+class _BrowserWay:
+    """The fake MCP server as the browser reaches it, at /fake-mcp/<host>/… on this app."""
+
+    def __init__(self, fake: FakeMcp) -> None:
+        self._fake = fake
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path: str = scope["path"]
+        if not path.startswith("/fake-mcp/"):
+            path = "/fake-mcp" + path
+        await self._fake({**scope, "path": path, "root_path": ""}, receive, send)
+
+
 def create_e2e_app() -> FastAPI:
     settings = Settings.from_env()
     if os.environ.get("QBOT_DATA_DIR") is None or settings.data_dir == Settings().data_dir:
         raise SystemExit("The e2e app needs its own QBOT_DATA_DIR.")
     shutil.rmtree(settings.data_dir, ignore_errors=True)
     Path(settings.data_dir).mkdir(parents=True)
+    fake_mcp = FakeMcp()
+    origin = settings.origin
+
+    def browser_url(url: str) -> str:
+        return f"{origin}/fake-mcp/{url.removeprefix('https://')}"
+
     app = create_app(
         settings,
         secret_store=E2eSecretStore(),
@@ -162,6 +195,9 @@ def create_e2e_app() -> FastAPI:
             transport=httpx.ASGITransport(FakeAnthropic(usage=FAKE_USAGE).app)
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
+        mcp_network=McpNetwork(transport=httpx.ASGITransport(fake_mcp), browser_url=browser_url),
     )
+    # Ahead of the UI, which answers every other path.
+    app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))
     app.state.tasks.retry_every = RETRY_EVERY
     return app
