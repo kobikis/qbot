@@ -1,6 +1,7 @@
 """Settings → Model: Claude (API key, model, per-Task budget) or Ollama (address, model), and the
 checks: one minimal request to Claude, Ollama's model list. Fake Anthropic and Ollama only."""
 
+import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from qbot.db import Database
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.settings import Settings
 from support.authenticator import SoftAuthenticator
@@ -370,3 +372,29 @@ def test_check_ollama_only_reaches_this_mac(model_owner: TestClient) -> None:
 
     assert checked.status_code == 400
     assert checked.json()["detail"].startswith("Ollama's address must be on this Mac")
+
+
+def test_saving_works_while_tasks_keep_writing(model_owner: TestClient) -> None:
+    """Saving reads the settings, then writes them: a Task writing meanwhile can't make it fail
+    with "database is locked"."""
+    app: Any = model_owner.app
+    database: Database = app.state.database
+    stop = threading.Event()
+
+    def busy_task() -> None:
+        while not stop.is_set():
+            with database.connect() as other:
+                other.execute("INSERT OR REPLACE INTO secrets (name, updated_at) VALUES ('t', 'x')")
+
+    writer = threading.Thread(target=busy_task)
+    writer.start()
+    try:
+        statuses = [
+            model_owner.put("/api/model", json={"provider": "anthropic", "taskBudgetUsd": 2})
+            for _ in range(40)
+        ]
+    finally:
+        stop.set()
+        writer.join(timeout=10)
+
+    assert {response.status_code for response in statuses} == {200}

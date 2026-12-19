@@ -9,6 +9,7 @@ import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { costBreakdown, costLine } from "./cost";
+import { MessageFiles, sentFiles } from "./message-files";
 import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
@@ -44,6 +45,7 @@ export default function ChatPage() {
   const [tasks, setTasks] = useState<readonly Task[]>();
   const [loadError, setLoadError] = useState<string>();
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const followed = useRef(new Map<string, () => void>());
@@ -87,8 +89,10 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const sent = await api<Task | CommandReply>("/api/tasks", { body: { text } });
+      const body = files.length > 0 ? { text, files: await sentFiles(files) } : { text };
+      const sent = await api<Task | CommandReply>("/api/tasks", { body });
       setText("");
+      setFiles([]);
       // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
       if (isCommandReply(sent)) {
         showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
@@ -153,10 +157,11 @@ export default function ChatPage() {
               {error}
             </p>
           )}
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" disabled={sending || text.trim() === ""}>
               Ask
             </Button>
+            <MessageFiles files={files} onChange={setFiles} onRefused={setError} />
             <span id="ask-hint" className="text-xs text-muted-foreground">
               Enter to send, Shift+Enter for a new line
             </span>

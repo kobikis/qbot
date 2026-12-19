@@ -178,7 +178,7 @@ def current_model(db: DbDep) -> ModelView:
 def save_model(body: SaveModel, database: DatabaseDep) -> ModelView:
     # It reads, then writes: its transaction holds the write lock from the start, so a Task
     # writing meanwhile can't make it fail ("database is locked").
-    with database.connect(immediate=True) as db:
+    with database.write() as db:
         return _saved(db, body)
 
 
@@ -212,7 +212,7 @@ def _saved(db: sqlite3.Connection, body: SaveModel) -> ModelView:
 
 def _listed_key(database: Database, saved_at: str | None) -> ModelView:
     """Lists the API key in Settings → Secrets (`saved_at`), or takes it off (None)."""
-    with database.connect(immediate=True) as db:
+    with database.write() as db:
         if saved_at is None:
             db.execute("DELETE FROM secrets WHERE name = ?", (ANTHROPIC_KEY_SECRET,))
         else:
@@ -226,7 +226,7 @@ def _listed_key(database: Database, saved_at: str | None) -> ModelView:
 
 
 def _remember_check(database: Database, check: stored.KeyCheck) -> None:
-    with database.connect(immediate=True) as db:
+    with database.write() as db:
         stored.with_key_check(db, check)
 
 

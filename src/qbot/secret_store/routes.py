@@ -1,21 +1,12 @@
-"""Settings → Secrets: list the saved names, paste a value, delete one. No value is sent back.
+"""Settings → Secrets: list the saved names, paste a value, delete one. No value is sent back."""
 
-A route that writes commits in its own worker thread (`with database.connect()`), rather than
-through `DbDep`, whose commit waits for the event loop: a write held open across the loop could
-block the Tasks' writes on the loop until SQLite's busy timeout ("database is locked")."""
-
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
-from qbot.db import Database
-from qbot.deps import ClockDep, DbDep, SecretStoreDep, get_database, timestamp
+from qbot.deps import ClockDep, DbDep, SecretStoreDep, timestamp, writing
 from qbot.secret_store import SecretError, secret_name_problem, secret_value_problem
 
 router = APIRouter(prefix="/secrets")
-
-DatabaseDep = Annotated[Database, Depends(get_database)]
 
 
 class SecretInfo(BaseModel):
@@ -42,7 +33,7 @@ def list_secrets(db: DbDep) -> list[SecretInfo]:
 
 @router.put("/{name}")
 def save_secret(
-    name: str, body: SecretValue, database: DatabaseDep, clock: ClockDep, store: SecretStoreDep
+    name: str, body: SecretValue, db: DbDep, clock: ClockDep, store: SecretStoreDep
 ) -> SecretInfo:
     _checked_name(name)
     problem = secret_value_problem(body.value)
@@ -53,7 +44,7 @@ def save_secret(
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     updated_at = timestamp(clock())
-    with database.connect() as db:
+    with writing(db):
         db.execute(
             "INSERT INTO secrets (name, updated_at) VALUES (?, ?) "
             "ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at",
@@ -63,12 +54,12 @@ def save_secret(
 
 
 @router.delete("/{name}", status_code=204)
-def delete_secret(name: str, database: DatabaseDep, store: SecretStoreDep) -> Response:
+def delete_secret(name: str, db: DbDep, store: SecretStoreDep) -> Response:
     _checked_name(name)
     try:
         store.delete(name)
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    with database.connect() as db:
+    with writing(db):
         db.execute("DELETE FROM secrets WHERE name = ?", (name,))
     return Response(status_code=204)

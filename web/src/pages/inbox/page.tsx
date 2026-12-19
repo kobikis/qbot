@@ -144,7 +144,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
         <div className="flex gap-2 pt-1">
           <Button type="button" size="sm" disabled={busy} onClick={() => void decide("approve")}>
             <Check aria-hidden />
-            Approve
+            {proposal.approveLabel}
           </Button>
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide("reject")}>
             <X aria-hidden />

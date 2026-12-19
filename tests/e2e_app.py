@@ -14,6 +14,9 @@ A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the 
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
 waits in the Inbox, and the answer says what the Owner decided.
 
+"Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
+web/e2e/facts.spec.ts).
+
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
@@ -46,17 +49,21 @@ from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
+from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
+from support.recall_model import recall_or
 from support.schedule_agent import track_script
+from support.todo_scripts import todo_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
 # The timer ticks each second, so a Schedule's run starts within a second of its minute.
 TIMER_SECONDS = 1.0
-_demo = demo_model(delay=MODEL_DELAY)
+# "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
+_demo = recall_or(demo_model(delay=MODEL_DELAY))
 SEND = "Send a message:"
 THROUGH_GATEWAY = "[through the gateway]"
 # 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.5.
@@ -77,8 +84,14 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
-    # `track: name = 612 $` tracks a value (in a Schedule's run).
-    return track_script(request.text, delay=MODEL_DELAY) or _demo(request)
+    # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos;
+    # "Propose a fact: …" and "Show my facts" are Facts'.
+    return (
+        track_script(request.text, delay=MODEL_DELAY)
+        or todo_script(request, delay=MODEL_DELAY)
+        or fact_script(request, delay=MODEL_DELAY)
+        or _demo(request)
+    )
 
 
 AGENT_DOWN = "(agent down)"

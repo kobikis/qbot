@@ -39,6 +39,16 @@ class ModelChoice(_Strict):
     context_tokens: Annotated[int, Field(ge=1024, le=1_048_576)] | None = None
 
 
+class MessageFile(_Strict):
+    """A file the Owner attached to this Task's message. An image comes with its bytes, for the
+    model to see on this Task's calls only; audio and video come by name only."""
+
+    name: str
+    kind: Literal["image", "audio", "video"]
+    mime_type: str
+    base64: str | None = Field(default=None, repr=False)
+
+
 class Decision(_Strict):
     """The Owner's answer to one paused tool call (deepagents' HITL decision). A reject carries
     the words the model gets in place of the tool's result."""
@@ -64,6 +74,7 @@ class TaskRequest(_Strict):
     key: str = Field(repr=False)
     decisions: dict[str, list[Decision]] | None = None
     resume: bool = False
+    files: list[MessageFile] = Field(default_factory=list[MessageFile], repr=False)
 
 
 class StepEvent(_Strict):

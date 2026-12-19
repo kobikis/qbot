@@ -19,20 +19,22 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - `src/qbot/`: the Python package. Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
   - `src/qbot/agent/`: the untrusted agent (its image holds only this, `docker/agent.Dockerfile`); it imports nothing else of qbot.
   - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress.
+  - `src/qbot/notes/`: Notes and their Attachments (files under `<data dir>/attachments/`), full-text search (`search.py`), and `search_notes`, the agent's only Note tool.
 - `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
 - `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
 - A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change. It must be safe to run twice: a Task resumed after the agent stopped re-runs the step that was under way.
-- A **Proposal kind** (something the agent may only propose: a Fact, a List value change, a Skill…) is a gateway tool with `proposal=ProposalKind(id=, label=, describe=)`, in the area's own `gateway_tools.py`. The agent pauses before each call (`interrupt_on`), the Inbox shows `describe`'s words, and the gateway runs the tool only once the Owner approves (`qbot.inbox`, ADR-0003 amendment).
+- A **Proposal kind** (something the agent may only propose: a Fact, a List value change, a Skill…) is a gateway tool with `proposal=ProposalKind(id=, label=, describe=)` (and `approve=` for the Approve button's word, "Remember" for a Fact), in the area's own `gateway_tools.py`. The agent pauses before each call (`interrupt_on`), the Inbox shows `describe`'s words, and the gateway runs the tool only once the Owner approves (`qbot.inbox`, ADR-0003 amendment).
+- The Owner's Facts end every Task's system prompt: `FactsMiddleware` (`qbot.agent.facts`) stays the last middleware in `qbot.agent.run` (ADR-0003 amendment).
 - When the agent is down, Tasks queue and a Task in flight resumes once (`qbot.tasks.service`). A Playwright spec that disturbs the whole app (the agent going down) is a `web/e2e/*.after.spec.ts`, run after every other spec.
 - Work the app does on its own clock (Schedules' runs, Watch checks) is a **timer job**: `src/qbot/<area>/timer_jobs.py` exporting `jobs = [TimerJob(...)]` (see `qbot.timer`). Tests tick it with a `FakeClock`.
 - Words the app answers itself in chat, with no model (`schedule …`, `schedules`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands` (see `qbot.chat_commands`).
 - An area's part of one Task's system prompt is `src/qbot/<area>/task_prompt.py` exporting `prompt_part(db, task_id)` (see `qbot.tasks.prompt`).
+- A route that writes runs its writes in `with qbot.deps.writing(db):`, or a busy database fails it as "locked".
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`, or `through_gateway(gateway)` for the agent's real Claude/Ollama client against fakes (`create_app(anthropic=..., ollama_transport=...)`, `tests/support/fake_anthropic.py`, `fake_ollama.py`).
 - Settings → Model (`src/qbot/model/`) chooses each Task's model when it starts; the gateway meters Claude's usage against the per-Task budget (`qbot.gateway.usage`).
-- A route that reads and then writes opens `database.connect(immediate=True)` itself (in a sync route, or off the event loop), so a Task writing meanwhile can't fail it with "database is locked"; never hold it across a network call.
 
 ## Rules
 
