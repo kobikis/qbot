@@ -32,7 +32,9 @@ def get_database(request: Request) -> Database:
 
 def get_db(database: Annotated[Database, Depends(get_database)]) -> Iterator[sqlite3.Connection]:
     """A connection in a transaction for one request: committed before the response goes out, so
-    the browser's next request sees what this one wrote (a new session, say)."""
+    the browser's next request sees what this one wrote (a new session, say). It holds the write
+    lock while the route runs, so only a sync (`def`) route takes it; an async one writes with
+    `async with database.transaction()` (`qbot.db`, `tests/test_db_locking.py`)."""
     with database.connect() as conn:
         yield conn
 

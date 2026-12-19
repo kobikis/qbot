@@ -4,7 +4,8 @@ It holds no secret itself: it reads the Owner's from the `SecretStore` when it a
 It serves, to a caller with a running Task's key:
 - `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
-- `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`).
+- `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`).
 It refuses everything else: other paths, callers without a key, other host names, browsers.
 
 `Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
@@ -27,12 +28,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
 from qbot.db import Database
-from qbot.deps import Clock
+from qbot.deps import Clock, timestamp
 from qbot.gateway import checkpoints
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
 from qbot.gateway.grants import Grant, Grants
-from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult
+from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult, validation_words
+from qbot.inbox import store as inbox
 from qbot.secret_store import SecretError, SecretStore
 
 log = logging.getLogger("qbot.gateway")
@@ -42,6 +44,10 @@ WRONG_HOST = f"The gateway only answers as {GATEWAY_HOST}."
 NO_BROWSERS = "The gateway doesn't answer browsers."
 NO_KEY_GIVEN = "The gateway needs a running Task's key."
 NOT_SERVED = "The gateway doesn't serve that."
+NOT_APPROVED = (
+    "{tool} only runs once the Owner approves it in the Inbox, and only as approved. "
+    "Call it as proposed and wait for the Owner's decision."
+)
 MAX_JSON_BYTES = 40 * 1024 * 1024
 DEFAULT_GATEWAY_PORT = 3180
 
@@ -84,15 +90,6 @@ def _key(request: Request) -> str | None:
     return None
 
 
-def _validation_words(error: ValidationError) -> str:
-    """What was wrong, by field, never repeating the value sent."""
-    parts = [
-        f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg']}"
-        for e in error.errors(include_input=False, include_url=False)[:5]
-    ]
-    return "Those arguments don't fit: " + "; ".join(parts) + "."
-
-
 async def _parsed[M: BaseModel](request: Request, model: type[M], limit: int = MAX_JSON_BYTES) -> M:
     raw = await request.body()
     if len(raw) > limit:
@@ -100,7 +97,7 @@ async def _parsed[M: BaseModel](request: Request, model: type[M], limit: int = M
     try:
         return model.model_validate_json(raw)
     except ValidationError as error:
-        raise Refused(422, _validation_words(error)) from None
+        raise Refused(422, validation_words(error)) from None
 
 
 class _ToolCall(BaseModel):
@@ -254,9 +251,17 @@ class Gateway:
         try:
             arguments = tool.input.model_validate_json(json.dumps(call.arguments))
         except ValidationError as error:
-            raise Refused(422, _validation_words(error)) from None
-        grant.calls[tool.name] += 1
+            raise Refused(422, validation_words(error)) from None
         async with self.database.transaction() as db:
+            if tool.proposal is not None and not inbox.take_approval(
+                db,
+                thread_id=grant.thread_id,
+                tool=tool.name,
+                arguments=arguments.model_dump_json(),
+                now=timestamp(self.clock()),
+            ):
+                raise Refused(403, NOT_APPROVED.format(tool=tool.name))
+            grant.calls[tool.name] += 1
             context = ToolContext(
                 task_id=grant.task_id,
                 thread_id=grant.thread_id,

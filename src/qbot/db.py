@@ -11,7 +11,8 @@ Tasks (on the event loop), later the timer. So that none of them ever meets "dat
   through it): both then sit out the timeout. So async code writes in `await db.transaction()`,
   which takes and gives back the lock in a worker thread. It may read with `read()`: in WAL mode a
   reader never waits.
-- Sync code (a route, a worker thread, startup) uses `connect()`.
+- Sync code (a `def` route, a worker thread, startup) uses `connect()`. It refuses to run on an
+  event loop's thread (`BlockingOnTheEventLoop`), so a slip fails in tests rather than deadlocking.
 """
 
 import asyncio
@@ -32,6 +33,24 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL
 )
 """
+
+
+ON_THE_EVENT_LOOP = (
+    "Database.connect() waits for SQLite's write lock, so it can't run on the event loop: use "
+    "`async with database.transaction()` there, or `read()` to read (see qbot.db)."
+)
+
+
+class BlockingOnTheEventLoop(RuntimeError):
+    """Code on the event loop asked for a blocking write transaction (`qbot.db`)."""
+
+
+def _on_the_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 class MigrationError(RuntimeError):
@@ -91,7 +110,9 @@ class Database:
     def connect(self) -> Generator[sqlite3.Connection]:
         """A write transaction, holding the write lock from its start: committed when the block
         ends, rolled back on error. It may wait for the lock, so never use it on the event loop
-        (use `transaction()` there)."""
+        (use `transaction()` there): it raises `BlockingOnTheEventLoop` if called there."""
+        if _on_the_event_loop():
+            raise BlockingOnTheEventLoop(ON_THE_EVENT_LOOP)
         conn = self._begin("IMMEDIATE")
         try:
             yield conn

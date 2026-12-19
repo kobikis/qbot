@@ -24,7 +24,7 @@ from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 
 from qbot.agent.protocol import GATEWAY_URL
-from qbot.db import Database
+from qbot.db import BlockingOnTheEventLoop, Database
 from qbot.deps import get_db
 from qbot.gateway import Gateway
 from qbot.settings import Settings
@@ -175,3 +175,17 @@ def test_no_async_route_holds_a_request_transaction(client: TestClient) -> None:
         if isinstance(dependant, Dependant) and _uses_db(dependant):
             offenders.append(f"{route.methods} {route.path}")
     assert offenders == []
+
+
+@pytest.mark.anyio
+async def test_a_blocking_write_on_the_event_loop_is_refused_at_once(settings: Settings) -> None:
+    """So an area that slips fails its tests, instead of deadlocking now and then in production."""
+    database = Database(settings.db_path)
+    database.migrate()
+
+    with pytest.raises(BlockingOnTheEventLoop), database.connect():
+        pass
+    async with database.transaction() as db:
+        db.execute("CREATE TABLE ok (n INTEGER)")
+    with database.read() as db:
+        assert db.execute("SELECT COUNT(*) FROM ok").fetchone()[0] == 0

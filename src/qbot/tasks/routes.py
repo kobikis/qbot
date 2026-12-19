@@ -3,10 +3,12 @@
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
+from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.tasks.service import TaskService, TaskView
 
 router = APIRouter(prefix="/tasks")
@@ -27,11 +29,29 @@ class Ask(BaseModel):
     text: Annotated[str, Field(max_length=MAX_QUESTION)]
 
 
+class CommandReply(BaseModel):
+    """The app's own answer to a chat command (`qbot.chat_commands`): no Task was started."""
+
+    reply: str
+    open: str | None
+
+
 @router.post("", status_code=201)
-async def ask(body: Ask, tasks: TasksDep) -> TaskView:
+async def ask(
+    body: Ask, tasks: TasksDep, request: Request, response: Response
+) -> TaskView | CommandReply:
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
+    state = request.app.state
+    try:
+        # In a worker thread: a chat command's writes may wait for SQLite's lock (`qbot.db`).
+        command = await run_in_threadpool(run_chat_command, state.database, state.clock, text)
+    except ChatCommandRefused as refused:
+        raise HTTPException(status_code=400, detail=str(refused)) from None
+    if command is not None:
+        response.status_code = 200
+        return CommandReply(reply=command.text, open=command.open)
     return await tasks.start(text)
 
 
