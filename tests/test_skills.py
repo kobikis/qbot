@@ -120,8 +120,7 @@ def test_nothing_in_a_skill_may_run_since_qbot_has_no_shell(owner: TestClient) -
         "trip-planner can't be a Skill, because this file runs code: fetch. qbot has no shell."
     )
     assert refused(owner, ("SKILL.md", f"{SKILL}\n\nToday is !`date`.")) == (
-        "trip-planner can't be a Skill, because this file runs code: SKILL.md. "
-        "qbot has no shell."
+        "trip-planner can't be a Skill, because this file runs code: SKILL.md. qbot has no shell."
     )
     assert refused(owner, ("SKILL.md", SKILL), ("how.md", "```bash\nrm -rf /\n```")) == (
         "how.md has a code block that looks like a script to run (bash). "

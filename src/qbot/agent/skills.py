@@ -144,7 +144,7 @@ class GatewaySkillFiles(BackendProtocol):
         file_path: str,
         old_string: str,
         new_string: str,
-        replace_all: bool = False,  # noqa: FBT001, FBT002
+        replace_all: bool = False,
     ) -> EditResult:
         return EditResult(error=READ_ONLY)
 
@@ -165,7 +165,7 @@ async def gateway_skills(gateway: GatewayClient) -> list[dict[str, Any]]:
 
 def skill_read(tool: str, args: Any) -> bool:
     """Whether a tool call reads one of the Skills' files."""
-    path: Any = args.get("file_path") if isinstance(args, dict) else None
+    path: Any = cast(dict[str, Any], args).get("file_path") if isinstance(args, dict) else None
     return tool == "read_file" and isinstance(path, str) and path.startswith(SKILLS_ROUTE)
 
 
@@ -192,9 +192,7 @@ class RescanningSkillsMiddleware(SkillsMiddleware[Any, Any]):
         return super().format_skills_list(skills)
 
     @override
-    def before_agent(
-        self, state: SkillsState, runtime: Runtime, config: RunnableConfig
-    ) -> Any:
+    def before_agent(self, state: SkillsState, runtime: Runtime, config: RunnableConfig) -> Any:
         fresh = cast(SkillsState, {**state, "skills_metadata": None})
         return super().before_agent(fresh, runtime, config)
 
@@ -204,4 +202,3 @@ class RescanningSkillsMiddleware(SkillsMiddleware[Any, Any]):
     ) -> Any:
         fresh = cast(SkillsState, {**state, "skills_metadata": None})
         return await super().abefore_agent(fresh, runtime, config)
-

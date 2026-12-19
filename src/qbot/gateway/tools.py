@@ -121,7 +121,7 @@ type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
 @dataclass(frozen=True)
 class ProposalText:
     """What the Owner sees in the Inbox: a one-line title and exactly what would happen, as plain
-    text (the app cuts both: 120 characters for the title, 4000 for the detail)."""
+    text (the app cuts both: 120 characters for the title, 21,000 for the detail)."""
 
     title: str
     detail: str

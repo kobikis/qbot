@@ -185,4 +185,3 @@ def test_the_gateway_serves_skills_only_with_a_running_tasks_key(
     refused = client.post("/skills/read", json={"name": "trip-planner", "path": "../qbot.db"})
     assert refused.status_code == 404
     assert refused.json() == {"detail": "No enabled Skill has that file."}
-

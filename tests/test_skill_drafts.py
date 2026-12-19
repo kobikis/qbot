@@ -58,9 +58,9 @@ def test_it_needs_front_matter_with_a_kebab_case_name_and_a_one_line_description
     assert refusal(GOOD.replace("---\n#", "allowed-tools: Bash\n---\n#")) == (
         'The draft\'s front matter may hold only name and description, not "allowed-tools".'
     )
-    assert refusal(
-        GOOD.replace(description, "description: >\n  Checks fares\n  for June.\n")
-    ) == ("The draft's description must be one line.")
+    assert refusal(GOOD.replace(description, "description: >\n  Checks fares\n  for June.\n")) == (
+        "The draft's description must be one line."
+    )
     assert refusal(GOOD.replace(description, f"description: {'x' * 1025}\n")) == (
         "The draft's description is 1025 characters; at most 1024."
     )

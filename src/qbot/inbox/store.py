@@ -31,7 +31,8 @@ MAX_PAUSES_PER_TASK = 10
 MAX_INTERRUPTS = 5
 MAX_ACTIONS = 20
 TITLE_LIMIT = 120
-DETAIL_LIMIT = 4000
+# Enough for a proposed Skill's whole SKILL.md (20 KB), which the Inbox shows whole.
+DETAIL_LIMIT = 21_000
 ID_LIMIT = 200
 DECIDED_SHOWN = 50
 

@@ -32,7 +32,7 @@ from typing import Any, Literal, cast
 import httpx
 from deepagents import create_deep_agent  # pyright: ignore[reportUnknownVariableType]
 from deepagents.backends import CompositeBackend, StateBackend
-from langchain.agents.middleware import InterruptOnConfig, TodoListMiddleware
+from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.types import Command, Interrupt
@@ -162,7 +162,10 @@ async def run_task(
             model=model,
             tools=tools,
             system_prompt=request.system_prompt,
-            middleware=[TodoListMiddleware(), RescanningSkillsMiddleware(backend)],
+            middleware=cast(
+                list[AgentMiddleware[Any, Any, Any]],
+                [TodoListMiddleware(), RescanningSkillsMiddleware(backend)],
+            ),
             backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(needs_approval),

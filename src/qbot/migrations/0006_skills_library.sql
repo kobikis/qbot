@@ -20,11 +20,13 @@ CREATE TABLE skill_uses (
     PRIMARY KEY (task_id, name)
 );
 
--- A Task that drafts a Skill (Save as skill): the Task whose request and answer it learns from,
--- the name the Owner asked for, and the Schedule whose suggestion asked for it, if any.
+-- A Task that drafts a Skill (Save as skill): the Task whose answer it learns from, the request
+-- (that Task's text, or its Schedule's), the name the Owner asked for, and the Schedule whose
+-- suggestion asked for it, if any.
 CREATE TABLE skill_drafts (
     task_id TEXT PRIMARY KEY REFERENCES tasks (id),
     source_task_id TEXT NOT NULL REFERENCES tasks (id),
+    request TEXT NOT NULL,
     name TEXT,
     schedule INTEGER
 );

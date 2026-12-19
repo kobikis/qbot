@@ -122,6 +122,15 @@ def library_root(data_dir: Path) -> Path:
     return data_dir / "skills"
 
 
+def root_of(db: sqlite3.Connection) -> Path:
+    """The library's folder, from a connection to the data dir's database (for code that only
+    has a connection, such as a gateway tool)."""
+    for row in db.execute("PRAGMA database_list").fetchall():
+        if row[1] == "main" and row[2]:
+            return library_root(Path(row[2]).parent)
+    raise RuntimeError("The database has no file, so the Skills have no folder.")
+
+
 def _kilobytes(size: int) -> str:
     return f"{size / MAX_BYTES:.1f} MB" if size >= MAX_BYTES else f"{-(-size // 1024)} KB"
 
@@ -226,7 +235,9 @@ def check_files(db: sqlite3.Connection, uploaded: list[SkillFile]) -> Checked:
             "of one of them."
         )
     folder = entries[0].removesuffix(ENTRY)
-    inside = [SkillFile(f.path.removeprefix(folder), f.text) for f in tidied if f.path.startswith(folder)]
+    inside = [
+        SkillFile(f.path.removeprefix(folder), f.text) for f in tidied if f.path.startswith(folder)
+    ]
     skipped = [f.path for f in tidied if not f.path.startswith(folder)]
     skipped += [f.path for f in inside if _skipped(f.path)]
     files = sorted((f for f in inside if not _skipped(f.path)), key=lambda f: f.path)
@@ -338,7 +349,7 @@ def _on_disk(root: Path, name: str) -> list[SkillFile] | None:
                 return None
             if path.is_file() and not _skipped(relative):
                 files.append(SkillFile(relative, path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return None
     return files
 
