@@ -417,15 +417,19 @@ class TaskService:
             ).fetchone()[0]
         return AgentStatus(state=self._state, problem=self._problem, waiting=waiting)
 
-    async def watch(self, task_id: str) -> AsyncIterator[TaskView]:
-        """The Task now, then again each time it changes, until it ends."""
+    async def watch(
+        self, task_id: str, *, through_waiting: bool = False
+    ) -> AsyncIterator[TaskView]:
+        """The Task now, then again each time it changes, until it ends, or (unless
+        `through_waiting`, as Slack and Telegram follow it) until it waits for the Owner."""
+        following = ("queued", "working", "waiting") if through_waiting else ("queued", "working")
         while True:
             changed = self._changed.setdefault(task_id, asyncio.Event())
             view = self.get(task_id)
             if view is None:
                 return
             yield view
-            if view.status not in ("queued", "working"):
+            if view.status not in following:
                 return
             await changed.wait()
 

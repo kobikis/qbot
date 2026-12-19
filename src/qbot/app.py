@@ -25,6 +25,9 @@ from qbot.routing import include_area_routers
 from qbot.secret_store import SecretStore
 from qbot.secret_store.keychain import KeychainSecretStore
 from qbot.settings import Settings
+from qbot.slack.api import HttpSlackWeb
+from qbot.slack.service import SlackService
+from qbot.slack.socket_mode import Connect
 from qbot.tasks.runner import AgentRunner, runner_from_env
 from qbot.tasks.service import TaskService
 from qbot.telegram.api import BotApi, HttpBotApi
@@ -51,6 +54,8 @@ def create_app(
     ollama_transport: AsyncBaseTransport | None = None,
     github_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
+    slack_transport: AsyncBaseTransport | None = None,
+    slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
@@ -63,6 +68,9 @@ def create_app(
     `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
     is the gateway's ASGI app, which `python -m qbot` serves on its own port (`qbot.serve`).
+
+    `app.state.slack` is qbot's Slack app (`qbot.slack`): tests pass `slack_transport` (a fake
+    Slack Web API) and `slack_connect` (a fake Socket Mode WebSocket).
 
     While the app serves, `app.state.timer` ticks every `timer_seconds` (`QBOT_TIMER_SECONDS`, 10)
     and runs every area's timer jobs (`qbot.timer`).
@@ -101,6 +109,16 @@ def create_app(
         runner=runner,
         models=TaskModels(database, ollama),
     )
+    slack_web = HttpSlackWeb(slack_transport)
+    slack = SlackService(
+        database=database,
+        tasks=tasks,
+        clock=now,
+        secret_store=store,
+        web=slack_web,
+        data_dir=settings.data_dir,
+        **({"connect": slack_connect} if slack_connect is not None else {}),
+    )
     http_telegram: HttpBotApi | None = None
     if telegram_api is None:
         http_telegram = telegram_api = HttpBotApi()
@@ -116,10 +134,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         await tasks.begin()
+        await slack.start()
         await telegram.start()
         timer.start()
         yield
         await timer.stop()
+        await slack.aclose()
+        await slack_web.aclose()
         await telegram.stop()
         if http_telegram is not None:
             await http_telegram.aclose()
@@ -136,6 +157,7 @@ def create_app(
     app.state.gateway = gateway
     app.state.tasks = tasks
     app.state.ollama = ollama
+    app.state.slack = slack
     app.state.telegram = telegram
     timer = Timer(
         discover_jobs(),

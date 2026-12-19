@@ -1,16 +1,20 @@
-"""Words every chat Surface (Telegram, Slack) needs and none owns: a Task's progress line, its
-cost line, `note …`, and audio with no words. Nothing here knows Telegram.
-
-Kept small on purpose: Slack (#20) is built alongside and may grow a surface-neutral module of
-its own; the two fold together when both are merged.
-"""
+"""The words Slack and Telegram both say: about a Task, the same as the web's (`web/src/pages/
+chat/progress.ts` and `cost.ts`, ported from software-factory's assistant-task-progress.ts), and
+about what the Owner sends (`note …`, audio with no words). Nothing here knows a Surface."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from qbot.tasks.service import TaskView
+from qbot.tasks.service import TaskCost, TaskView
 
-# --- A Task's progress (twin of web/src/pages/chat/progress.ts and cost.ts) ---
+WORKING = "Asked qbot. It's working on it."
+"""The message a Task asked on a Surface posts at once, then edits as it works."""
+
+STATUS_EDIT_EVERY = timedelta(seconds=10)
+"""The least time between two edits of that message."""
+
+OWNER_ONLY = "Only qbot's owner can ask qbot."
+"""What anyone but the Owner is told, whatever they sent: nothing runs."""
 
 
 def duration_text(seconds: float) -> str:
@@ -31,7 +35,7 @@ def _worked(task: TaskView, now: datetime) -> str:
 
 
 def status_line(task: TaskView, now: datetime) -> str:
-    """The Task's status in one line: "Working (1m 20s): Searching your Notes · 2 of 5 done",
+    """The Task's status in one line: "Working (1m 20s): Searching your Notes · 1 of 2 done",
     "Waiting (12s)", "Waiting for your approval in the Inbox", "Done in 2m 05s", "Failed after
     7s"."""
     if task.status == "done":
@@ -43,9 +47,9 @@ def status_line(task: TaskView, now: datetime) -> str:
     if task.status == "waiting":
         return "Waiting for your approval in the Inbox"
     latest = f": {task.steps[-1].text}" if task.steps else ""
-    done = sum(1 for step in task.plan if step.status == "completed")
-    count = f" · {done} of {len(task.plan)} done" if task.plan else ""
-    return f"Working ({_worked(task, now)}){latest}{count}"
+    done = sum(1 for item in task.plan if item.status == "completed")
+    plan = f" · {done} of {len(task.plan)} done" if task.plan else ""
+    return f"Working ({_worked(task, now)}){latest}{plan}"
 
 
 def usd(amount: float) -> str:
@@ -55,23 +59,30 @@ def usd(amount: float) -> str:
     return f"${amount:.2f}"
 
 
+def _tokens(cost: TaskCost) -> str:
+    total = cost.inputTokens + cost.outputTokens + cost.cacheWriteTokens + cost.cacheReadTokens
+    if total >= 1_000_000:
+        return f"{total / 1_000_000:.1f}M tokens"
+    if total >= 1000:
+        return f"{total / 1000:.1f}k tokens"
+    return f"{total} tokens"
+
+
 def cost_line(task: TaskView) -> str | None:
-    """What it ran on and what it cost: "Sonnet 5.5 · $0.06 · 25.0k tokens"."""
+    """ "Sonnet 5.5 · $0.06 · 25.0k tokens", "qwen3:8b on Ollama · free · 300 tokens"."""
     if task.model is None:
         return None
-    cost = task.cost
-    if cost is None:
+    if task.cost is None:
         return task.model
-    total = cost.inputTokens + cost.outputTokens + cost.cacheWriteTokens + cost.cacheReadTokens
-    short = (
-        f"{total / 1_000_000:.1f}M"
-        if total >= 1_000_000
-        else f"{total / 1000:.1f}k"
-        if total >= 1000
-        else str(total)
-    )
-    spent = "free" if cost.usd == 0 else usd(cost.usd)
-    return f"{task.model} · {spent} · {short} tokens"
+    spent = "free" if task.cost.usd == 0 else usd(task.cost.usd)
+    return f"{task.model} · {spent} · {_tokens(task.cost)}"
+
+
+def footer_lines(task: TaskView) -> list[str]:
+    """The app's lines under an answer: what qbot did ("Added 1 to-do."), then what it ran on and
+    cost. Made from the Task, never picked out of the answer's text."""
+    cost = cost_line(task)
+    return [*task.lines, *([cost] if cost is not None else [])]
 
 
 # --- What the Owner sends ---
@@ -104,3 +115,7 @@ def parse_chat_note(text: str, surface: str, now: datetime) -> tuple[str, str] |
         stamp = f"{local.day} {_MONTHS[local.month - 1]} {local.year} {local:%H:%M}"
         return f"Note from {surface}, {stamp}", body
     return first[:NOTE_TITLE_LENGTH], body
+
+
+def note_saved(title: str) -> str:
+    return f"Saved note: {title}"

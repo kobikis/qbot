@@ -1,0 +1,164 @@
+"""What the Owner's buttons and words on Slack or Telegram do, the same on both: decide a
+Proposal or a Skill offer, change a to-do, tick or delete a List, save an answer as a Skill.
+
+Each returns what changed, or raises `ActionRefused` with the Owner's words. Call them on the
+event loop: their database work runs in a worker thread (qbot's one rule for the database), and
+a decision that lets a Task go on starts it (`TaskService.after_decision`) as the Inbox page's
+does.
+"""
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+
+from qbot.db import Database
+from qbot.deps import Clock, timestamp
+from qbot.inbox import store as inbox
+from qbot.inbox.store import ProposalView
+from qbot.lists import chat as list_chat
+from qbot.lists import store as lists
+from qbot.lists.items import ListRefused, Toggle
+from qbot.notes.store import Note, NoteError, Notes
+from qbot.skills import proposals as skills
+from qbot.skills.drafts import SaveAsSkill
+from qbot.surfaces.words import note_saved
+from qbot.tasks.service import TaskService, TaskView
+from qbot.todos import store as todos
+from qbot.todos.store import Change, NoSuchTodo, TodoRefused, TodoView
+
+NOT_OURS = "That button isn't one of qbot's."
+
+
+class ActionRefused(Exception):
+    """Why it couldn't be done, in the Owner's words."""
+
+
+async def decide_proposal(
+    database: Database, tasks: TaskService, clock: Clock, proposal_id: str, *, approve: bool
+) -> ProposalView:
+    def decide() -> ProposalView:
+        with database.connect() as db:
+            return inbox.decide(db, proposal_id, approve=approve, now=timestamp(clock()))
+
+    try:
+        view = await asyncio.to_thread(decide)
+    except LookupError:
+        raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
+    except inbox.AlreadyDecided as decided:
+        raise ActionRefused(str(decided)) from None
+    await tasks.after_decision(view.taskId)
+    return view
+
+
+@dataclass(frozen=True)
+class OfferDecided:
+    offer: skills.OfferView
+    draft: TaskView | None
+    """Draft it: the Task that drafts the Skill."""
+
+
+async def decide_offer(
+    database: Database, tasks: TaskService, clock: Clock, offer_id: str, *, accept: bool
+) -> OfferDecided:
+    try:
+        decided = await skills.decide_offer(database, tasks, clock(), offer_id, accept=accept)
+    except skills.OfferRefused as refused:
+        raise ActionRefused(str(refused)) from None
+    return OfferDecided(offer=decided.offer, draft=decided.task)
+
+
+async def change_todo(database: Database, clock: Clock, todo_id: str, what: Change) -> TodoView:
+    def change() -> TodoView:
+        with database.connect() as db:
+            return todos.change(db, clock(), todo_id, what)
+
+    try:
+        return await asyncio.to_thread(change)
+    except NoSuchTodo:
+        raise ActionRefused(todos.NO_SUCH_TODO) from None
+    except TodoRefused as refused:
+        raise ActionRefused(str(refused)) from None
+
+
+def todo_changed_words(todo: TodoView) -> str:
+    """What a to-do button did: "Done: pay rent", "Snoozed until 2026-12-20: pay rent"."""
+    if todo.status == "done":
+        return f"Done: {todo.text}"
+    return (
+        todo.text
+        if todo.snoozedUntil is None
+        else f"Snoozed until {todo.snoozedUntil}: {todo.text}"
+    )
+
+
+async def open_todos(database: Database, clock: Clock) -> list[TodoView]:
+    """The open to-dos `todos` shows, overdue first."""
+
+    def listing() -> list[TodoView]:
+        with database.connect() as db:
+            return todos.listing(db, clock()).open
+
+    return await asyncio.to_thread(listing)
+
+
+async def tick_list_item(database: Database, clock: Clock, list_id: str, item_id: str) -> Note:
+    def tick() -> Note:
+        with database.connect() as db:
+            lists.write_first(db)
+            return lists.change(db, clock(), list_id, Toggle(item_id))
+
+    try:
+        return await asyncio.to_thread(tick)
+    except ListRefused as refused:
+        raise ActionRefused(refused.words) from None
+
+
+async def delete_list(database: Database, list_id: str, *, delete: bool) -> str:
+    """Delete or Keep after `list delete`: the words to show in place of the question."""
+
+    def decide() -> str:
+        with database.connect() as db:
+            lists.write_first(db)
+            title = lists.get(db, list_id).title
+            return list_chat.delete_list(db, list_id) if delete else list_chat.kept_words(title)
+
+    try:
+        return await asyncio.to_thread(decide)
+    except ListRefused as refused:
+        raise ActionRefused(refused.words) from None
+
+
+async def save_as_skill(
+    database: Database, tasks: TaskService, conversation_id: str | None, asked: SaveAsSkill
+) -> TaskView | None:
+    """`save as skill [name]` in a Conversation: starts a Task drafting a Skill from its latest
+    answer. None when the Conversation has no answer to save."""
+    if asked.error is not None:
+        raise ActionRefused(asked.error)
+    if conversation_id is None:
+        return None
+
+    def latest() -> TaskView | None:
+        answered = [task for task in tasks.conversation(conversation_id) if task.status == "done"]
+        with database.connect() as db:
+            answered = [task for task in answered if skills.draft_of(db, task.id) is None]
+        return answered[-1] if answered else None
+
+    source = await asyncio.to_thread(latest)
+    if source is None:
+        return None
+    try:
+        return await skills.save_as_skill(database, tasks, task_id=source.id, name=asked.name)
+    except skills.SaveRefused as refused:
+        raise ActionRefused(str(refused)) from None
+
+
+async def save_note(database: Database, data_dir: Path, clock: Clock, note: tuple[str, str]) -> str:
+    """`note …` (`qbot.surfaces.words.parse_chat_note`): saves the Note, starting no Task.
+    Returns what to answer."""
+    title, text = note
+    try:
+        saved = await asyncio.to_thread(Notes(database, data_dir, clock).create, title, text)
+    except NoteError as refused:
+        return f"Couldn't save the note: {refused.words}"
+    return note_saved(saved.title)
