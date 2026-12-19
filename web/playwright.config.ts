@@ -30,8 +30,15 @@ export default defineConfig({
     // Every other spec runs signed in as that Owner.
     {
       name: "chromium",
-      testIgnore: /passkey\.spec\.ts/,
+      testIgnore: [/passkey\.spec\.ts/, /\.after\.spec\.ts/],
       dependencies: ["owner"],
+      use: { ...devices["Desktop Chrome"], storageState: OWNER_STATE },
+    },
+    // Last, alone: specs that disturb the whole app (qbot's agent going down) as `*.after.spec.ts`.
+    {
+      name: "after",
+      testMatch: /\.after\.spec\.ts/,
+      dependencies: ["chromium"],
       use: { ...devices["Desktop Chrome"], storageState: OWNER_STATE },
     },
   ],

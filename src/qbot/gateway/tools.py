@@ -31,6 +31,10 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 - `max_result_chars`: a longer text result is cut, saying so;
 - a refusal or validation error goes back to the model as words, never echoing what it sent.
 
+**Safe to run twice.** When the agent stops mid-Task the Task resumes from its last checkpoint and
+the step that was under way runs again from its start, so a tool may be called again with the same
+arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
+
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
 call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
 that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
