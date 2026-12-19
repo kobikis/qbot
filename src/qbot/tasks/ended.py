@@ -2,8 +2,9 @@
 
 **To add one** (e.g. a Schedule's suggestion to save its request as a Skill), write
 `src/qbot/<area>/task_end.py` exporting `task_ended(db, now, task_id, status)`. `TaskService`
-calls every area's, in one transaction, right after the Task's end is saved, on the event loop:
-keep it quick. A hook that fails is logged and the others still run; the Task's end stands.
+calls each area's in a write transaction of its own (`qbot.db`), right after the Task's end is
+saved: keep it quick, every other writer waits for it. A hook that fails is logged and the
+others still run; the Task's end stands.
 """
 
 import importlib
@@ -36,11 +37,11 @@ def _hooks() -> list[TaskEnded]:
     return hooks
 
 
-def task_ended(database: Database, now: datetime, task_id: str, status: EndedStatus) -> None:
-    """Runs every area's hook for a Task that just ended."""
+async def task_ended(database: Database, now: datetime, task_id: str, status: EndedStatus) -> None:
+    """Runs every area's hook for a Task that just ended, each in a transaction of its own."""
     for hook in _hooks():
         try:
-            with database.write() as db:
+            async with database.transaction() as db:
                 hook(db, now, task_id, status)
         except Exception:
             log.exception("Task %s: an area's end-of-Task hook failed", task_id)

@@ -38,11 +38,14 @@ def _follow(client: TestClient, task_id: str) -> list[dict[str, Any]]:
     return views
 
 
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
+def _ended(
+    client: TestClient, task_id: str, *, settled: tuple[str, ...] = ("queued", "done", "failed")
+) -> dict[str, Any]:
+    """The Task once its status is one of `settled` (by default: no longer working)."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
+        if view["status"] in settled:
             return view
         time.sleep(0.02)
     raise AssertionError("The Task didn't end.")
@@ -156,7 +159,8 @@ def test_an_agent_that_stops_without_an_answer_is_run_once_more_then_fails(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, runner = lines_owner
-    view = _ended(client, _ask(client)["id"])
+    # It waits in the queue between its two runs.
+    view = _ended(client, _ask(client)["id"], settled=("done", "failed"))
 
     assert view["status"] == "failed"
     assert view["failure"] == STOPPED_TWICE

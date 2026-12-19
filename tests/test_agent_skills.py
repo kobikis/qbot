@@ -3,6 +3,7 @@
 Owner data (ADR-0001, ADR-0002): the agent lists the Skills and reads their files through the
 gateway, which records each Skill a Task read."""
 
+import asyncio
 from typing import Any, ClassVar
 
 import httpx
@@ -101,7 +102,7 @@ async def test_a_newly_enabled_skill_is_seen_mid_conversation(
     gateway.close(first)
     assert "(No Skills are enabled.)" in _system(Recording.seen[-1])
 
-    _add(gateway, settings)
+    await asyncio.to_thread(_add, gateway, settings)
     second = gateway.open("task-2", "conversation-1", MODEL)
     events = await _run(gateway, second, "Loaded.")
 
@@ -116,7 +117,7 @@ async def test_a_newly_enabled_skill_is_seen_mid_conversation(
 async def test_a_disabled_skill_is_neither_listed_nor_read(
     gateway: Gateway, settings: Settings
 ) -> None:
-    _add(gateway, settings, enabled=False)
+    await asyncio.to_thread(_add, gateway, settings, enabled=False)
     grant = gateway.open("task-1", "thread-1", MODEL)
 
     await _run(gateway, grant, _read("r1", "/skills/trip-planner/SKILL.md"), "Done.")
@@ -130,7 +131,7 @@ async def test_a_disabled_skill_is_neither_listed_nor_read(
 async def test_reading_a_skill_gives_its_file_and_records_that_the_task_used_it(
     gateway: Gateway, settings: Settings
 ) -> None:
-    _add(gateway, settings)
+    await asyncio.to_thread(_add, gateway, settings)
     grant = gateway.open("task-1", "thread-1", MODEL)
 
     events = await _run(
@@ -140,13 +141,13 @@ async def test_reading_a_skill_gives_its_file_and_records_that_the_task_used_it(
     result = next(m for m in Recording.seen[-1] if isinstance(m, ToolMessage))
     assert "List three things to see, then a packing list." in result.text
     assert StepEvent(tool="read_skill") in events
-    with gateway.database.connect() as db:
+    with gateway.database.read() as db:
         assert library.used(db, ["task-1"])
         assert not library.used(db, ["task-2"])
 
 
 async def test_skills_are_read_only_to_the_agent(gateway: Gateway, settings: Settings) -> None:
-    _add(gateway, settings)
+    await asyncio.to_thread(_add, gateway, settings)
     grant = gateway.open("task-1", "thread-1", MODEL)
     write = AIMessage(
         content="",

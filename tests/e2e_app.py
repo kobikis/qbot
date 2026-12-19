@@ -20,6 +20,8 @@ SKILL.md made from the request it learns from (tests/support/skill_model.py).
 "Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
 web/e2e/facts.spec.ts).
 "add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
+"recall memory: <words>" calls `recall` and answers with what it found (`support.memory_model`,
+web/e2e/memory.spec.ts).
 
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
@@ -58,6 +60,7 @@ from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
 from support.list_scripts import list_script
+from support.memory_model import recall_memory_or
 from support.proposing_model import ProposingChatModel, send_call
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
@@ -68,8 +71,9 @@ from support.todo_scripts import todo_script
 MODEL_DELAY = 0.8
 # The timer ticks each second, so a Schedule's run starts within a second of its minute.
 TIMER_SECONDS = 1.0
-# "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
-_demo = recall_or(demo_model(delay=MODEL_DELAY))
+# "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found;
+# "recall memory: <words>" the Memory-recalling one: recall, then what it found.
+_demo = recall_memory_or(recall_or(demo_model(delay=MODEL_DELAY)))
 SEND = "Send a message:"
 # A question with this in it takes longer: long enough to write a follow-up while it works.
 SLOW = "(slow)"

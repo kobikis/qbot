@@ -197,7 +197,7 @@ class Notes:
         """Several new Notes in one transaction (an import, or a test's fixture)."""
         made: list[Note] = []
         now = self._now()
-        with self._database.write() as db:
+        with self._database.connect() as db:
             for title, text in notes:
                 note = Note(uuid.uuid4().hex, _check_title(title), _check_text(text), now, now, ())
                 db.execute(
@@ -218,7 +218,7 @@ class Notes:
         captions: Mapping[str, str] | None = None,
     ) -> Note:
         """Changes what is given; what is left out stays. `captions` by Attachment id."""
-        with self._database.write() as db:
+        with self._database.connect() as db:
             note = self._one(db, note_id)
             if note.items is not None:
                 raise NoteError(409, A_LIST)
@@ -244,7 +244,7 @@ class Notes:
             return changed
 
     def delete(self, note_id: str) -> None:
-        with self._database.write() as db:
+        with self._database.connect() as db:
             note = self._one(db, note_id)
             search.remove(db, note_id)
             db.execute("DELETE FROM notes WHERE id = ?", (note_id,))
@@ -266,7 +266,7 @@ class Notes:
             raise NoteError(409, A_LIST)
         self.files.write(attachment_id, data)
         try:
-            with self._database.write() as db:
+            with self._database.connect() as db:
                 note = self._one(db, note_id)
                 if len(note.attachments) >= MAX_ATTACHMENTS:
                     raise NoteError(
@@ -298,7 +298,7 @@ class Notes:
         return changed
 
     def detach(self, note_id: str, attachment_id: str) -> Note:
-        with self._database.write() as db:
+        with self._database.connect() as db:
             note = self._one(db, note_id)
             if attachment_id not in {a.id for a in note.attachments}:
                 raise NoteError(404, NO_SUCH_ATTACHMENT)

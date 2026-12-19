@@ -7,10 +7,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from qbot.db import Database
-from qbot.deps import writing
-from qbot.settings import Settings
-from qbot.todos import store
 from support.clients import FakeClock
 
 DUE_REFUSAL = (
@@ -235,26 +231,3 @@ def test_the_list_holds_at_most_200_open(owner: TestClient) -> None:
     assert refused.json()["detail"] == (
         "Your to-do list is full: 200 open. Mark some done or delete them first."
     )
-
-
-def test_a_request_that_read_first_still_writes_after_another_connection_wrote(
-    settings: Settings, clock: FakeClock
-) -> None:
-    # Every API request reads first (the session check), on the connection the route then writes
-    # with. A deferred SQLite transaction that read can't write once another connection has
-    # committed: it fails at once as "database is locked". A route writes in a fresh transaction.
-    database = Database(settings.db_path)
-    database.migrate()
-    with database.connect() as request:
-        request.execute("SELECT count(*) FROM todos").fetchone()  # the session check
-        with database.connect() as gateway:
-            store.add_from_qbot(gateway, clock(), "task-1", "From the agent", None)
-
-        with writing(request):
-            store.add(request, clock(), "From the Owner", None, "web")
-
-    with database.connect() as db:
-        assert [todo.text for todo in store.listing(db, clock()).open] == [
-            "From the agent",
-            "From the Owner",
-        ]
