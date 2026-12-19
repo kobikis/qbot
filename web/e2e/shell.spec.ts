@@ -14,6 +14,16 @@ test("every place is in the sidebar and opens its page", async ({ page }) => {
   }
 });
 
+test("the tab shows qbot's icon, served without a session", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
+
+  const icon = await request.get("/favicon.svg", { headers: { cookie: "" } });
+  expect(icon.status()).toBe(200);
+  expect(icon.headers()["content-type"]).toContain("image/svg+xml");
+  expect(await icon.text()).toContain("<svg");
+});
+
 test("a page path loads on its own, and 127.0.0.1 moves to localhost", async ({ page }) => {
   await page.goto("/todos");
   await expect(page.getByRole("heading", { level: 1, name: "To-dos" })).toBeVisible();
