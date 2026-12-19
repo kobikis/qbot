@@ -247,6 +247,7 @@ def suggest_after_run(db: sqlite3.Connection, now: datetime, task_id: str) -> No
     """After a Task answered: if it is a Schedule's 5th answered run (or later) and the Schedule
     has had no suggestion, reads no Skill and asks for none, offers under it to save the
     Schedule's request as a Skill."""
+    library.begin_write(db)
     run = schedules.run_of(db, task_id)
     if run is None or not schedules.exists(db, run.schedule):
         return
@@ -290,6 +291,7 @@ def decide_offer(
     """The Owner's yes or no on an offer (call it on the event loop): Draft it starts a drafting
     Task; Switch changes the Schedule's text. `OfferRefused` says why not."""
     with database.connect() as db:
+        library.begin_write(db)
         offer = offer_view(db, offer_id)
         if offer is None:
             raise OfferRefused(NO_SUCH_OFFER, 404)
