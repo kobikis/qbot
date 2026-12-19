@@ -20,6 +20,11 @@ SKILL.md made from the request it learns from (tests/support/skill_model.py).
 "Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
 web/e2e/facts.spec.ts).
 "add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
+
+GitHub is a fake in this process (`support.fake_github`: its tokens are known by their shape), for
+Settings → GitHub's check and qbot's GitHub tools. "look up github: <query>" and
+"look up github ci: owner/name#N" call them (`support.github_scripts`,
+web/e2e/github.after.spec.ts).
 "recall memory: <words>" calls `recall` and answers with what it found (`support.memory_model`,
 web/e2e/memory.spec.ts).
 
@@ -65,10 +70,14 @@ from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
+from support.fake_github import FakeGitHub
 from support.fake_mcp import FakeMcp
 from support.fake_ollama import FakeOllama
+from support.fake_slack import FakeSlack, FakeSocketMode
+from support.fake_slack import web_transport as slack_transport
 from support.fake_telegram import FakeTelegram
 from support.fakes import MemorySecretStore
+from support.github_scripts import github_script
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
 from support.proposing_model import ProposingChatModel, send_call
@@ -118,6 +127,9 @@ def _model(request: TaskRequest) -> BaseChatModel:
         return ProposingChatModel(calls=[call])
     if SLOW in request.text:
         return _slow(request)
+    github = github_script(request)
+    if github is not None:
+        return github
     # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos;
     # "Propose a fact: …" and "Show my facts" are Facts'.
     return (
@@ -197,7 +209,10 @@ def create_e2e_app() -> FastAPI:
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
         mcp_network=McpNetwork(transport=httpx.ASGITransport(fake_mcp), browser_url=browser_url),
+        github_transport=FakeGitHub().transport(),
         telegram_api=FakeTelegram(),
+        slack_transport=slack_transport(slack=FakeSlack()),
+        slack_connect=FakeSocketMode().connect,
     )
     # Ahead of the UI, which answers every other path.
     app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))

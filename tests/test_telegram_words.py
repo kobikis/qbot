@@ -6,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 from qbot.inbox.store import ProposalView
 from qbot.lists.items import EntryItem, PlainItem
 from qbot.notes.store import Note
+from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
+from qbot.surfaces.words import audio_only, duration_text, parse_chat_note, status_line
 from qbot.tasks.service import PlanStep, Step, TaskView
 from qbot.telegram import words
 from qbot.telegram.api import MAX_MESSAGE_LENGTH, fitted, is_bot_token, without_tokens
-from qbot.telegram.pairing import PairingCode, normalised
-from qbot.telegram.shared import audio_only, duration_text, parse_chat_note, status_line
 from qbot.todos.store import TodoView
 
 NOW = datetime(2026, 12, 18, 10, 2, 5, tzinfo=UTC)
@@ -200,28 +200,28 @@ class TestTokens:
 class TestPairingCode:
     def test_works_once_with_any_case_or_dashes(self) -> None:
         clock = _Clock()
-        pairing = PairingCode(clock)
+        pairing = OneTimeCode(PAIRING_CODE, clock)
         code, _ = pairing.start()
 
-        assert len(normalised(code)) == 8
-        assert pairing.redeem(code.lower().replace("-", " "))
-        assert not pairing.redeem(code)
+        assert len(PAIRING_CODE.normalize(code)) == 8
+        assert pairing.attempt(code.lower().replace("-", " ")) == "ok"
+        assert pairing.attempt(code) != "ok"
 
     def test_expires_after_ten_minutes(self) -> None:
         clock = _Clock()
-        pairing = PairingCode(clock)
+        pairing = OneTimeCode(PAIRING_CODE, clock)
         code, _ = pairing.start()
         clock.now += timedelta(minutes=10)
 
-        assert not pairing.redeem(code)
+        assert pairing.attempt(code) != "ok"
 
     def test_five_wrong_tries_void_it(self) -> None:
-        pairing = PairingCode(_Clock())
+        pairing = OneTimeCode(PAIRING_CODE, _Clock())
         code, _ = pairing.start()
         for _ in range(5):
-            assert not pairing.redeem("AAAA-AAAA")
+            assert pairing.attempt("AAAA-AAAA") != "ok"
 
-        assert not pairing.redeem(code)
+        assert pairing.attempt(code) != "ok"
 
 
 class _Clock:

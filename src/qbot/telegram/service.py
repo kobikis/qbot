@@ -19,10 +19,10 @@ from pydantic import BaseModel
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.secret_store import SecretError, SecretStore
+from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
 from qbot.tasks.service import TaskService
 from qbot.telegram.api import BotApi, BotClient, TelegramUnreachable, is_bot_token, without_tokens
 from qbot.telegram.bot import ALBUM_WAIT, RETRY_DELAY, TelegramBot
-from qbot.telegram.pairing import PairingCode
 from qbot.telegram.polling import Polling
 
 log = logging.getLogger("qbot.telegram")
@@ -125,7 +125,7 @@ class TelegramService:
         self._secrets = secret_store
         self.api = api
         self._data_dir = data_dir
-        self._pairing = PairingCode(clock)
+        self._pairing = OneTimeCode(PAIRING_CODE, clock)
         self._lock = asyncio.Lock()
         self._bot: TelegramBot | None = None
         self._polling: Polling | None = None
@@ -286,7 +286,7 @@ class TelegramService:
 
     async def _redeem(self, code: str, user_id: int) -> bool:
         """Tries a pairing code for a Telegram user; True if it made them the Owner."""
-        if not self._pairing.redeem(code):
+        if self._pairing.attempt(code) != "ok":
             return False
         try:
             await self._write(OWNER_SECRET, str(user_id))

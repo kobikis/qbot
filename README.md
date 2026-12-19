@@ -83,6 +83,17 @@ to an answer, or a message within 30 minutes of the last, carries on the same ch
 one. Proposals, Skill offers, to-dos and Lists come with buttons; `/help` lists the commands. Telegram keeps
 the messages on its servers, so don't send it what you wouldn't put there.
 
+To ask qbot from Slack, give it its own Slack app: Settings → Slack shows a manifest to create it from (it
+connects out over Socket Mode, so nothing on the Mac is reachable from outside), then takes the app's two
+tokens, a Bot User OAuth Token (`xoxb-`) and an App-Level Token with `connections:write` (`xapp-`). Both are
+checked with Slack and go to the Keychain as `slack-bot-token` and `slack-app-token`. Then **Make a claim
+code** and DM the app `claim <code>` within 10 minutes: from then on it answers only you, in a DM or when you
+mention it in a channel. A message starts a Task, answered in its thread, with a "working on it" message
+edited as it goes; a reply in the thread carries on the same chat. `note`, `todo`/`todos`, `list`/`lists`,
+`remember`/`facts`, `schedule`/`schedules` and `save as skill` answer with no model; Proposals, Skill offers,
+to-dos and Lists come with buttons. What a command shows you is sent to your DM, even when asked in a channel.
+A schedule asked for in Slack answers its runs there.
+
 Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set
 `QBOT_TIME_ZONE` to an IANA name such as `Europe/London`.
 

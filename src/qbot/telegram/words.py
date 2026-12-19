@@ -10,10 +10,10 @@ from qbot.inbox.store import ProposalView
 from qbot.lists.items import PlainItem, counts, in_order, item_line
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
+from qbot.surfaces.owners import CODE_MINUTES
+from qbot.surfaces.words import cost_line
 from qbot.tasks.service import TaskView
 from qbot.telegram.api import MAX_MESSAGE_LENGTH, Keyboard
-from qbot.telegram.pairing import PAIRING_MINUTES
-from qbot.telegram.shared import cost_line
 from qbot.todos.chat_commands import LISTED, NONE_OPEN
 from qbot.todos.store import TodoView
 
@@ -28,7 +28,7 @@ PAIRED = "Paired: you're qbot's owner on Telegram. Send me a message to ask qbot
 # The same words for a wrong, expired or used code, so a guess learns nothing.
 PAIR_REFUSED = (
     "That pairing code didn't work. Make a new one in qbot's Settings → Telegram and send it "
-    f"within {PAIRING_MINUTES} minutes."
+    f"within {CODE_MINUTES} minutes."
 )
 TEXT_ONLY = "I read text, photos, files, audio and video only. Send your request as one of those."
 NEW_CONVERSATION = "New conversation: your next message starts fresh."
@@ -235,7 +235,3 @@ def delete_press(data: str) -> tuple[bool, str] | None:
     """Delete (True) or Keep under `list delete`, and the List's id."""
     match = _DELETE_DATA.fullmatch(data)
     return None if match is None else (match[1] == "y", match[2])
-
-
-def note_saved(title: str) -> str:
-    return f"Saved note: {title}"
