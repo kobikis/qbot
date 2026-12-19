@@ -290,8 +290,7 @@ def decide_offer(
 ) -> Decided:
     """The Owner's yes or no on an offer (call it on the event loop): Draft it starts a drafting
     Task; Switch changes the Schedule's text. `OfferRefused` says why not."""
-    with database.connect() as db:
-        library.begin_write(db)
+    with database.write() as db:
         offer = offer_view(db, offer_id)
         if offer is None:
             raise OfferRefused(NO_SUCH_OFFER, 404)

@@ -40,7 +40,7 @@ def task_ended(database: Database, now: datetime, task_id: str, status: EndedSta
     """Runs every area's hook for a Task that just ended."""
     for hook in _hooks():
         try:
-            with database.connect() as db:
+            with database.write() as db:
                 hook(db, now, task_id, status)
         except Exception:
             log.exception("Task %s: an area's end-of-Task hook failed", task_id)

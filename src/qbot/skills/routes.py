@@ -86,7 +86,7 @@ def review(body: Upload, database: DatabaseDep) -> Review:
 @router.post("", status_code=201)
 def add(body: AddSkill, database: DatabaseDep, root: RootDep, clock: ClockDep) -> SkillView:
     try:
-        with database.connect() as db:
+        with database.write() as db:
             return library.add(
                 db,
                 root,
@@ -102,7 +102,7 @@ def add(body: AddSkill, database: DatabaseDep, root: RootDep, clock: ClockDep) -
 @router.put("/{name}/enabled")
 def enabled(name: str, body: Switch, database: DatabaseDep, root: RootDep) -> SkillView:
     try:
-        with database.connect() as db:
+        with database.write() as db:
             return library.set_enabled(db, root, name, body.enabled)
     except library.SkillRefused as refused:
         raise _refused(refused) from None
@@ -111,7 +111,7 @@ def enabled(name: str, body: Switch, database: DatabaseDep, root: RootDep) -> Sk
 @router.delete("/{name}", status_code=204)
 def remove(name: str, database: DatabaseDep, root: RootDep) -> Response:
     try:
-        with database.connect() as db:
+        with database.write() as db:
             library.remove(db, root, name)
     except library.SkillRefused as refused:
         raise _refused(refused) from None
