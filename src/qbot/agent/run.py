@@ -242,7 +242,12 @@ async def run_task(
             "recursion_limit": RECURSION_LIMIT,
         }
         stream = agent.astream(  # pyright: ignore[reportUnknownMemberType]
-            await _input(agent, request, config), config=config, stream_mode="updates"
+            await _input(agent, request, config),
+            config=config,
+            stream_mode="updates",
+            # Each step's state is saved before the next begins, so if the agent dies only the
+            # step under way runs again when the Task resumes.
+            durability="sync",
         )
         async for chunk in stream:
             if "__interrupt__" in chunk:

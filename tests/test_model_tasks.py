@@ -245,7 +245,7 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
     class SwitchingMidTask(Script):
         async def turn(self, messages: list[BaseMessage]) -> AIMessage:
             if self.calls == 0:  # While the Task's first run is under way.
-                with database.connect() as db:
+                async with database.transaction() as db:
                     model_settings.save(
                         db,
                         replace(model_settings.load(db), claude_model="claude-haiku-5-5"),

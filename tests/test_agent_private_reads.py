@@ -202,7 +202,7 @@ async def test_qbots_own_subagent_replaces_the_default_general_purpose_one(
 async def test_qbots_subagent_gets_the_skills_and_the_facts_in_the_agents_order(
     gateway: Gateway,
 ) -> None:
-    with gateway.database.connect() as db:
+    async with gateway.database.transaction() as db:
         facts.add(db, FakeClock()(), "Answer in Hebrew")
     await _run(
         gateway,

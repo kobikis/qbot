@@ -47,9 +47,14 @@ arguments after it already ran (qbot#6). Make a write idempotent, or check for w
 - A private read by an outbound tool is held by its operator: it doesn't close that operator's
   other tools.
 
-A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
-call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
-that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
+A tool's `run` gets a `ToolContext`: the Task, the app's database connection, the clock, and
+`add_answer_line` for a line the app shows under the answer. A sync `run` runs in a worker thread
+in a write transaction (`ctx.db`), committed when it returns. An async `run` never holds the write
+lock while it awaits: its `ctx.db` is a read-only snapshot, and it writes in a short
+`async with ctx.database.transaction()` of its own (`qbot.db`).
+
+A tool that writes Owner data only ever proposes, or makes one of the capped
+automatic adds (ADR-0002).
 
 **A tool that needs the Owner's approval** (a Proposal kind: a Fact, a List value change, a
 Skill…) also gets `proposal=ProposalKind(id=, label=, describe=)`:
@@ -81,6 +86,7 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from qbot.db import Database
 from qbot.deps import Clock
 
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -120,11 +126,16 @@ class ToolResult:
 
 @dataclass(frozen=True)
 class ToolContext:
+    """What a tool's `run` gets. A sync `run` runs in a worker thread, and `db` is a write
+    transaction committed when it returns. An async `run` gets `db` as a read-only snapshot, and
+    writes in `async with database.transaction()`, after any slow await (`qbot.db`)."""
+
     task_id: str
     thread_id: str
     db: sqlite3.Connection
     clock: Clock
     add_answer_line: Callable[[str], None]
+    database: Database | None = None
 
 
 type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]

@@ -51,7 +51,7 @@ class TaskModels:
         self._ollama = ollama
 
     async def for_task(self) -> TaskModel:
-        with self._database.connect() as db:
+        with self._database.read() as db:
             current = stored.load(db)
         if current.provider == "anthropic":
             return TaskModel(

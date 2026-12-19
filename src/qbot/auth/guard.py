@@ -78,13 +78,11 @@ def require_session(
     clock: ClockDep,
     token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> None:
-    """Every API route but the login depends on this. It checks on a connection of its own,
-    closed at once: on the route's (`DbDep`), its read would start a snapshot that a write by
-    anyone else (a Task's checkpoint) makes stale, and the route's own write would then fail with
-    "database is locked" (SQLite WAL can't upgrade a stale read transaction)."""
-    with database.connect() as db:
-        signed_in = has_session(db, clock, token)
-    if not signed_in:
+    """Every API route but the login depends on this. It only reads, so it holds no write lock
+    while the route runs (which may be async, and write on its own: `qbot.db`)."""
+    with database.read() as db:
+        valid = has_session(db, clock, token)
+    if not valid:
         raise HTTPException(status_code=401, detail=NOT_SIGNED_IN)
 
 
