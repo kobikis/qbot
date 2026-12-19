@@ -33,6 +33,7 @@ from qbot.deps import get_db
 from qbot.gateway import TOOL_FAILED, TOOL_FAILED_LINE, Gateway
 from qbot.gateway.tools import GatewayTool, ToolContext, ToolInput, ToolRegistry, ToolResult
 from qbot.settings import Settings
+from qbot.tasks import ended
 from support.agents import LinesRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -377,3 +378,56 @@ async def test_a_tool_whose_write_fails_says_so_under_the_answer_and_in_the_log(
     assert "database is locked" in caplog.text
     with gateway.database.read() as db:
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'mine'").fetchone() is None
+
+
+def test_a_task_is_seen_ended_only_once_what_areas_do_at_its_end_is_written(
+    settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Surface delivers when it sees a Task end (its answer, then a Skill offer an area made
+    at its end): what areas write then is there already, or the Surface would miss it, however
+    long another writer keeps the lock just then."""
+
+    def hook(db: sqlite3.Connection, now: Any, task_id: str, status: str) -> None:
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES (?, 'x')", (f"end-{task_id}",))
+
+    def failing_hook(db: sqlite3.Connection, now: Any, task_id: str, status: str) -> None:
+        db.execute("INSERT INTO secrets (name, updated_at) VALUES ('half-done', 'x')")
+        raise RuntimeError("an area's bug")
+
+    monkeypatch.setattr(ended, "_hooks", lambda: [failing_hook, hook])
+    runner = LinesRunner([json.dumps({"type": "answer", "text": "Here."})])
+    with local_client(settings, agent_runner=lambda _: runner) as client:
+        register_owner(client, authenticator)
+        app: Any = client.app
+        database: Database = app.state.database
+        tasks = app.state.tasks
+        notify = tasks._notify
+        others: list[threading.Thread] = []
+
+        def another_writer(got: threading.Event) -> None:
+            with database.connect():
+                got.set()
+                time.sleep(0.4)
+
+        def notify_then_someone_writes(task_id: str) -> None:
+            notify(task_id)
+            with database.read() as db:
+                status = db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if status is not None and status[0] != "working" and not others:
+                got = threading.Event()
+                others.append(threading.Thread(target=another_writer, args=(got,)))
+                others[0].start()
+                got.wait(5)
+
+        tasks._notify = notify_then_someone_writes
+        task_id = client.post("/api/tasks", json={"text": "Hi"}).json()["id"]
+        deadline = time.monotonic() + 10
+        while client.get(f"/api/tasks/{task_id}").json()["status"] == "working":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        with database.read() as db:
+            names = {row[0] for row in db.execute("SELECT name FROM secrets")}
+        others[0].join(5)
+
+    assert f"end-{task_id}" in names
+    assert "half-done" not in names  # A failing hook leaves nothing, and the others still run.
