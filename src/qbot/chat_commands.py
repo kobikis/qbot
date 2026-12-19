@@ -39,6 +39,9 @@ class ChatCommandContext:
     db: sqlite3.Connection
     clock: Clock
     surface: Literal["web", "slack", "telegram"]
+    thread: str | None = None
+    """Where on the Surface the words came from, for what answers there later (a Schedule's
+    runs): "telegram" for the Owner's Telegram chat; None on the web."""
 
 
 @dataclass(frozen=True)
@@ -69,10 +72,11 @@ def run_chat_command(
     clock: Clock,
     text: str,
     surface: Literal["web", "slack", "telegram"] = "web",
+    thread: str | None = None,
 ) -> ChatReply | None:
     """The app's reply when `text` is a chat command; None when it is a request for a Task."""
     with database.connect() as db:
-        context = ChatCommandContext(db=db, clock=clock, surface=surface)
+        context = ChatCommandContext(db=db, clock=clock, surface=surface, thread=thread)
         for command in _commands():
             reply = command(context, text)
             if reply is not None:

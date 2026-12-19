@@ -24,6 +24,8 @@ from qbot.secret_store.keychain import KeychainSecretStore
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentRunner, runner_from_env
 from qbot.tasks.service import TaskService
+from qbot.telegram.api import BotApi, HttpBotApi
+from qbot.telegram.service import TelegramService
 from qbot.timer import Timer, TimerContext, discover_jobs, timer_interval
 from qbot.ui import mount_ui
 
@@ -45,6 +47,7 @@ def create_app(
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
+    telegram_api: BotApi | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -58,6 +61,9 @@ def create_app(
 
     While the app serves, `app.state.timer` ticks every `timer_seconds` (`QBOT_TIMER_SECONDS`, 10)
     and runs every area's timer jobs (`qbot.timer`).
+
+    `app.state.telegram` is the Telegram bot (`qbot.telegram`), started on the token the Keychain
+    holds, if any. Tests pass `telegram_api`, a fake Bot API; otherwise it is Telegram's own.
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -86,13 +92,28 @@ def create_app(
         models=TaskModels(database, ollama),
     )
     tasks.recover_unfinished()
+    http_telegram: HttpBotApi | None = None
+    if telegram_api is None:
+        http_telegram = telegram_api = HttpBotApi()
+    telegram = TelegramService(
+        database=database,
+        clock=now,
+        tasks=tasks,
+        secret_store=store,
+        api=telegram_api,
+        data_dir=settings.data_dir,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         tasks.begin()
+        await telegram.start()
         timer.start()
         yield
         await timer.stop()
+        await telegram.stop()
+        if http_telegram is not None:
+            await http_telegram.aclose()
         await tasks.aclose()
         await ollama.aclose()
 
@@ -104,6 +125,7 @@ def create_app(
     app.state.gateway = gateway
     app.state.tasks = tasks
     app.state.ollama = ollama
+    app.state.telegram = telegram
     timer = Timer(
         discover_jobs(),
         TimerContext(database=database, clock=now, tasks=tasks, state=app.state),
