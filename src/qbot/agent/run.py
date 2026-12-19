@@ -42,6 +42,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.types import Command, Interrupt
 
 from qbot.agent.checkpointer import GatewayCheckpointSaver
+from qbot.agent.facts import FactsMiddleware, load_facts
 from qbot.agent.gateway_client import GatewayClient
 from qbot.agent.message_files import MessageFilesMiddleware, human_message
 from qbot.agent.private_reads import PrivateReadMiddleware
@@ -183,11 +184,18 @@ async def run_task(
         def private_reads() -> PrivateReadMiddleware:
             return PrivateReadMiddleware(read_before=request.read_private, closed=found.closed)
 
+        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11).
+        middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            TodoListMiddleware(),
+            MessageFilesMiddleware(request),
+            cast(AgentMiddleware[Any, Any, Any], private_reads()),
+            FactsMiddleware(await load_facts(gateway)),
+        ]
         agent = create_deep_agent(
             model=model,
             tools=found.tools,
             system_prompt=request.system_prompt,
-            middleware=[TodoListMiddleware(), MessageFilesMiddleware(request), private_reads()],
+            middleware=middleware,
             subagents=[qbot_subagent(private_reads())],
             backend=StateBackend(),
             checkpointer=GatewayCheckpointSaver(gateway),
