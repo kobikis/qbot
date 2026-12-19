@@ -1,0 +1,65 @@
+"""A fake chat model for Proposals: it calls a tool, then answers from what came of it.
+
+It decides from the conversation, not from a script position, so it behaves the same when the
+paused thread resumes in a new run (as after Approve, or after a restart): with no tool result
+yet it makes `calls`; once a tool result is back it answers "Approved: …" or "Rejected: …".
+"""
+
+from collections.abc import Sequence
+from typing import Any, override
+
+from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import Runnable
+
+from qbot.agent.protocol import TaskRequest
+
+
+class ProposingChatModel(BaseChatModel):
+    calls: list[dict[str, Any]]
+
+    @property
+    @override
+    def _llm_type(self) -> str:
+        return "proposing-fake"
+
+    @override
+    def bind_tools(
+        self, tools: Sequence[Any], *, tool_choice: str | None = None, **kwargs: Any
+    ) -> Runnable[Any, AIMessage]:
+        return self
+
+    @override
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        results = [m for m in messages if isinstance(m, ToolMessage)]
+        if not results:
+            message = AIMessage(content="", tool_calls=self.calls)  # pyright: ignore[reportArgumentType]
+        else:
+            words = "; ".join(
+                f"{'Rejected' if m.status == 'error' else 'Approved'}: {m.text}" for m in results
+            )
+            message = AIMessage(content=words)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def send_call(
+    call_id: str = "call-1", to: str = "Dana", text: str = "Running late."
+) -> dict[str, Any]:
+    return {"name": "send_message", "args": {"to": to, "text": text}, "id": call_id}
+
+
+def proposing(*calls: dict[str, Any]):
+    """A model factory: each run gets a fresh model that makes `calls` (one send by default)."""
+
+    def model(_: TaskRequest) -> BaseChatModel:
+        return ProposingChatModel(calls=list(calls) or [send_call()])
+
+    return model

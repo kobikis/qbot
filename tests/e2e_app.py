@@ -6,8 +6,17 @@ Later tickets wire their fakes (fake Slack…) in here.
 
 The agent runs in-process on the scripted fake model (`qbot.agent.fake_model.demo_script`: a
 Plan, then a Markdown answer), through the real gateway, slowly enough for the Chat page's live
-progress to be seen. A spec that needs another script swaps `_model` for one that picks a script by
-the question's words.
+progress to be seen. A Task whose text is `track: name = 612 $` tracks that value instead
+(`support.schedule_agent`). A spec that needs another script adds to `_model`, which picks a
+script by the question's words. The app's timer ticks every second, on the real clock.
+
+A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the test-only
+`send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
+waits in the Inbox, and the answer says what the Owner decided.
+
+A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
+Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
+Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
 
 A question with `THROUGH_GATEWAY` in it runs on the agent's real Claude or Ollama client instead
 (whichever Settings → Model names), through the gateway to a fake Anthropic and a fake Ollama in
@@ -19,26 +28,36 @@ see none listed.
 
 import os
 import shutil
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 
+import support.approval_area
 from qbot.agent.fake_model import demo_model
 from qbot.agent.protocol import TaskRequest
 from qbot.app import create_app
+from qbot.container.docker import DOCKER_NOT_RUNNING
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
-from qbot.tasks.runner import InProcessAgentRunner, ModelFactory, through_gateway
+from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
+from support.proposing_model import ProposingChatModel, send_call
+from support.schedule_agent import track_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
-_model = demo_model(delay=MODEL_DELAY)
+# The timer ticks each second, so a Schedule's run starts within a second of its minute.
+TIMER_SECONDS = 1.0
+_demo = demo_model(delay=MODEL_DELAY)
+SEND = "Send a message:"
 THROUGH_GATEWAY = "[through the gateway]"
 # 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.5.
 FAKE_USAGE = {"input_tokens": 12_000, "output_tokens": 500}
@@ -54,13 +73,42 @@ class E2eSecretStore(MemorySecretStore):
         return value
 
 
-def _models(gateway: Gateway) -> ModelFactory:
-    real = through_gateway(gateway)
+def _model(request: TaskRequest) -> BaseChatModel:
+    if request.text.startswith(SEND):
+        text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
+        return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
+    # `track: name = 612 $` tracks a value (in a Schedule's run).
+    return track_script(request.text, delay=MODEL_DELAY) or _demo(request)
 
-    def model(request: TaskRequest) -> BaseChatModel:
-        return real(request) if THROUGH_GATEWAY in request.text else _model(request)
 
-    return model
+AGENT_DOWN = "(agent down)"
+DOWN_FOR = 6.0
+# How often the app asks whether the agent is back (the service: every 5 seconds).
+RETRY_EVERY = 0.5
+
+
+class E2EAgent:
+    def __init__(self, gateway: Gateway) -> None:
+        real = through_gateway(gateway)
+
+        def model(request: TaskRequest) -> BaseChatModel:
+            return real(request) if THROUGH_GATEWAY in request.text else _model(request)
+
+        self._inner = InProcessAgentRunner(gateway, model)
+        self._down_until = 0.0
+        self._downed: set[str] = set()
+
+    async def prepare(self) -> None:
+        if time.monotonic() < self._down_until:
+            raise AgentUnavailable(DOCKER_NOT_RUNNING)
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        if AGENT_DOWN in request.text and request.task_id not in self._downed:
+            self._downed.add(request.task_id)
+            self._down_until = time.monotonic() + DOWN_FOR
+        await self.prepare()
+        async for line in self._inner.run(request):
+            yield line
 
 
 def create_e2e_app() -> FastAPI:
@@ -69,12 +117,18 @@ def create_e2e_app() -> FastAPI:
         raise SystemExit("The e2e app needs its own QBOT_DATA_DIR.")
     shutil.rmtree(settings.data_dir, ignore_errors=True)
     Path(settings.data_dir).mkdir(parents=True)
-    return create_app(
+    app = create_app(
         settings,
         secret_store=E2eSecretStore(),
-        agent_runner=lambda gateway: InProcessAgentRunner(gateway, _models(gateway)),
+        agent_runner=E2EAgent,
+        gateway_tools=ToolRegistry(
+            [*discover_tools().all(), *discover_tools(support.approval_area).all()]
+        ),
+        timer_seconds=TIMER_SECONDS,
         anthropic=AnthropicUpstream(
             transport=httpx.ASGITransport(FakeAnthropic(usage=FAKE_USAGE).app)
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
     )
+    app.state.tasks.retry_every = RETRY_EVERY
+    return app

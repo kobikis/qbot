@@ -63,5 +63,10 @@ Choose the model in Settings → Model:
 
 A change takes effect on the next Task.
 
+Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA name such as
+`Asia/Jerusalem`); qbot checks for due runs every 10 seconds (`QBOT_TIMER_SECONDS`). The morning digest is
+an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
+Skill.
+
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.

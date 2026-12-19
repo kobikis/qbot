@@ -1,14 +1,17 @@
 import { CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Link, useNavigate } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { showToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { costBreakdown, costLine } from "./cost";
-import { statusLine } from "./progress";
+import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
-import type { Task } from "./tasks";
+import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
 /** Follows a working Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
@@ -16,7 +19,7 @@ function follow(id: string, onTask: (task: Task) => void): () => void {
   source.addEventListener("task", (event) => {
     const task = JSON.parse((event as MessageEvent<string>).data) as Task;
     onTask(task);
-    if (task.status !== "working") source.close();
+    if (!inProgress(task)) source.close();
   });
   // The stream ends when the Task does; on any break, read the Task once more instead of retrying.
   source.onerror = () => {
@@ -45,6 +48,7 @@ export default function ChatPage() {
   const [error, setError] = useState<string>();
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
 
   const update = useCallback((task: Task) => {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
@@ -62,19 +66,19 @@ export default function ChatPage() {
     };
   }, []);
 
-  // Follow each working Task once; a Task that ended needs no stream.
+  // Follow each working or waiting Task once; a Task that ended needs no stream.
   useEffect(() => {
     for (const task of tasks ?? []) {
-      if (task.status === "working" && !followed.current.has(task.id)) {
+      if (inProgress(task) && !followed.current.has(task.id)) {
         followed.current.set(task.id, follow(task.id, update));
-      } else if (task.status !== "working" && followed.current.has(task.id)) {
+      } else if (!inProgress(task) && followed.current.has(task.id)) {
         followed.current.get(task.id)?.();
         followed.current.delete(task.id);
       }
     }
   }, [tasks, update]);
 
-  const working = (tasks ?? []).some((task) => task.status === "working");
+  const working = (tasks ?? []).some(inProgress);
   const now = useNow(working);
 
   async function ask(event?: FormEvent) {
@@ -83,9 +87,15 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const task = await api<Task>("/api/tasks", { body: { text } });
-      setTasks((current) => [...(current ?? []), task]);
+      const sent = await api<Task | CommandReply>("/api/tasks", { body: { text } });
       setText("");
+      // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
+      if (isCommandReply(sent)) {
+        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
+        if (sent.open !== null) void navigate(sent.open);
+        return;
+      }
+      setTasks((current) => [...(current ?? []), sent]);
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {
       setError(problem(caught));
@@ -158,15 +168,33 @@ export default function ChatPage() {
   );
 }
 
+const STATUS_TONE: Record<Task["status"], string> = {
+  queued: "text-muted-foreground",
+  working: "text-muted-foreground",
+  done: "text-muted-foreground",
+  waiting: "text-needs-you",
+  failed: "text-failed",
+};
+
 /** One Task: the Owner's question, its status line and progress, then its answer. */
 function TaskItem({ task, now }: { task: Task; now: number }) {
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
-      <p role="status" data-testid="task-status" className={task.status === "failed" ? "m-0 text-xs text-failed" : "m-0 text-xs text-muted-foreground"}>
+      <p role="status" data-testid="task-status" className={cn("m-0 text-xs", STATUS_TONE[task.status])}>
         {statusLine(task, now)}
       </p>
       <TaskProgress task={task} />
+      {task.status === "waiting" && (
+        <Link to="/inbox" className="w-fit text-sm text-link">
+          Open the Inbox
+        </Link>
+      )}
+      {task.notice !== null && (
+        <p data-testid="task-notice" className="m-0 text-sm text-muted-foreground">
+          {task.notice}
+        </p>
+      )}
       {task.answer !== null && <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />}
       {task.failure !== null && <p className="m-0 text-sm text-failed">{task.failure}</p>}
       {task.lines.length > 0 && (

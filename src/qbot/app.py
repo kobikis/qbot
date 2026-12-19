@@ -24,6 +24,7 @@ from qbot.secret_store.keychain import KeychainSecretStore
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentRunner, runner_from_env
 from qbot.tasks.service import TaskService
+from qbot.timer import Timer, TimerContext, discover_jobs, timer_interval
 from qbot.ui import mount_ui
 
 
@@ -43,6 +44,7 @@ def create_app(
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
+    timer_seconds: float | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -53,6 +55,9 @@ def create_app(
     `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
     is the gateway's ASGI app, which `python -m qbot` serves on its own port (`qbot.serve`).
+
+    While the app serves, `app.state.timer` ticks every `timer_seconds` (`QBOT_TIMER_SECONDS`, 10)
+    and runs every area's timer jobs (`qbot.timer`).
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -80,11 +85,14 @@ def create_app(
         runner=runner,
         models=TaskModels(database, ollama),
     )
-    tasks.fail_unfinished()
+    tasks.recover_unfinished()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        tasks.begin()
+        timer.start()
         yield
+        await timer.stop()
         await tasks.aclose()
         await ollama.aclose()
 
@@ -96,6 +104,12 @@ def create_app(
     app.state.gateway = gateway
     app.state.tasks = tasks
     app.state.ollama = ollama
+    timer = Timer(
+        discover_jobs(),
+        TimerContext(database=database, clock=now, tasks=tasks, state=app.state),
+        interval=timer_seconds if timer_seconds is not None else timer_interval(),
+    )
+    app.state.timer = timer
     app.state.ceremonies = Ceremonies()
     app.middleware("http")(local_only(settings))
     app.add_exception_handler(RequestValidationError, _validation_error)

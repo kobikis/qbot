@@ -9,6 +9,8 @@ summarisation thresholds from it.
 
 from dataclasses import dataclass
 
+from pydantic import TypeAdapter
+
 from qbot.agent.protocol import ModelChoice
 from qbot.db import Database
 from qbot.model import settings as stored
@@ -29,6 +31,18 @@ class TaskModel:
     label: str
     budget_usd: float | None = None
     ollama_base: str | None = None
+
+
+_TASK_MODEL = TypeAdapter(TaskModel)
+
+
+def dump_task_model(model: TaskModel) -> str:
+    """The Task's model as JSON, kept with the Task so its later runs run on it too."""
+    return _TASK_MODEL.dump_json(model).decode()
+
+
+def load_task_model(text: str) -> TaskModel:
+    return _TASK_MODEL.validate_json(text)
 
 
 class TaskModels:

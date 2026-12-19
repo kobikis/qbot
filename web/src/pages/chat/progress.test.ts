@@ -1,11 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { durationText, planCount, statusLine, stepsSummary } from "./progress";
+import { durationText, inProgress, planCount, statusLine, stepsSummary } from "./progress";
 import type { Task } from "./tasks";
 
 const working: Task = {
   id: "t1",
   text: "Plan my day",
   status: "working",
+  notice: null,
   startedAt: "2026-12-18T10:00:00+00:00",
   endedAt: null,
   answer: null,
@@ -34,9 +35,21 @@ describe("a Task's status line", () => {
     expect(planCount(working)).toBeUndefined();
   });
 
+  test("sends the Owner to the Inbox while it waits for an approval", () => {
+    expect(statusLine({ ...working, status: "waiting" }, at("2026-12-18T11:00:00Z"))).toBe("Waiting for your approval in the Inbox");
+  });
+
   test("says how long it took once it ended", () => {
     expect(statusLine({ ...working, status: "done", endedAt: "2026-12-18T10:02:05+00:00" }, at("2026-12-18T11:00:00Z"))).toBe("Done in 2m 05s");
     expect(statusLine({ ...working, status: "failed", endedAt: "2026-12-18T10:00:07+00:00" }, at("2026-12-18T11:00:00Z"))).toBe("Failed after 7s");
+  });
+
+  test("says how long it has waited while the agent is down", () => {
+    const queued: Task = { ...working, status: "queued", notice: "qbot's agent is restarting; I'll answer as soon as it's back." };
+    expect(statusLine(queued, at("2026-12-18T10:00:42Z"))).toBe("Waiting (42s)");
+    expect(inProgress(queued)).toBe(true);
+    expect(inProgress(working)).toBe(true);
+    expect(inProgress({ ...working, status: "done" })).toBe(false);
   });
 
   test("folds the steps into one line when it ends", () => {

@@ -4,19 +4,26 @@ counts what each call used, and stops a Task at its budget."""
 
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
 import pytest
 from deepagents.middleware.summarization import compute_summarization_defaults
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, BaseMessage
 
+from qbot.agent.fake_model import plan_call
 from qbot.agent.model import gateway_model
 from qbot.agent.protocol import ModelChoice, TaskRequest
+from qbot.db import Database
+from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
+from qbot.model import settings as model_settings
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner, through_gateway
 from support import fake_anthropic, fake_ollama
+from support.agents import DyingAgent, Script
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fake_anthropic import FakeAnthropic
@@ -62,7 +69,7 @@ def _run(client: TestClient, text: str = "Does the gateway work?") -> dict[str, 
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         view = client.get(f"/api/tasks/{task['id']}").json()
-        if view["status"] != "working":
+        if view["status"] in {"done", "failed"}:
             return view
         time.sleep(0.02)
     raise AssertionError("The Task didn't end.")
@@ -226,3 +233,42 @@ def test_a_local_model_summarises_before_it_outgrows_its_context() -> None:
     # kept for the answer, and deepagents summarises at a fraction of it.
     assert model.profile == {"max_input_tokens": 24_576, "max_output_tokens": 8_192}
     assert compute_summarization_defaults(model)["trigger"] == ("fraction", 0.85)
+
+
+def test_a_resumed_task_runs_on_the_model_it_started_on(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    """A switch while a Task is under way takes effect on the next Task, not on the rest of that
+    one: its resumed run (after the agent died) is on the model it started on."""
+    database = Database(settings.db_path)
+
+    class SwitchingMidTask(Script):
+        async def turn(self, messages: list[BaseMessage]) -> AIMessage:
+            if self.calls == 0:  # While the Task's first run is under way.
+                with database.connect() as db:
+                    model_settings.save(
+                        db,
+                        replace(model_settings.load(db), claude_model="claude-haiku-5-5"),
+                    )
+            return await super().turn(messages)
+
+    script = SwitchingMidTask(plan_call("p1", ("Look", "in_progress")), "Done.", die_at=(2,))
+    agents: list[DyingAgent] = []
+
+    def runner(gateway: Gateway) -> DyingAgent:
+        agents.append(DyingAgent(gateway, script))
+        return agents[0]
+
+    with local_client(settings, agent_runner=runner) as client:
+        app: Any = client.app
+        app.state.tasks.retry_every = 0.02
+        register_owner(client, authenticator)
+        view = _run(client, "Plan my Lisbon trip")
+        later = _run(client, "And now?")
+
+    first, resumed, next_task = agents[0].requests
+    assert resumed.resume
+    assert first.model.name == resumed.model.name == "claude-sonnet-5-5"
+    assert view["model"] == "Sonnet 5.5"
+    assert next_task.model.name == "claude-haiku-5-5"
+    assert later["model"] == "Haiku 5.5"
