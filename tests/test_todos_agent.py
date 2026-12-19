@@ -73,14 +73,28 @@ def test_adds_a_to_do_and_says_so_under_the_answer(gateway: Gateway) -> None:
 
 
 def test_doesnt_add_again_an_open_to_do_with_the_same_words(gateway: Gateway) -> None:
+    _call(gateway, open_task(gateway, "task-0"), text="Pay the electricity bill")
     grant = open_task(gateway)
-    _call(gateway, grant, text="Pay the electricity bill")
 
     _, text = _call(gateway, grant, text="pay the  Electricity bill.")
 
     assert text == "That's already on the Owner's to-do list (#1), so it wasn't added again."
     assert len(_open(gateway)) == 1
-    assert grant.answer_lines == ["Added 1 to-do.", "1 to-do was already on the list."]
+    assert grant.answer_lines == ["1 to-do was already on the list."]
+
+
+def test_a_call_run_again_in_the_same_task_adds_nothing_more_and_says_nothing_more(
+    gateway: Gateway,
+) -> None:
+    # A Task resumed after the agent stopped re-runs the step that was under way.
+    grant = open_task(gateway)
+    _call(gateway, grant, text="Pay the electricity bill", due="2027-01-15")
+
+    _, text = _call(gateway, grant, text="Pay the electricity bill", due="2027-01-15")
+
+    assert text == "Added to-do #1 to the Owner's list (due 2027-01-15)."
+    assert len(_open(gateway)) == 1
+    assert grant.answer_lines == ["Added 1 to-do (due 2027-01-15)."]
 
 
 @pytest.mark.parametrize(

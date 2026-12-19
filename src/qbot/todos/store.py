@@ -201,18 +201,20 @@ def add(
     return _create(db, now, text=text, due=day, source="owner", surface=surface, task_id=None)
 
 
-QbotOutcome = Literal["added", "already", "full"]
+QbotOutcome = Literal["added", "added before", "already", "full"]
 
 
 def add_from_qbot(
     db: sqlite3.Connection, now: datetime, task_id: str, text: str, due: str | None
 ) -> tuple[QbotOutcome, TodoView | None]:
     """qbot adds one in a Task (its text checked and on one line, `due` a calendar day): added,
-    already on the list (that one is returned), or not, the list being full."""
+    added before by this same Task (a resumed Task re-runs its last step), already on the list
+    (that one is returned), or not, the list being full."""
     _prune(db, now)
     already = _duplicate(db, now, text)
     if already is not None:
-        return "already", find(db, now, str(already))
+        todo = find(db, now, str(already))
+        return ("added before" if todo.taskId == task_id else "already"), todo
     if _open_count(db) >= MAX_OPEN:
         return "full", None
     todo = _create(db, now, text=text, due=due, source="qbot", surface=None, task_id=task_id)

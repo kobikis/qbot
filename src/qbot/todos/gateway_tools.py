@@ -1,6 +1,7 @@
 """`add_todo`: qbot adds an action item to the Owner's to-do list (qbot#13). One of the capped
 automatic adds (ADR-0002): 200 characters, 10 per Task, 200 open, deduped over 7 days. The answer
-gets a line saying what happened ("Added 1 to-do (due 2027-01-15).")."""
+gets a line saying what happened ("Added 1 to-do (due 2027-01-15)."). Safe to run twice: the
+same words again in the same Task add nothing and say nothing more."""
 
 from typing import Annotated
 
@@ -48,7 +49,8 @@ def _add(ctx: ToolContext, args: AddTodo) -> ToolResult:
             "Tell the Owner."
         )
     due = "" if todo.due is None else f" (due {todo.due})"
-    ctx.add_answer_line(f"Added 1 to-do{due}.")
+    if outcome == "added":
+        ctx.add_answer_line(f"Added 1 to-do{due}.")
     return ToolResult(text=f"Added to-do #{todo.number} to the Owner's list{due}.")
 
 

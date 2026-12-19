@@ -10,6 +10,8 @@ import support.tool_area
 from qbot.gateway import Gateway
 from qbot.gateway.tools import (
     GatewayTool,
+    ProposalKind,
+    ProposalText,
     ToolContext,
     ToolDefinitionError,
     ToolInput,
@@ -122,6 +124,10 @@ def _run(_: ToolContext, __: Any) -> ToolResult:
     return ToolResult(text="")
 
 
+def _describe(_: ToolContext, args: Any) -> ProposalText:
+    return ProposalText(title="Echo", detail=str(args))
+
+
 @pytest.mark.parametrize(
     ("changes", "words"),
     [
@@ -130,6 +136,8 @@ def _run(_: ToolContext, __: Any) -> ToolResult:
         ({"max_calls_per_task": 0}, "max_calls_per_task"),
         ({"max_calls_per_task": 1000}, "max_calls_per_task"),
         ({"step": " "}, "a description and a step"),
+        ({"proposal": ProposalKind(id="Fact!", label="Fact", describe=_describe)}, "proposal"),
+        ({"proposal": ProposalKind(id="fact", label=" ", describe=_describe)}, "proposal"),
     ],
 )
 def test_an_unsafe_tool_definition_stops_qbot_starting(changes: dict[str, Any], words: str) -> None:
@@ -156,3 +164,34 @@ def test_two_tools_cant_share_a_name() -> None:
     )
     with pytest.raises(ToolDefinitionError, match="Two gateway tools are named echo"):
         ToolRegistry([tool, tool])
+
+
+def _proposing(name: str, label: str) -> GatewayTool[Any]:
+    return GatewayTool(
+        name=name,
+        description="Echo, once the Owner approves.",
+        step="Proposing an echo",
+        input=_Fine,
+        run=_run,
+        max_calls_per_task=5,
+        proposal=ProposalKind(id="echo", label=label, describe=_describe),
+    )
+
+
+def test_a_tool_marked_for_approval_tells_the_agent_to_pause_before_it() -> None:
+    plain = GatewayTool(
+        name="echo",
+        description="Echo.",
+        step="Echoing",
+        input=_Fine,
+        run=_run,
+        max_calls_per_task=5,
+    )
+    assert plain.spec()["approval"] is False
+    assert _proposing("echo_later", "Echo").spec()["approval"] is True
+
+
+def test_tools_sharing_a_proposal_kind_share_its_label() -> None:
+    ToolRegistry([_proposing("echo_a", "Echo"), _proposing("echo_b", "Echo")])
+    with pytest.raises(ToolDefinitionError, match="Proposal kind echo has two labels"):
+        ToolRegistry([_proposing("echo_a", "Echo"), _proposing("echo_b", "Shout")])
