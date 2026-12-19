@@ -16,7 +16,7 @@ You talk to it in its web UI, in Slack and in Telegram.
 |---|---|
 | **qbot app** (trusted) | One Python (FastAPI) process run by launchd. It holds the UI, the API, Slack, Telegram, schedules and watches, the Inbox, the SQLite database with all Owner data, the Keychain secrets, and the gateway |
 | **qbot agent** (untrusted) | A Docker container running [LangChain deepagents](https://github.com/langchain-ai/deepagents) and qbot's tools. It holds no secrets and no data, and its only route out is the gateway |
-| **UI** | React + TypeScript (Vite), served by the app on `127.0.0.1:3100`, signed in with a passkey |
+| **UI** | React + TypeScript (Vite), served by the app on `127.0.0.1:3100` and used at http://localhost:3100, signed in with a passkey |
 
 Why it's shaped this way: `docs/adr/`. The words it uses: `GLOSSARY.md`.
 
@@ -30,4 +30,19 @@ make dev     # FastAPI with reload, plus Vite with hot reload proxying /api to i
 make check   # ruff, pyright, tsc, pytest, Vitest and Playwright: run before every PR
 ```
 
-`make help` lists every target.
+`make dev` keeps its database in `.dev-data/`; open http://localhost:5173. `make help` lists every target.
+
+## Run it on your Mac
+
+```sh
+make install-service   # builds the UI, then writes and loads the launchd agent local.qbot
+make restart           # restarts it
+make logs              # follows its log (~/Library/Logs/qbot/service.log)
+```
+
+Open http://localhost:3100. On the first visit, register a passkey (Touch ID) and save the recovery code it
+shows once. The code signs you in once if you lose the passkey; it then removes your passkeys, gives you a
+new code and asks you to register a new passkey. Sessions last 30 days and only work from this Mac.
+
+Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
+Secrets go to the Keychain under the service `qbot`, and are never shown again.

@@ -1,65 +1,131 @@
 /*
- * The UI's design tokens, in shadcn/ui's names. Components use them through Tailwind
- * (`bg-card`, `text-muted-foreground`…), never raw hex. Dark first, light from the system
- * setting. These are software-factory's core colours; the app shell (#3) ports the rest of its
- * look (the theme override, fonts, type scale).
+ * The UI's design tokens, ported from software-factory's apps/web (its theme.css): the one place
+ * colours, type, radii and spacing are defined. Dark first; a matching light set follows
+ * `prefers-color-scheme`, and `<html data-theme="dark|light">` (the Owner's choice in Settings →
+ * Appearance, see src/lib/theme.ts) wins over the system.
+ *
+ * Components use the tokens through Tailwind (`bg-card`, `text-muted-foreground`, `text-done`,
+ * `font-mono`, `text-sm`, `rounded-lg`…), never raw hex.
  */
 @import "tailwindcss";
 
-@custom-variant dark (@media (prefers-color-scheme: dark));
-
-:root {
-  color-scheme: dark;
-  --radius: 8px;
-  --background: #0a0a0b;
-  --foreground: #ededef;
-  --card: #111114;
-  --card-foreground: #ededef;
-  --popover: #131316;
-  --popover-foreground: #ededef;
-  --primary: #7c8cff;
-  --primary-foreground: #0a0a0b;
-  --secondary: #1d1d22;
-  --secondary-foreground: #ededef;
-  --muted: #1d1d22;
-  --muted-foreground: #9a9aa3;
-  --accent: #1d1d22;
-  --accent-foreground: #ededef;
-  --destructive: #f85149;
-  --border: #26262b;
-  --border-subtle: #1e1e23;
-  --input: #33333a;
-  --ring: #7c8cff;
+/* `dark:` follows the same choice as the tokens: the override, else the system. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
 }
 
+/* Dark: the default. index.html's theme-color metas copy both --background values. */
+:root {
+  color-scheme: dark;
+  --background: #0a0a0b;
+  --sidebar: #0f0f11;
+  --card: #111114;
+  --popover: #131316;
+  --secondary: #1d1d22;
+  --accent: #1d1d22;
+  --muted: #1d1d22;
+  --border-subtle: #1e1e23;
+  --border: #26262b;
+  --input: #33333a;
+  --foreground: #ededef;
+  --card-foreground: #ededef;
+  --popover-foreground: #ededef;
+  --secondary-foreground: #ededef;
+  --accent-foreground: #ededef;
+  --sidebar-foreground: #b4b4bc;
+  --muted-foreground: #9a9aa3;
+  --primary: #7c8cff;
+  --primary-foreground: #0a0a0b;
+  --link: #aeb8ff;
+  --ring: #7c8cff;
+  /* States. Each also has its own icon and wording; colour is never the only cue. */
+  --needs-you: #f5a524;
+  --working: #5b9dff;
+  --done: #3fb950;
+  --failed: #f85149;
+  --on-state: #0a0a0b;
+  --destructive: #f85149;
+}
+
+/*
+ * Light: the same tokens, for a light system setting with no override, or the light override.
+ * CSS can't share one block between the two selectors, so the set is written twice: change both.
+ */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     color-scheme: light;
     --background: #fafafb;
-    --foreground: #18181b;
+    --sidebar: #f3f3f5;
     --card: #ffffff;
-    --card-foreground: #18181b;
     --popover: #ffffff;
+    --secondary: #e9e9ee;
+    --accent: #e9e9ee;
+    --muted: #e9e9ee;
+    --border-subtle: #ebebef;
+    --border: #dcdce2;
+    --input: #c9c9d1;
+    --foreground: #18181b;
+    --card-foreground: #18181b;
     --popover-foreground: #18181b;
+    --secondary-foreground: #18181b;
+    --accent-foreground: #18181b;
+    --sidebar-foreground: #3f3f46;
+    --muted-foreground: #5c5c66;
     --primary: #4a55d6;
     --primary-foreground: #ffffff;
-    --secondary: #e9e9ee;
-    --secondary-foreground: #18181b;
-    --muted: #e9e9ee;
-    --muted-foreground: #5c5c66;
-    --accent: #e9e9ee;
-    --accent-foreground: #18181b;
-    --destructive: #c9302c;
-    --border: #dcdce2;
-    --border-subtle: #ebebef;
-    --input: #c9c9d1;
+    --link: #3b46c4;
     --ring: #4a55d6;
+    --needs-you: #9a5700;
+    --working: #1f63d1;
+    --done: #1a7f37;
+    --failed: #c22d29;
+    --on-state: #ffffff;
+    --destructive: #c9302c;
   }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: #fafafb;
+  --sidebar: #f3f3f5;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --secondary: #e9e9ee;
+  --accent: #e9e9ee;
+  --muted: #e9e9ee;
+  --border-subtle: #ebebef;
+  --border: #dcdce2;
+  --input: #c9c9d1;
+  --foreground: #18181b;
+  --card-foreground: #18181b;
+  --popover-foreground: #18181b;
+  --secondary-foreground: #18181b;
+  --accent-foreground: #18181b;
+  --sidebar-foreground: #3f3f46;
+  --muted-foreground: #5c5c66;
+  --primary: #4a55d6;
+  --primary-foreground: #ffffff;
+  --link: #3b46c4;
+  --ring: #4a55d6;
+  --needs-you: #9a5700;
+  --working: #1f63d1;
+  --done: #1a7f37;
+  --failed: #c22d29;
+  --on-state: #ffffff;
+  --destructive: #c9302c;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -77,17 +143,63 @@
   --color-border-subtle: var(--border-subtle);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-link: var(--link);
+  --color-needs-you: var(--needs-you);
+  --color-working: var(--working);
+  --color-done: var(--done);
+  --color-failed: var(--failed);
+  --color-on-state: var(--on-state);
+
+  /* Inter for text, JetBrains Mono for names, codes and ids (self-hosted, imported in main.tsx). */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Type scale: dense, 13–14px body. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 14px;
+  --text-base--line-height: 22px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 18px;
+  --text-xl--line-height: 26px;
+  --text-2xl: 22px;
+  --text-2xl--line-height: 30px;
+
+  /* Radii: 8px controls, 10px cards. */
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-xl: 10px;
+
+  /* Spacing: Tailwind's 4px step, plus the shell's own measures. */
+  --spacing: 4px;
+  --spacing-sidebar: 240px;
+  --spacing-gutter: 28px;
+}
+
+:root {
+  --radius: 8px;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    @apply bg-background;
+  }
   body {
-    @apply bg-background text-sm text-foreground antialiased;
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+  kbd {
+    @apply font-mono text-2xs;
   }
 }

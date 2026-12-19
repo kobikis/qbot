@@ -21,6 +21,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
+- Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
 
 ## Rules
 
@@ -28,7 +29,8 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
   - The agent container never gets a secret or a mount of Owner data.
   - Everything the model writes is parsed strictly, capped and shown as plain text.
   - Nothing the model proposes takes effect without the Owner.
-- **Never put secrets in the repo, an env file, a log line or a test.** Secrets live in the macOS Keychain. Never run `security` against the Keychain from an agent, and never print a token value.
+- **Never put secrets in the repo, an env file, a log line or a test.** Secrets live in the macOS Keychain, through `qbot.secret_store.SecretStore` (a fake in tests). Never run `security` against the Keychain from an agent, and never print a token value.
+- **Only the login is public.** Every `/api` route needs the Owner's session; `tests/test_auth.py` fails if a new one doesn't. Never add a way to skip the passkey check outside `tests/`.
 - **Default tests use fakes only:** a scripted chat model, and fake Slack, Telegram, GitHub, MCP and Ollama. Contract tests against real services are opt-in and run by the Owner.
 - **Exact pins** for every dependency, Python and npm, and for deepagents, langchain and langgraph above all (ADR-0003). Upgrade them only in a ticket of their own. No Dependabot or Renovate. uv and npm skip releases under 3 days old (`exclude-newer` in `pyproject.toml`, `web/.npmrc`), and npm runs no install scripts.
 - **Run `make check` before every PR.** It covers ruff, pyright, pytest, Vitest and Playwright.
