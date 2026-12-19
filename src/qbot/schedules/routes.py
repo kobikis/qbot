@@ -13,6 +13,7 @@ from qbot.deps import ClockDep, DbDep
 from qbot.schedules import service
 from qbot.schedules.rules import ScheduleError, check_rule, check_skip_check
 from qbot.schedules.service import NoSuchSchedule, ScheduleView
+from qbot.time_zone import owner_time_zone
 
 router = APIRouter(prefix="/schedules")
 
@@ -47,7 +48,7 @@ def _refusals() -> Generator[None]:
 
 @router.get("")
 def schedules(db: DbDep) -> ScheduleList:
-    return ScheduleList(timeZone=service.owner_time_zone(), schedules=service.views(db))
+    return ScheduleList(timeZone=owner_time_zone(), schedules=service.views(db))
 
 
 @router.post("", status_code=201)
@@ -56,7 +57,7 @@ def make(body: ScheduleFields, db: DbDep, clock: ClockDep) -> ScheduleView:
         made = service.create(
             db,
             clock(),
-            service.owner_time_zone(),
+            owner_time_zone(),
             text=service.check_text(body.text),
             rule=check_rule(body.rule),
             skip_if=check_skip_check(body.skipIf),

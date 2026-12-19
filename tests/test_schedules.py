@@ -15,9 +15,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from qbot.mcp.service import McpNetwork
-from qbot.schedules.service import owner_time_zone
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
+from qbot.time_zone import owner_time_zone
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fake_mcp import FakeMcp, tool

@@ -4,7 +4,7 @@ The Owner adds one on any Surface; qbot adds one with its `add_todo` tool (cappe
 Only the Owner marks one done, snoozes it until tomorrow or next week, or deletes it. An open one
 with the same words from the last 7 days isn't added again; a done one is forgotten 7 days after.
 Every function takes a connection and the clock's `now`; days are in the Owner's time zone
-(`qbot.todos.words.owner_zone`). Slack and Telegram call these too. One that writes
+(`qbot.time_zone`). Slack and Telegram call these too. One that writes
 begins with a write (it forgets old done to-dos), so it waits for another writer rather than
 failing; a route runs it in `qbot.deps.writing`. Reading the list writes nothing.
 """
@@ -19,7 +19,8 @@ from typing import Literal
 from pydantic import BaseModel
 
 from qbot.deps import timestamp
-from qbot.todos.words import due_day, local_date, owner_zone
+from qbot.time_zone import owner_zone
+from qbot.todos.words import due_day, local_date
 
 TEXT_LIMIT = 200
 MAX_OPEN = 200

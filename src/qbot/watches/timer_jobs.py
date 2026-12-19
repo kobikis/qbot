@@ -8,9 +8,9 @@ watch starts then queues until the agent is back, like any other (`qbot.tasks.se
 
 import sqlite3
 
-from qbot.schedules.service import owner_time_zone
 from qbot.surfaces import places
 from qbot.tasks import external_reads
+from qbot.time_zone import owner_time_zone
 from qbot.timer import TimerContext, TimerJob
 from qbot.watches import checks, service
 from qbot.watches.service import Firing, Watch
