@@ -43,6 +43,7 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fact_scripts import fact_script
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
+from support.recall_model import recall_or
 from support.schedule_agent import track_script
 from support.todo_scripts import todo_script
 
@@ -50,7 +51,8 @@ from support.todo_scripts import todo_script
 MODEL_DELAY = 0.8
 # The timer ticks each second, so a Schedule's run starts within a second of its minute.
 TIMER_SECONDS = 1.0
-_demo = demo_model(delay=MODEL_DELAY)
+# "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
+_demo = recall_or(demo_model(delay=MODEL_DELAY))
 SEND = "Send a message:"
 
 

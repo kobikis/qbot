@@ -29,7 +29,7 @@ A Note with a name and items in place of text. An item is either plain text the 
 _Avoid_: Checklist, table
 
 **Attachment**:
-An image, audio or video file on a Note or on a message to qbot.
+An image, audio or video file on a Note or on a message to qbot. One on a message reaches only that message's Task.
 _Avoid_: Upload, media
 
 **Fact**:
