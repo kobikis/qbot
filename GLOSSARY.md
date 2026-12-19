@@ -29,11 +29,11 @@ A Note with a name and items in place of text. An item is either plain text the 
 _Avoid_: Checklist, table
 
 **Attachment**:
-An image, audio or video file on a Note or on a message to qbot.
+An image, audio or video file on a Note or on a message to qbot. One on a message reaches only that message's Task.
 _Avoid_: Upload, media
 
 **Fact**:
-A short fact or standing instruction the Owner writes, which qbot gets with every Task.
+A short fact or standing instruction the Owner writes ("my manager is Dana", "answer in Hebrew"), which qbot gets with every Task, at the end of its instructions and in the Owner's order. At most 50, 300 characters each. Only the Owner adds one; qbot may propose one, kept only if the Owner taps Remember in the Inbox. An edit shows in the very next Task, in the same Conversation too. It isn't a private read: it is the Owner's own instruction and can end up in web searches and MCP calls, so secrets belong in a Note instead.
 _Avoid_: Memory, preference, profile
 
 **To-do**:
@@ -41,8 +41,12 @@ Something the Owner has to do, on the Owner's to-do list, sometimes with a due d
 _Avoid_: Task, reminder, action item
 
 **Schedule**:
-A Task the Owner set to run once or on a repeating rule.
+A Task the Owner set to run once or on a repeating rule, in the Owner's time zone. The morning digest is a Schedule like any other.
 _Avoid_: Cron job, routine, reminder
+
+**Tracked value**:
+A number a Schedule follows from run to run, such as a fare, each run adding that day's value.
+_Avoid_: Metric, KPI, series
 
 **Watch**:
 A rule the Owner approved that checks a source (mail, GitHub, calendar) and either tells the Owner or starts a Task when something new appears.
@@ -75,3 +79,23 @@ _Avoid_: Queue, approvals list, notifications
 **Proposal**:
 Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule asked for in chat, a Skill, a call to an Ask tool, or a changed list value.
 _Avoid_: Request, suggestion, pending action
+
+**Private read**:
+qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. After one, tools that could carry what was read to someone else are closed for the rest of the Task.
+_Avoid_: Taint, sensitive read
+
+**Operator**:
+Whoever runs the server an app's tools talk to, such as Google for both Gmail and Calendar. A private read from one app doesn't close the tools of another app with the same operator.
+_Avoid_: Provider, vendor, host
+
+**Connection**:
+An app the Owner lets qbot use through its MCP server, added in Settings → Connections with its own sign-in. Removing one forgets its sign-in.
+_Avoid_: Integration, plugin, hub
+
+**Off / Ask / On**:
+What qbot may do with one tool of a Connection: not see it, propose each call in the Inbox, or call it without asking. Every tool starts at Ask, and one the server changed or added waits for the Owner's review before qbot uses it again.
+_Avoid_: Disabled / approval / enabled, permission level
+
+**Read / Action**:
+A read only looks things up, as the app itself says of the tool; every other tool is an action, which can send, change or delete. The Owner may relabel a tool. An action goes On only past a warning.
+_Avoid_: Safe tool, write tool

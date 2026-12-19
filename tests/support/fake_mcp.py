@@ -1,0 +1,270 @@
+"""A fake MCP server with its own OAuth authorization server, for tests and the e2e app. Never a
+real one (CLAUDE.md: default tests use fakes only).
+
+One `FakeMcp` serves every host name it is reached at (from the Host header, or the first path
+segment under `/fake-mcp/` when a browser comes to its consent page in e2e):
+- `POST /mcp`: MCP's Streamable HTTP, JSON or (`sse=True`) SSE answers: `initialize`,
+  `notifications/initialized`, `tools/list` (`tools`, changeable at any time), `tools/call`
+  (recorded in `calls`, answered "<tool> got <arguments>", or by `answers[tool](arguments)`: the
+  call's whole result, e.g. `{"structuredContent": …}`, as Gmail's and Calendar's servers answer).
+  Signed in by `auth`: "none", "token" (the header `token_header` must hold `token`) or "oauth"
+  (a bearer access token it issued).
+- OAuth: `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server`,
+  `POST /register` (dynamic registration, unless `registration=False`), `GET /authorize` (consents
+  at once: a redirect back with a code, or `error=access_denied` when `deny`), `POST /token`
+  (the code with its PKCE verifier, or a refresh token; `rotate` hands out a new refresh token).
+"""
+
+import base64
+import hashlib
+import json
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs, urlencode
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
+
+
+def tool(
+    name: str,
+    description: str = "",
+    *,
+    read: bool = False,
+    properties: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A tool as an MCP server lists it."""
+    listed: dict[str, Any] = {
+        "name": name,
+        "description": description or f"The fake's {name}.",
+        "inputSchema": {
+            "type": "object",
+            "properties": properties if properties is not None else {"query": {"type": "string"}},
+        },
+    }
+    if read:
+        listed["annotations"] = {"readOnlyHint": True}
+    return listed
+
+
+def default_tools() -> list[dict[str, Any]]:
+    return [
+        tool("search_tasks", "Searches the tasks.", read=True),
+        tool("create_task", "Creates a task.", properties={"title": {"type": "string"}}),
+    ]
+
+
+@dataclass
+class Call:
+    host: str
+    tool: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class FakeMcp:
+    tools: list[dict[str, Any]] = field(default_factory=default_tools)
+    auth: str = "oauth"
+    token: str = "fake-header-token"  # noqa: S105 - a fake's, for tests
+    token_header: str = "authorization"  # noqa: S105
+    sse: bool = False
+    registration: bool = True
+    deny: bool = False
+    rotate: bool = False
+    calls: list[Call] = field(default_factory=list[Call])
+    answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=dict[str, Callable[[dict[str, Any]], dict[str, Any]]]
+    )
+    # What the token endpoint and the server saw, for tests.
+    access_tokens: set[str] = field(default_factory=set[str])
+    refresh_tokens: set[str] = field(default_factory=set[str])
+    clients: dict[str, str] = field(default_factory=dict[str, str])
+    codes: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    refreshes: int = 0
+
+    def __post_init__(self) -> None:
+        self._app = Starlette(
+            routes=[
+                Route("/mcp", self._mcp, methods=["POST", "DELETE", "GET"]),
+                Route("/.well-known/oauth-protected-resource", self._resource),
+                Route("/.well-known/oauth-protected-resource/mcp", self._resource),
+                Route("/.well-known/oauth-authorization-server", self._issuer),
+                Route("/register", self._register, methods=["POST"]),
+                Route("/authorize", self._authorize),
+                Route("/token", self._token, methods=["POST"]),
+            ]
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"].startswith("/fake-mcp/"):
+            # The browser's way in (e2e): /fake-mcp/<host>/<path>.
+            _, _, rest = scope["path"].partition("/fake-mcp/")
+            host, _, path = rest.partition("/")
+            headers = [(k, v) for k, v in scope["headers"] if k != b"host"]
+            scope = {**scope, "path": "/" + path, "headers": [*headers, (b"host", host.encode())]}
+        await self._app(scope, receive, send)
+
+    def revoke_access(self) -> None:
+        """Every access token stops working (a refresh still works)."""
+        self.access_tokens.clear()
+
+    def revoke_refresh(self) -> None:
+        self.refresh_tokens.clear()
+
+    # --- MCP ---
+
+    def _signed_in(self, request: Request) -> bool:
+        if self.auth == "none":
+            return True
+        given = request.headers.get(self.token_header, "")
+        if self.auth == "token":
+            bearer = self.token_header.lower() == "authorization"
+            expected = f"Bearer {self.token}" if bearer else self.token
+            return given == expected
+        scheme, _, value = given.partition(" ")
+        return scheme.lower() == "bearer" and value in self.access_tokens
+
+    async def _mcp(self, request: Request) -> Response:
+        if not self._signed_in(request):
+            return Response(status_code=401, headers={"www-authenticate": "Bearer"})
+        if request.method != "POST":
+            return Response(status_code=200)
+        message: dict[str, Any] = json.loads(await request.body())
+        method = message.get("method")
+        if "id" not in message:
+            return Response(status_code=202)
+        headers: dict[str, str] = {}
+        if method == "initialize":
+            result: Any = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake-mcp", "version": "1"},
+            }
+            headers["mcp-session-id"] = "fake-session"
+        elif method == "tools/list":
+            result = {"tools": self.tools}
+        elif method == "tools/call":
+            params: dict[str, Any] = message["params"]
+            name = str(params["name"])
+            arguments: dict[str, Any] = params.get("arguments", {})
+            self.calls.append(Call(request.headers.get("host", ""), name, arguments))
+            text = f"{name} got {json.dumps(arguments, sort_keys=True)}"
+            result = {"content": [{"type": "text", "text": text}, {"type": "image", "data": "x"}]}
+            if name in self.answers:
+                result = self.answers[name](arguments)
+        else:
+            answer = {"jsonrpc": "2.0", "id": message["id"], "error": {"message": "unknown"}}
+            return JSONResponse(answer)
+        answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
+        if self.sse:
+            ping: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": {},
+            }
+            body = f"event: message\ndata: {json.dumps(ping)}\n\ndata: {json.dumps(answer)}\n\n"
+            return Response(body, media_type="text/event-stream", headers=headers)
+        return JSONResponse(answer, headers=headers)
+
+    # --- OAuth ---
+
+    def _base(self, request: Request) -> str:
+        return f"https://{request.headers.get('host', '')}"
+
+    async def _resource(self, request: Request) -> Response:
+        if self.auth != "oauth":
+            return Response(status_code=404)
+        base = self._base(request)
+        return JSONResponse(
+            {
+                "resource": f"{base}/mcp",
+                "authorization_servers": [base],
+                "scopes_supported": ["tasks"],
+            }
+        )
+
+    async def _issuer(self, request: Request) -> Response:
+        base = self._base(request)
+        metadata: dict[str, Any] = {
+            "issuer": base,
+            "authorization_endpoint": f"{base}/authorize",
+            "token_endpoint": f"{base}/token",
+            "code_challenge_methods_supported": ["S256"],
+            "scopes_supported": ["tasks", "offline_access"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+        }
+        if self.registration:
+            metadata["registration_endpoint"] = f"{base}/register"
+        return JSONResponse(metadata)
+
+    async def _register(self, request: Request) -> Response:
+        body: dict[str, Any] = json.loads(await request.body())
+        client_id = "client-" + secrets.token_hex(4)
+        self.clients[client_id] = str(body["redirect_uris"][0])
+        return JSONResponse({"client_id": client_id}, status_code=201)
+
+    async def _authorize(self, request: Request) -> Response:
+        query = request.query_params
+        redirect = query["redirect_uri"]
+        if self.deny:
+            back = {"error": "access_denied", "state": query["state"]}
+            return RedirectResponse(f"{redirect}?{urlencode(back)}", status_code=302)
+        code = "code-" + secrets.token_hex(8)
+        self.codes[code] = {
+            "client_id": query["client_id"],
+            "challenge": query["code_challenge"],
+            "redirect_uri": redirect,
+            "resource": query["resource"],
+        }
+        back = {"code": code, "state": query["state"], "iss": self._base(request)}
+        return RedirectResponse(f"{redirect}?{urlencode(back)}", status_code=302)
+
+    def _tokens(self, refresh: str | None = None) -> dict[str, Any]:
+        access = "access-" + secrets.token_hex(8)
+        self.access_tokens.add(access)
+        answer: dict[str, Any] = {
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+        if refresh is not None:
+            answer["refresh_token"] = refresh
+        return answer
+
+    async def _token(self, request: Request) -> Response:
+        form = {k: v[0] for k, v in parse_qs((await request.body()).decode()).items()}
+        if form.get("grant_type") == "authorization_code":
+            issued = self.codes.pop(form.get("code", ""), None)
+            verifier = form.get("code_verifier", "")
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                .decode()
+                .rstrip("=")
+            )
+            if (
+                issued is None
+                or issued["challenge"] != challenge
+                or issued["redirect_uri"] != form.get("redirect_uri")
+                or issued["client_id"] != form.get("client_id")
+            ):
+                return JSONResponse({"error": "invalid_grant"}, status_code=400)
+            refresh = "refresh-" + secrets.token_hex(8)
+            self.refresh_tokens.add(refresh)
+            return JSONResponse(self._tokens(refresh))
+        if form.get("grant_type") == "refresh_token":
+            given = form.get("refresh_token", "")
+            if given not in self.refresh_tokens:
+                return JSONResponse({"error": "invalid_grant"}, status_code=400)
+            self.refreshes += 1
+            if self.rotate:
+                self.refresh_tokens.discard(given)
+                rotated = "refresh-" + secrets.token_hex(8)
+                self.refresh_tokens.add(rotated)
+                return JSONResponse(self._tokens(rotated))
+            return JSONResponse(self._tokens())
+        return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)

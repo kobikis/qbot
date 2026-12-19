@@ -1,0 +1,44 @@
+"""Which agent code an image holds: `make agent-image` labels the image with `agent_code_hash()`
+(`python -m qbot.container.code_hash` prints it), and the app compares that label with the hash
+of its own copy before each Task, refusing a stale image. One function for both, so they agree.
+"""
+
+import hashlib
+from pathlib import Path
+
+from qbot.settings import REPO_ROOT
+
+CODE_LABEL = "qbot.agent-code"
+
+# What docker/agent.Dockerfile copies in: these files, and every file under these folders.
+IMAGE_FILES = (
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "docker/agent.Dockerfile",
+    "src/qbot/__init__.py",
+)
+IMAGE_FOLDERS = ("src/qbot/agent",)
+
+
+def image_files(root: Path = REPO_ROOT) -> list[str]:
+    """The image's files, relative to the repo with `/`, sorted. Bytecode caches are left out."""
+    files: set[str] = set(IMAGE_FILES)
+    for folder in IMAGE_FOLDERS:
+        for path in (root / folder).rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                files.add(path.relative_to(root).as_posix())
+    return sorted(files)
+
+
+def agent_code_hash(root: Path = REPO_ROOT) -> str:
+    """A SHA-256 over each image file's path and contents: the same files, the same hash."""
+    digest = hashlib.sha256()
+    for name in image_files(root):
+        contents = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        digest.update(f"{name}\0{contents}\n".encode())
+    return digest.hexdigest()
+
+
+if __name__ == "__main__":
+    print(agent_code_hash())

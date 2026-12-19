@@ -1,0 +1,291 @@
+"""MCP connections in the app's database (migration `0008_mcp_connections.sql`). Plain functions
+on a connection in a transaction; `qbot.mcp.service` decides what to write.
+
+A tool's **review state** compares what the server lists now (`listed`) with what the Owner last
+reviewed (`pinned`):
+- `None`: the same, so qbot may use it (at its switch);
+- `"new"`: never reviewed (the server added it after the first listing);
+- `"changed"`: the server lists it differently from what the Owner reviewed;
+- `"gone"`: the server no longer lists it.
+A tool qbot may not use until the Owner reviews it is never offered to the agent.
+"""
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Literal, cast
+
+from qbot.mcp.definitions import Definition, Kind, Switch, from_json, stored
+
+type Review = Literal["new", "changed", "gone"]
+type SignIn = Literal["none", "header-token", "oauth"]
+
+
+@dataclass(frozen=True)
+class Tool:
+    connection: str
+    name: str
+    switch: Switch
+    label: Kind | None
+    listed: Definition | None
+    pinned: Definition | None
+
+    @property
+    def review(self) -> Review | None:
+        if self.listed is None:
+            return "gone"
+        if self.pinned is None:
+            return "new"
+        if stored(self.pinned) != stored(self.listed):
+            return "changed"
+        return None
+
+    @property
+    def shown(self) -> Definition:
+        """The definition the card shows: as listed, or as pinned once it's gone."""
+        found = self.listed or self.pinned
+        if found is None:  # take_listing never keeps a row with neither.
+            raise ValueError(f"{self.name} has no definition.")
+        return found
+
+    @property
+    def kind(self) -> Kind:
+        return self.label if self.label is not None else self.shown.kind
+
+
+@dataclass(frozen=True)
+class Connection:
+    name: str
+    server_id: str
+    url: str
+    sign_in: SignIn
+    header: str | None
+    may_receive_reads: bool
+    listed_at: str | None
+    problem: str | None
+    oauth_issuer: str | None
+    signed_in_at: str | None
+    sign_in_problem: str | None
+    added_at: str
+    tools: tuple[Tool, ...]
+
+    @property
+    def signed_in(self) -> bool:
+        return self.sign_in != "oauth" or self.signed_in_at is not None
+
+
+def _tool(row: sqlite3.Row) -> Tool:
+    return Tool(
+        connection=row["connection"],
+        name=row["name"],
+        switch=cast(Switch, row["switch"]),
+        label=cast(Kind | None, row["kind"]),
+        listed=None if row["listed"] is None else from_json(row["listed"]),
+        pinned=None if row["pinned"] is None else from_json(row["pinned"]),
+    )
+
+
+def connections(db: sqlite3.Connection) -> list[Connection]:
+    """Every connection, in the order the Owner added them, with its tools in the server's."""
+    tools: dict[str, list[Tool]] = {}
+    for row in db.execute("SELECT * FROM mcp_tools ORDER BY connection, position, name"):
+        tools.setdefault(row["connection"], []).append(_tool(row))
+    return [
+        Connection(
+            name=row["name"],
+            server_id=row["server_id"],
+            url=row["url"],
+            sign_in=cast(SignIn, row["sign_in"]),
+            header=row["header"],
+            may_receive_reads=bool(row["may_receive_reads"]),
+            listed_at=row["listed_at"],
+            problem=row["problem"],
+            oauth_issuer=row["oauth_issuer"],
+            signed_in_at=row["signed_in_at"],
+            sign_in_problem=row["sign_in_problem"],
+            added_at=row["added_at"],
+            tools=tuple(tools.get(row["name"], [])),
+        )
+        for row in db.execute("SELECT * FROM mcp_connections ORDER BY added_at, rowid")
+    ]
+
+
+def find(db: sqlite3.Connection, name: str) -> Connection | None:
+    return next((c for c in connections(db) if c.name == name), None)
+
+
+def add(
+    db: sqlite3.Connection,
+    *,
+    name: str,
+    server_id: str,
+    url: str,
+    sign_in: SignIn,
+    header: str | None,
+    now: str,
+) -> None:
+    db.execute(
+        "INSERT INTO mcp_connections (name, server_id, url, sign_in, header, added_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (name, server_id, url, sign_in, header, now),
+    )
+
+
+@dataclass(frozen=True)
+class ImportedTool:
+    name: str
+    switch: Switch
+    listed: Definition
+    pinned: Definition | None
+
+
+def import_connection(
+    db: sqlite3.Connection,
+    *,
+    name: str,
+    server_id: str,
+    url: str,
+    sign_in: SignIn,
+    header: str | None,
+    may_receive_reads: bool,
+    oauth_issuer: str | None,
+    tools: list[ImportedTool],
+    now: str,
+) -> None:
+    """A connection brought in from software-factory (qbot#22) with the Owner's switches and the
+    definitions they reviewed there, but no secret and never listed here: qbot doesn't use it
+    until the Owner pastes its token or signs in, and the first listing shows what changed."""
+    db.execute(
+        "INSERT INTO mcp_connections (name, server_id, url, sign_in, header, may_receive_reads, "
+        "oauth_issuer, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (name, server_id, url, sign_in, header, int(may_receive_reads), oauth_issuer, now),
+    )
+    db.executemany(
+        "INSERT INTO mcp_tools (connection, name, switch, listed, pinned, position) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                name,
+                tool.name,
+                tool.switch,
+                stored(tool.listed),
+                None if tool.pinned is None else stored(tool.pinned),
+                position,
+            )
+            for position, tool in enumerate(tools)
+        ],
+    )
+
+
+def remove(db: sqlite3.Connection, name: str) -> bool:
+    return db.execute("DELETE FROM mcp_connections WHERE name = ?", (name,)).rowcount > 0
+
+
+def set_problem(db: sqlite3.Connection, name: str, problem: str | None) -> None:
+    db.execute("UPDATE mcp_connections SET problem = ? WHERE name = ?", (problem, name))
+
+
+def set_may_receive_reads(db: sqlite3.Connection, name: str, allowed: bool) -> None:
+    db.execute(
+        "UPDATE mcp_connections SET may_receive_reads = ? WHERE name = ?", (int(allowed), name)
+    )
+
+
+def signed_in(db: sqlite3.Connection, name: str, *, issuer: str, now: str) -> None:
+    db.execute(
+        "UPDATE mcp_connections SET oauth_issuer = ?, signed_in_at = ?, sign_in_problem = NULL, "
+        "problem = NULL WHERE name = ?",
+        (issuer, now, name),
+    )
+
+
+def signed_out(db: sqlite3.Connection, name: str, problem: str) -> None:
+    """The sign-in no longer works (its refresh token was refused): the Owner connects again."""
+    db.execute(
+        "UPDATE mcp_connections SET signed_in_at = NULL, problem = ? WHERE name = ?",
+        (problem, name),
+    )
+
+
+def sign_in_failed(db: sqlite3.Connection, name: str, problem: str) -> None:
+    db.execute("UPDATE mcp_connections SET sign_in_problem = ? WHERE name = ?", (problem, name))
+
+
+def take_listing(
+    db: sqlite3.Connection, connection: Connection, listed: list[Definition], *, now: str
+) -> None:
+    """The tools as the server listed them now. On the connection's first listing every tool
+    starts at Ask, reviewed (the Owner sees the list as they add it); later, a tool the server
+    adds starts at Ask but waits for the Owner's review. A tool it no longer lists keeps its row
+    (shown gone) if the Owner had reviewed it, else is forgotten."""
+    first = connection.listed_at is None
+    names = {definition.name for definition in listed}
+    for position, definition in enumerate(listed):
+        text = stored(definition)
+        db.execute(
+            "INSERT INTO mcp_tools (connection, name, switch, listed, pinned, position) "
+            "VALUES (?, ?, 'ask', ?, ?, ?) ON CONFLICT (connection, name) DO UPDATE SET "
+            "listed = excluded.listed, position = excluded.position",
+            (connection.name, definition.name, text, text if first else None, position),
+        )
+    for tool in connection.tools:
+        if tool.name in names:
+            continue
+        if tool.pinned is None:
+            db.execute(
+                "DELETE FROM mcp_tools WHERE connection = ? AND name = ?",
+                (connection.name, tool.name),
+            )
+        else:
+            db.execute(
+                "UPDATE mcp_tools SET listed = NULL WHERE connection = ? AND name = ?",
+                (connection.name, tool.name),
+            )
+    db.execute(
+        "UPDATE mcp_connections SET listed_at = ?, problem = NULL WHERE name = ?",
+        (now, connection.name),
+    )
+
+
+def seen_now(db: sqlite3.Connection, connection: str, definition: Definition) -> None:
+    """A call found the tool listed as `definition`: the card shows it (changed, if it is)."""
+    db.execute(
+        "UPDATE mcp_tools SET listed = ? WHERE connection = ? AND name = ?",
+        (stored(definition), connection, definition.name),
+    )
+
+
+def gone_now(db: sqlite3.Connection, connection: str, tool: str) -> None:
+    db.execute(
+        "UPDATE mcp_tools SET listed = NULL WHERE connection = ? AND name = ?", (connection, tool)
+    )
+
+
+def set_tool(
+    db: sqlite3.Connection,
+    connection: str,
+    tool: str,
+    *,
+    switch: Switch | None = None,
+    label: Kind | None = None,
+    clear_label: bool = False,
+    pin: Definition | None = None,
+) -> None:
+    if switch is not None:
+        db.execute(
+            "UPDATE mcp_tools SET switch = ? WHERE connection = ? AND name = ?",
+            (switch, connection, tool),
+        )
+    if label is not None or clear_label:
+        db.execute(
+            "UPDATE mcp_tools SET kind = ? WHERE connection = ? AND name = ?",
+            (label, connection, tool),
+        )
+    if pin is not None:
+        db.execute(
+            "UPDATE mcp_tools SET pinned = ? WHERE connection = ? AND name = ?",
+            (stored(pin), connection, tool),
+        )
+
+
+def forget_tool(db: sqlite3.Connection, connection: str, tool: str) -> None:
+    db.execute("DELETE FROM mcp_tools WHERE connection = ? AND name = ?", (connection, tool))

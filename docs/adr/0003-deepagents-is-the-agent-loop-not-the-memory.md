@@ -7,7 +7,7 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 - the Plan (TodoListMiddleware, which is off by default since 0.7);
 - Subagents;
 - Skills;
-- summarisation;
+- summarisation, of a long Conversation (one deepagents thread per Conversation). The app tells the agent the model's context, at most 200k tokens since a longer Claude call costs more per token, and deepagents summarises the older turns at 85% of it;
 - `interrupt_on` as the **only** approval mechanism;
 - the checkpointer;
 - the StateBackend as per-Conversation scratch space, where large tool results are offloaded too.
@@ -19,6 +19,32 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 
 **Workarounds qbot carries:**
 - SkillsMiddleware is subclassed to rescan Skills on every run, until #5416 is fixed.
-- The private-read middleware (ADR-0004) is added to every Subagent, and deepagents' default general-purpose Subagent is replaced, because Subagents don't inherit the main agent's middleware.
+- The private-read middleware (ADR-0004), the Skills and the Facts are added to every Subagent, and deepagents' default general-purpose Subagent is replaced by qbot's own, because Subagents don't inherit the main agent's middleware.
 
 Why: deepagents saves writing a loop, planning, Subagents and approvals, but it treats prompt injection as out of scope and is 0.x beta with frequent releases. The research is in `docs/design/2026-12-19-split/deepagents.md`.
+
+## Amendment (qbot#8): how an approval is enforced
+
+`interrupt_on` pauses the agent; it doesn't by itself stop an untrusted agent. So:
+- a gateway tool marked for approval (`GatewayTool.proposal`) is listed to the agent with `approval: true`, and the agent puts it in `interrupt_on` with only `approve` and `reject` (no edits, no answering for the tool). deepagents' own HumanInTheLoopMiddleware pauses before each call, in batched mode;
+- the agent reports the paused calls; the app checks each against the tool's strict input and words it with the tool's `describe` as a Proposal in the Inbox. A call it can't put to the Owner (no such tool, bad arguments, more than 5 Proposals in one Task) is rejected with words for the model and never shown;
+- Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
+- **the gateway runs a marked tool only for a call matching an approved Proposal of the same Task and thread (tool and canonical arguments; a later Task of the Conversation can't use it), and only once** (a run that fails doesn't use the approval up). An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
+
+## Amendment (qbot#11): how Facts reach a Task
+
+The Facts are added by qbot's own small agent middleware (`qbot.agent.facts.FactsMiddleware`), not MemoryMiddleware. At the start of every run the agent asks the gateway for the Facts section (`POST /facts`, written by the app, `qbot.facts.prompt`) and the middleware appends it to the system prompt on each model call. Nothing of it is kept in the thread's state, so an edit shows in the next Task of a Conversation, and in a paused Task once it carries on. It is the last middleware the agent passes to `create_deep_agent`, so the Facts end the system prompt after deepagents' own sections; deepagents puts its SkillsMiddleware after caller middleware, so whoever adds Skills keeps the Facts last (`tests/test_facts_in_tasks.py` checks the prompt ends with them).
+
+## Amendment (qbot#15): how Skills reach the agent
+
+The container mounts no Owner data (ADR-0001, ADR-0002), so SkillsMiddleware can't read a Skills folder. Instead:
+- the Skills' files live in the data dir's `skills/<name>/`, each Skill fixed at its content hash; a Skill whose files no longer match is left out;
+- at the start of each run the agent asks the gateway for the enabled Skills (`/skills/list`: names, descriptions and file lists, no contents) and routes `/skills/` in its CompositeBackend to a read-only backend over them, beside the StateBackend scratch space;
+- SkillsMiddleware lists them from their front matter; a `read_file` of a Skill's file fetches it from the gateway (`/skills/read`), which records that the Task used that Skill. Writes under `/skills/` are refused;
+- the subclass (`RescanningSkillsMiddleware`) clears the cached list before each run, so a Skill enabled mid-Conversation is seen on the next turn (#5416). It has a name of its own, not the stock "SkillsMiddleware": create_deep_agent would put a middleware of that name after every caller middleware, after the Facts, which end the system prompt. So it sits before FactsMiddleware in the list, deepagents adds no SkillsMiddleware of its own, and the default general-purpose Subagent has no Skills (#14 replaces that Subagent; it can add them).
+
+Skills are instructions only: the library refuses any file that would run (a script, a shebang, a SKILL.md that runs shell on load or declares hooks) and any Markdown code block that looks like a script, since qbot has no shell.
+
+## Amendment (qbot#19): Proposals the app makes from the Owner's own words
+
+`interrupt_on` stays the only way the **agent** gets anything approved. A watch asked for in chat (`watch mail … then …`) is different: the app reads the Owner's words itself, with no model, and opens an app-made Proposal (`app_proposals`, `qbot.inbox.store.AppProposalKind`) with no Task behind it. The Inbox lists it beside the agent's; Approve or Reject calls the area's `decided` hook in the same transaction, and Telegram's buttons work on it as on any Proposal. Nothing the agent says or reads can open one: only a chat command does.

@@ -1,0 +1,28 @@
+{
+  "name": "run-backup",
+  "description": "Runs the backup.",
+  "version": "abc123",
+  "source": {
+    "kind": "upload",
+    "hash": "abc123"
+  },
+  "library": "assistant",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 71,
+      "runsCode": false
+    },
+    {
+      "path": "backup.sh",
+      "size": 22,
+      "runsCode": false
+    }
+  ],
+  "runsCode": false,
+  "enabled": true,
+  "changed": {
+    "at": "2026-11-01T10:00:00.000Z",
+    "why": "Added"
+  }
+}

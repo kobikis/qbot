@@ -1,0 +1,11 @@
+# What the agent image's build may see (BuildKit reads this file for docker/agent.Dockerfile).
+# Everything is out, then only these come back: the lock, the Python version, and the agent's
+# code. No env file, no key, no data folder, no web/ and no other app code can reach the build.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/qbot/__init__.py
+!src/qbot/agent
+src/qbot/agent/**/__pycache__
+src/qbot/agent/**/*.pyc
