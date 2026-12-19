@@ -18,7 +18,8 @@ async function ask(page: Page, text: string) {
 
 async function forgetAll(page: Page) {
   await page.goto("/settings/facts");
-  await expect(page.getByText("Reading your facts…")).toBeHidden();
+  // Once they are read: the list, or that there are none.
+  await expect(page.getByText("No facts yet.").or(page.getByRole("list", { name: "Facts" }))).toBeVisible();
   while ((await facts(page).count()) > 0) {
     const before = await facts(page).count();
     await page.getByRole("button", { name: "Delete fact 1" }).click();
