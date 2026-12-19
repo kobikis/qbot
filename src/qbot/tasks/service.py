@@ -13,6 +13,12 @@ as it comes, keeps it in the database, and tells whoever watches (the Chat page,
 - A Task left working when the app itself stopped resumes when it starts, and that counts as a
   stop. Shutting the app down cleanly puts its running Tasks back in the queue instead.
 - Schedule runs and Watches that ask qbot start Tasks here, so they queue the same way.
+
+**Waiting for the Owner** (qbot#8): a run that pauses before a tool marked for approval
+(`qbot.inbox`) leaves its Task "waiting": its Proposals are in the Inbox and no run is under way.
+`after_decision` starts (or queues) the next run once they are all decided, with the decisions
+(`TaskRequest.decisions`). A waiting Task survives a restart: its thread is checkpointed in the
+app's database, and `recover_unfinished` leaves it alone.
 """
 
 import asyncio
@@ -27,8 +33,10 @@ from pydantic import BaseModel
 
 from qbot.agent.protocol import (
     AnswerEvent,
+    Decision,
     FailedEvent,
     ModelChoice,
+    PausedEvent,
     PlanEvent,
     StepEvent,
     TaskRequest,
@@ -36,6 +44,7 @@ from qbot.agent.protocol import (
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
+from qbot.inbox import store as inbox
 from qbot.tasks import events
 from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
@@ -48,7 +57,7 @@ STOPPED_TWICE = "Couldn't finish: qbot's agent stopped twice. Ask again."
 # How often the app asks whether the agent can start again, while it can't.
 RETRY_EVERY = 5.0
 
-Status = Literal["queued", "working", "done", "failed"]
+Status = Literal["queued", "working", "waiting", "done", "failed"]
 AgentState = Literal["up", "restarting", "down"]
 
 
@@ -93,11 +102,12 @@ _VIEW_SQL = (
 
 
 def _view(row: Any) -> TaskView:
-    queued = row["status"] == "working" and bool(row["waiting"])
+    paused = row["status"] == "working" and row["paused_at"] is not None
+    queued = row["status"] == "working" and not paused and bool(row["waiting"])
     return TaskView(
         id=row["id"],
         text=row["text"],
-        status="queued" if queued else row["status"],
+        status="waiting" if paused else "queued" if queued else row["status"],
         notice=WAITING if queued else None,
         startedAt=row["started_at"],
         endedAt=row["ended_at"],
@@ -141,7 +151,7 @@ class TaskService:
             rows = db.execute(
                 "SELECT t.id, COALESCE(r.stops, 0) AS stops, COALESCE(r.waiting, 0) AS waiting "
                 "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id "
-                "WHERE t.status = 'working'"
+                "WHERE t.status = 'working' AND t.paused_at IS NULL"
             ).fetchall()
             for row in rows:
                 if row["waiting"]:
@@ -188,6 +198,31 @@ class TaskService:
         if view is None:
             raise LookupError(task_id)
         return view
+
+    def after_decision(self, task_id: str) -> bool:
+        """Continues a waiting Task once none of its Proposals waits (call it on the event loop,
+        after the decision is committed): runs it, or queues it while the agent is down. False
+        if it isn't ready, or not waiting."""
+        waits = self._state != "up"
+        with self._database.connect() as db:
+            if inbox.decisions(db, task_id) is None:
+                return False
+            changed = db.execute(
+                "UPDATE tasks SET paused_at = NULL WHERE id = ? AND status = 'working' "
+                "AND paused_at IS NOT NULL",
+                (task_id,),
+            ).rowcount
+            if changed:
+                db.execute(
+                    "UPDATE task_agent_runs SET waiting = ? WHERE task_id = ?",
+                    (int(waits), task_id),
+                )
+        if not changed:
+            return False
+        if not waits:
+            self._launch(task_id)
+        self._notify(task_id)
+        return True
 
     def get(self, task_id: str) -> TaskView | None:
         with self._database.connect() as db:
@@ -261,6 +296,25 @@ class TaskService:
             )
         self._notify(task_id)
 
+    def _pause(self, task_id: str, paused: PausedEvent, lines: list[str]) -> bool:
+        """Puts the run's paused calls in the Inbox. True if any waits for the Owner (the Task
+        waits), False if the app refused them all (the thread goes on at once)."""
+        with self._database.connect() as db:
+            waiting = inbox.open_pause(
+                db,
+                task_id=task_id,
+                thread_id=task_id,
+                paused=paused,
+                tools=self._gateway.tools,
+                clock=self._clock,
+            )
+            db.execute(
+                "UPDATE tasks SET paused_at = ?, lines = ? WHERE id = ?",
+                (timestamp(self._clock()) if waiting else None, json.dumps(lines), task_id),
+            )
+        self._notify(task_id)
+        return waiting > 0
+
     def _launch(self, task_id: str) -> None:
         job = asyncio.get_running_loop().create_task(self._run(task_id))
         self._running.add(job)
@@ -322,6 +376,8 @@ class TaskService:
                 "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
                 (task_id,),
             ).fetchone()
+            # The Owner's decisions on the latest pause, once all are made (else None).
+            decisions: dict[str, list[Decision]] | None = inbox.decisions(db, task_id)
         grant = self._gateway.open(task_id, task_id, self._model)
         # A resumed run goes on with what the last one did: its tool-call counts, its lines.
         grant.calls.update(self._calls.get(task_id, Counter[str]()))
@@ -330,6 +386,7 @@ class TaskService:
         answer: str | None = None
         failure: str | None = None
         unavailable: str | None = None
+        paused: PausedEvent | None = None
         steps: list[dict[str, str]] = json.loads(row["steps"])
         step_count: int = row["step_count"]
         try:
@@ -343,10 +400,11 @@ class TaskService:
                 model=self._model,
                 key=grant.key,
                 resume=row["runs"] > 0,
+                decisions=decisions,
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)
-                if event is None or answer is not None or failure is not None:
+                if event is None or answer is not None or failure is not None or paused:
                     continue
                 match event:
                     case StepEvent(tool=tool):
@@ -366,6 +424,8 @@ class TaskService:
                             failure = NO_ANSWER
                     case FailedEvent(reason=reason):
                         failure = events.one_line(reason, events.REASON_LIMIT) or NO_ANSWER
+                    case PausedEvent():
+                        paused = event
         except AgentUnavailable as error:
             unavailable = str(error)
         except asyncio.CancelledError:
@@ -378,6 +438,13 @@ class TaskService:
         self._gateway.close(grant)
         self._calls[task_id] = grant.calls
         lines = list(grant.answer_lines)
+        if paused is not None:
+            try:
+                if not self._pause(task_id, paused, lines):
+                    self._launch(task_id)  # Nothing for the Owner: go on with the refusals.
+                return
+            except inbox.MalformedPause as malformed:
+                failure = str(malformed)
         if answer is not None or failure is not None:
             self._end(task_id, answer=answer, failure=failure, lines=lines)
         elif unavailable is not None:

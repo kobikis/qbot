@@ -1,12 +1,13 @@
 import { CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
@@ -166,15 +167,28 @@ export default function ChatPage() {
   );
 }
 
+const STATUS_TONE: Record<Task["status"], string> = {
+  queued: "text-muted-foreground",
+  working: "text-muted-foreground",
+  done: "text-muted-foreground",
+  waiting: "text-needs-you",
+  failed: "text-failed",
+};
+
 /** One Task: the Owner's question, its status line and progress, then its answer. */
 function TaskItem({ task, now }: { task: Task; now: number }) {
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
-      <p role="status" data-testid="task-status" className={task.status === "failed" ? "m-0 text-xs text-failed" : "m-0 text-xs text-muted-foreground"}>
+      <p role="status" data-testid="task-status" className={cn("m-0 text-xs", STATUS_TONE[task.status])}>
         {statusLine(task, now)}
       </p>
       <TaskProgress task={task} />
+      {task.status === "waiting" && (
+        <Link to="/inbox" className="w-fit text-sm text-link">
+          Open the Inbox
+        </Link>
+      )}
       {task.notice !== null && (
         <p data-testid="task-notice" className="m-0 text-sm text-muted-foreground">
           {task.notice}
