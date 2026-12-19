@@ -6,6 +6,8 @@ It serves, to a caller with a running Task's key:
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
   for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
+- `POST /skills/list`, `POST /skills/read`: the Owner's enabled Skills, and their files one by one
+  (`qbot.skills.library`), recording each Skill the Task read.
 - `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
   every run (`qbot.facts.prompt`).
 It refuses everything else: other paths, callers without a key, other host names, browsers.
@@ -19,12 +21,13 @@ import json
 import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+from pathlib import Path
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -39,6 +42,7 @@ from qbot.gateway.grants import Grant, Grants
 from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult, validation_words
 from qbot.inbox import store as inbox
 from qbot.secret_store import SecretError, SecretStore
+from qbot.skills import library as skills
 
 log = logging.getLogger("qbot.gateway")
 
@@ -168,6 +172,8 @@ class Gateway:
         app.post("/checkpoints/writes")(self._checkpoint_writes)
         app.post("/tools/list")(self._tools_list)
         app.post("/tools/call")(self._tools_call)
+        app.post("/skills/list")(self._skills_list)
+        app.post("/skills/read")(self._skills_read)
         app.post("/facts")(self._facts)
         return app
 
@@ -293,6 +299,41 @@ class Gateway:
             for image in result.images
         ]
         return {"content": content}
+
+    # --- The Owner's Skills ---
+
+    def _skills_root(self) -> Path:
+        # The database is the data dir's qbot.db; the Skills' files are beside it.
+        return skills.library_root(self.database.path.parent)
+
+    async def _skills_list(self, request: Request) -> dict[str, Any]:
+        await _parsed(request, _Empty, limit=1024)
+        with self.database.connect() as db:
+            listed = skills.for_agent(db, self._skills_root())
+        return {"skills": [skill.model_dump() for skill in listed]}
+
+    async def _skills_read(self, request: Request) -> dict[str, Any]:
+        grant: Grant = request.state.grant
+        body = await _parsed(request, _SkillRead, limit=4096)
+        try:
+            with self.database.connect() as db:
+                text = skills.read_for_agent(
+                    db,
+                    self._skills_root(),
+                    task_id=grant.task_id,
+                    name=body.name,
+                    path=body.path,
+                    now=timestamp(self.clock()),
+                )
+        except skills.SkillRefused as refused:
+            raise Refused(404, str(refused)) from None
+        return {"text": text}
+
+
+class _SkillRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: Annotated[str, Field(max_length=64)]
+    path: Annotated[str, Field(max_length=600)]
 
 
 class _Empty(BaseModel):

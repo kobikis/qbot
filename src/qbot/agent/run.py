@@ -13,6 +13,10 @@ thread with the decisions: an approved call runs (the gateway checks it was appr
 one becomes a refusal the model reads. The decisions are used only while those interrupts are
 still pending: a run that resumes after the agent stopped mid-decision just carries on.
 
+**Skills** (`qbot.agent.skills`): the Owner's enabled Skills, listed by the gateway at the start
+of each run and served read-only at `/skills/`, through SkillsMiddleware subclassed to rescan every
+run. A read of a Skill's file is reported as the step `read_skill`.
+
 **Resuming** (`TaskRequest.resume`, qbot#6): when the agent stopped under a Task, the app runs it
 once more and the graph carries on from the thread's last checkpoint, re-running the step that was
 under way from its start (so qbot's tools must be safe to run twice). If the thread has nothing
@@ -27,7 +31,7 @@ from typing import Any, Literal, cast
 
 import httpx
 from deepagents import create_deep_agent  # pyright: ignore[reportUnknownVariableType]
-from deepagents.backends import StateBackend
+from deepagents.backends import CompositeBackend, StateBackend
 from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -48,6 +52,13 @@ from qbot.agent.protocol import (
     PlanItem,
     StepEvent,
     TaskRequest,
+)
+from qbot.agent.skills import (
+    SKILLS_ROUTE,
+    GatewaySkillFiles,
+    RescanningSkillsMiddleware,
+    gateway_skills,
+    skill_read,
 )
 from qbot.agent.tools import gateway_tools
 
@@ -156,10 +167,14 @@ async def run_task(
     try:
         fit_context(model, request.context_tokens)
         tools, needs_approval = await gateway_tools(gateway)
-        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11).
+        skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
+        backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})
+        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11). The
+        # Skills middleware has a name of its own, so deepagents keeps it here, before the Facts.
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             TodoListMiddleware(),
             MessageFilesMiddleware(request),
+            RescanningSkillsMiddleware(backend),
             FactsMiddleware(await load_facts(gateway)),
         ]
         agent = create_deep_agent(
@@ -167,7 +182,7 @@ async def run_task(
             tools=tools,
             system_prompt=request.system_prompt,
             middleware=middleware,
-            backend=StateBackend(),
+            backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(needs_approval),
         )
@@ -197,7 +212,8 @@ async def run_task(
                         if node.startswith(_HITL_NODE):
                             continue
                         for call in message.tool_calls:
-                            await emit(StepEvent(tool=call["name"]))
+                            read = skill_read(call["name"], call["args"])
+                            await emit(StepEvent(tool="read_skill" if read else call["name"]))
                 if "todos" in update:
                     plan = _plan(update["todos"])
                     if plan is not None:

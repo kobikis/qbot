@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { conversationDetail, tasksPath, type Conversations } from "./conversations";
 import { MessageFiles, sentFiles } from "./message-files";
 import { inProgress, statusLine } from "./progress";
+import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./skill-actions";
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
@@ -104,6 +105,33 @@ export default function ChatPage() {
   function openChat(id: string | undefined) {
     setParams(id === undefined ? {} : { chat: id });
   }
+  // Save as skill and the Skill offers under answers: read again whenever another Task ends.
+  const [skillChat, setSkillChat] = useState<SkillChat>();
+  const loaded = tasks !== undefined;
+  const ended = (tasks ?? []).filter((task) => !inProgress(task)).length;
+  const loadSkillChat = useCallback(() => {
+    api<SkillChat>("/api/skills/chat").then(setSkillChat, () => undefined);
+  }, []);
+  useEffect(() => {
+    if (loaded) loadSkillChat();
+  }, [loaded, ended, loadSkillChat]);
+
+  // A Task just started: shown in the open chat, or, from another Conversation (a Skill's
+  // drafting Task is one of its own), opened in its own.
+  const started = useCallback(
+    (task: Task) => {
+      if (open !== undefined && task.conversationId !== null && task.conversationId !== open) {
+        setParams({ chat: task.conversationId });
+      } else {
+        setTasks((current) => [...(current ?? []), task]);
+        if (open === undefined && task.conversationId !== null) setParams({ chat: task.conversationId });
+      }
+      loadSkillChat();
+      loadPast();
+      requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+    },
+    [open, setParams, loadSkillChat, loadPast],
+  );
 
   async function ask(event?: FormEvent) {
     event?.preventDefault();
@@ -121,10 +149,7 @@ export default function ChatPage() {
         if (sent.open !== null) void navigate(sent.open);
         return;
       }
-      setTasks((current) => [...(current ?? []), sent]);
-      if (open === undefined && sent.conversationId !== null) openChat(sent.conversationId);
-      loadPast();
-      requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+      started(sent);
     } catch (caught) {
       setError(problem(caught));
     } finally {
@@ -166,7 +191,7 @@ export default function ChatPage() {
             ) : (
               <ol aria-label="Tasks" className="m-0 flex list-none flex-col gap-3 p-0">
                 {tasks.map((task) => (
-                  <TaskItem key={task.id} task={task} now={now} />
+                  <TaskItem key={task.id} task={task} now={now} skillChat={skillChat} onDrafting={started} onSkillChanged={loadSkillChat} />
                 ))}
               </ol>
             ))}
@@ -244,7 +269,20 @@ const STATUS_TONE: Record<Task["status"], string> = {
 };
 
 /** One Task: the Owner's question, its status line and progress, then its answer. */
-function TaskItem({ task, now }: { task: Task; now: number }) {
+function TaskItem({
+  task,
+  now,
+  skillChat,
+  onDrafting,
+  onSkillChanged,
+}: {
+  task: Task;
+  now: number;
+  skillChat: SkillChat | undefined;
+  onDrafting: (task: Task) => void;
+  onSkillChanged: () => void;
+}) {
+  const offers = skillChat?.offers.filter((offer) => offer.taskId === task.id) ?? [];
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
@@ -271,6 +309,10 @@ function TaskItem({ task, now }: { task: Task; now: number }) {
           ))}
         </ul>
       )}
+      {offers.map((offer) => (
+        <SkillOfferBox key={offer.id} offer={offer} onDecided={onSkillChanged} onDrafting={onDrafting} />
+      ))}
+      {canSaveAsSkill(task, skillChat) && <SaveAsSkill task={task} onDrafting={onDrafting} />}
     </li>
   );
 }

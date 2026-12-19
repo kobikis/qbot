@@ -58,6 +58,7 @@ from qbot.gateway import Gateway
 from qbot.inbox import store as inbox
 from qbot.tasks import events
 from qbot.tasks.context import context_tokens
+from qbot.tasks.ended import task_ended
 from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
@@ -391,6 +392,7 @@ class TaskService:
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
+        task_ended(self._database, self._clock(), task_id, status)
         with self._database.connect() as db:
             conversation_id = conversations.of_task(db, task_id)
         if conversation_id is not None and not self._closing:
