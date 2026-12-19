@@ -32,7 +32,7 @@ async def ask(body: Ask, tasks: TasksDep) -> TaskView:
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
-    return tasks.start(text)
+    return await tasks.start(text)
 
 
 @router.get("")

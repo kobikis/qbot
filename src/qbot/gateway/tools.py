@@ -35,9 +35,11 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 the step that was under way runs again from its start, so a tool may be called again with the same
 arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
 
-A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
-call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
-that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
+A tool's `run` gets a `ToolContext`: the Task, the app's database connection (a write transaction
+committed when the call ends; it holds the write lock, so an async tool must not await anything
+slow while it has it, see `qbot.db`), the clock, and `add_answer_line` for a line the app shows
+under the answer. A tool that writes Owner data only ever proposes, or makes one of the capped
+automatic adds (ADR-0002).
 """
 
 import importlib

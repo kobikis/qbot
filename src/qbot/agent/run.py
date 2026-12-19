@@ -90,11 +90,17 @@ async def run_task(
             "recursion_limit": RECURSION_LIMIT,
         }
         question: Any = {"messages": [{"role": "user", "content": request.text}]}
-        # The last checkpoint still has tasks to run (or whose writes to apply): carry on from it.
+        # The last checkpoint still has tasks to run (or a finished one's writes to apply):
+        # carry on from it.
         if request.resume and (await agent.aget_state(config)).tasks:  # pyright: ignore[reportUnknownMemberType]
             question = None
         stream = agent.astream(  # pyright: ignore[reportUnknownMemberType]
-            question, config=config, stream_mode="updates"
+            question,
+            config=config,
+            stream_mode="updates",
+            # Each step's state is saved before the next begins, so if the agent dies only the
+            # step under way runs again when the Task resumes.
+            durability="sync",
         )
         async for chunk in stream:
             updates: list[Any] = list(chunk.values())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]

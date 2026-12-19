@@ -212,24 +212,24 @@ class Gateway:
     async def _checkpoint_get(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.GetCheckpoint)
         thread = request.state.grant.thread_id
-        with self.database.connect() as db:
+        with self.database.read() as db:
             return {"checkpoint": checkpoints.get(db, thread, body)}
 
     async def _checkpoint_list(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.ListCheckpoints)
         thread = request.state.grant.thread_id
-        with self.database.connect() as db:
+        with self.database.read() as db:
             return {"checkpoints": checkpoints.list_(db, thread, body)}
 
     async def _checkpoint_put(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.PutCheckpoint)
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             checkpoints.put(db, request.state.grant.thread_id, body)
         return {}
 
     async def _checkpoint_writes(self, request: Request) -> dict[str, Any]:
         body = await _parsed(request, checkpoints.PutWrites)
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             checkpoints.put_writes(db, request.state.grant.thread_id, body)
         return {}
 
@@ -256,7 +256,7 @@ class Gateway:
         except ValidationError as error:
             raise Refused(422, _validation_words(error)) from None
         grant.calls[tool.name] += 1
-        with self.database.connect() as db:
+        async with self.database.transaction() as db:
             context = ToolContext(
                 task_id=grant.task_id,
                 thread_id=grant.thread_id,

@@ -168,12 +168,11 @@ class TaskService:
         so if it can't, and runs the Tasks that wait."""
         self._recover(wait_first=False)
 
-    def start(self, text: str) -> TaskView:
-        """Starts a Task for `text` (call it on the event loop). Returns it, working, or queued
-        while the agent is down."""
+    async def start(self, text: str) -> TaskView:
+        """Starts a Task for `text`. Returns it, working, or queued while the agent is down."""
         task_id = uuid.uuid4().hex
         waits = self._state != "up"
-        with self._database.connect() as db:
+        async with self._database.transaction() as db:
             db.execute(
                 "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
                 (task_id, text, timestamp(self._clock())),
@@ -190,13 +189,13 @@ class TaskService:
         return view
 
     def get(self, task_id: str) -> TaskView | None:
-        with self._database.connect() as db:
+        with self._database.read() as db:
             row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
         return None if row is None else _view(row)
 
     def recent(self, limit: int = 50) -> list[TaskView]:
         """The latest Tasks, oldest first, as the chat shows them."""
-        with self._database.connect() as db:
+        with self._database.read() as db:
             rows = db.execute(
                 f"SELECT * FROM ({_VIEW_SQL} ORDER BY t.started_at DESC, seq DESC LIMIT ?) "  # noqa: S608
                 "ORDER BY started_at, seq",
@@ -205,7 +204,7 @@ class TaskService:
         return [_view(row) for row in rows]
 
     def agent_status(self) -> AgentStatus:
-        with self._database.connect() as db:
+        with self._database.read() as db:
             waiting = db.execute(
                 "SELECT COUNT(*) FROM task_agent_runs r JOIN tasks t ON t.id = r.task_id "
                 "WHERE r.waiting = 1 AND t.status = 'working'"
@@ -235,24 +234,26 @@ class TaskService:
         if changed is not None:
             changed.set()
 
-    def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
-        with self._database.connect() as db:
+    async def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
+        async with self._database.transaction() as db:
             db.execute(f"UPDATE tasks SET {sql} WHERE id = ?", (*params, task_id))  # noqa: S608
         self._notify(task_id)
 
-    def _end(self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]):
+    async def _end(
+        self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]
+    ) -> None:
         status = "done" if answer is not None else "failed"
         self._calls.pop(task_id, None)
-        self._update(
+        await self._update(
             task_id,
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
 
-    def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
+    async def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
         """Back in the queue: the agent couldn't start (`ran` False), stopped under it, or the
         app is shutting down."""
-        with self._database.connect() as db:
+        async with self._database.transaction() as db:
             db.execute("UPDATE tasks SET lines = ? WHERE id = ?", (json.dumps(lines), task_id))
             db.execute(
                 "UPDATE task_agent_runs SET waiting = 1, runs = runs + ?, stops = stops + ? "
@@ -300,11 +301,11 @@ class TaskService:
                 self._problem = f"qbot's agent can't start ({type(error).__name__})."
             await asyncio.sleep(self.retry_every)
         self._state, self._problem = "up", None
-        self._drain()
+        await self._drain()
 
-    def _drain(self) -> None:
+    async def _drain(self) -> None:
         """Runs every waiting Task, in the order they were asked."""
-        with self._database.connect() as db:
+        async with self._database.transaction() as db:
             rows = db.execute(
                 "SELECT t.id FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id "
                 "WHERE r.waiting = 1 AND t.status = 'working' ORDER BY t.started_at, t.rowid"
@@ -316,7 +317,7 @@ class TaskService:
 
     async def _run(self, task_id: str) -> None:
         """One run of the agent for the Task: to its end, or back into the queue."""
-        with self._database.connect() as db:
+        with self._database.read() as db:
             row = db.execute(
                 "SELECT t.text, t.steps, t.step_count, t.lines, r.runs, r.stops "
                 "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
@@ -352,12 +353,12 @@ class TaskService:
                         steps = [*steps, {"at": timestamp(self._clock()), "text": words}]
                         steps = steps[-events.STEPS_KEPT :]
                         step_count += 1
-                        self._update(
+                        await self._update(
                             task_id, "steps = ?, step_count = ?", (json.dumps(steps), step_count)
                         )
                     case PlanEvent(items=items):
                         plan = events.plan_items([(i.text, i.status) for i in items])
-                        self._update(task_id, "plan = ?", (json.dumps(plan),))
+                        await self._update(task_id, "plan = ?", (json.dumps(plan),))
                     case AnswerEvent(text=answer_text):
                         answer = events.answer_text(answer_text) or None
                         if answer is None:
@@ -369,7 +370,7 @@ class TaskService:
         except asyncio.CancelledError:
             # The app is shutting down: the Task waits for its next start, its stop not counted.
             self._gateway.close(grant)
-            self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
+            await self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
@@ -377,13 +378,13 @@ class TaskService:
         self._calls[task_id] = grant.calls
         lines = list(grant.answer_lines)
         if answer is not None or failure is not None:
-            self._end(task_id, answer=answer, failure=failure, lines=lines)
+            await self._end(task_id, answer=answer, failure=failure, lines=lines)
         elif unavailable is not None:
-            self._requeue(task_id, ran=False, stopped=False, lines=lines)
+            await self._requeue(task_id, ran=False, stopped=False, lines=lines)
             self._agent_unavailable(unavailable)
         elif row["stops"] >= 1:
-            self._end(task_id, answer=None, failure=STOPPED_TWICE, lines=lines)
+            await self._end(task_id, answer=None, failure=STOPPED_TWICE, lines=lines)
         else:
             log.warning("Task %s: qbot's agent stopped under it; it resumes once", task_id)
-            self._requeue(task_id, ran=True, stopped=True, lines=lines)
+            await self._requeue(task_id, ran=True, stopped=True, lines=lines)
             self._agent_stopped()
