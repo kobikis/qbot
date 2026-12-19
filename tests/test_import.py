@@ -165,6 +165,34 @@ def test_todos_come_open_snoozed_or_done_where_they_were_added(
         assert (rent["text"], rent["doneAt"]) == ("Pay rent", "2026-12-18T09:00:00+00:00")
 
 
+def test_a_checkpoint_saved_with_fakes_in_the_world_imports_the_same(
+    settings: Settings, sources: Sources, clock: FakeClock
+) -> None:
+    # With any fake in software-factory's world (canned agents, the fake tracker…) the Foreman
+    # saves `{checkpoint, fakeWorld}` instead of the bare checkpoint. The Owner's real file was
+    # like that at cutover, and the import must read it the same way.
+    saved: dict[str, Any] = json.loads(sources.checkpoint.read_text())
+    sources.checkpoint.write_text(json.dumps({"checkpoint": saved, "fakeWorld": {"tracker": {}}}))
+
+    report = run_import(sources, settings.data_dir, clock=clock)
+
+    assert report.counts() == EVERY_KIND_FIRST_RUN
+    assert not any("isn't a version 1 checkpoint" in line for line in report.notes)
+
+
+def test_a_wrapped_checkpoint_of_another_version_is_still_refused(
+    settings: Settings, sources: Sources, clock: FakeClock
+) -> None:
+    saved: dict[str, Any] = json.loads(sources.checkpoint.read_text())
+    saved["version"] = 2
+    sources.checkpoint.write_text(json.dumps({"checkpoint": saved, "fakeWorld": {}}))
+
+    report = run_import(sources, settings.data_dir, clock=clock)
+
+    assert report.counts()["todos"] == (0, 0, 0)
+    assert any("isn't a version 1 checkpoint" in line for line in report.notes)
+
+
 def test_schedules_start_paused_with_their_tracked_values(
     settings: Settings, sources: Sources, clock: FakeClock
 ) -> None:
