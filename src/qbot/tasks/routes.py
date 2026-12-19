@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.tasks.service import TaskService, TaskView
@@ -44,7 +45,8 @@ async def ask(
         raise HTTPException(status_code=400, detail=EMPTY)
     state = request.app.state
     try:
-        command = run_chat_command(state.database, state.clock, text)
+        # In a worker thread: a write waiting on SQLite's lock never holds up the event loop.
+        command = await run_in_threadpool(run_chat_command, state.database, state.clock, text)
     except ChatCommandRefused as refused:
         raise HTTPException(status_code=400, detail=str(refused)) from None
     if command is not None:
