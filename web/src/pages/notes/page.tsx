@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { Markdown, webLink } from "@/components/markdown";
 import { Page } from "@/components/shell/page";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,9 @@ import {
   changeNote,
   createNote,
   deleteNote,
+  getNote,
+  isList,
+  listCounts,
   listNotes,
   removeAttachment,
   savedOn,
@@ -20,10 +24,11 @@ import {
   type NoteAttachment,
   type NotePage,
 } from "./notes";
+import { ListView, NewListForm } from "./list-view";
 
 type Loaded = NotePage | { readonly error: string } | undefined;
-/** Beside the list: a Note (`focus`: move focus to it), the form for a new Note or for one being changed, or nothing. */
-type Open = { readonly view: Note; readonly focus?: boolean } | { readonly edit: Note | undefined } | undefined;
+/** Beside the list: a Note or a List (`focus`: move focus to it; `confirmDelete`: ask Delete / Keep at once), the form for a new Note or for one being changed, the form for a new List, or nothing. */
+type Open = { readonly view: Note; readonly focus?: boolean; readonly confirmDelete?: boolean } | { readonly edit: Note | undefined } | { readonly newList: true } | undefined;
 /** A file the Owner picked to add, with its caption. */
 interface Picked {
   readonly file: File;
@@ -32,7 +37,7 @@ interface Picked {
 
 const untitled = (note: Note) => note.title || "Untitled";
 
-/** The Notes page (only the Owner adds or changes a Note): newest first, with search; a Note's text and files; creating, editing and deleting one. */
+/** The Notes page (only the Owner adds or changes a Note): newest first, with search; a Note's text and files; creating, editing and deleting one. Lists too (qbot#10): `?list=<id>` opens one, `&delete=1` with its Delete / Keep question (the chat's `list …` comes here). */
 export default function NotesPage() {
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState<Loaded>(undefined);
@@ -40,6 +45,19 @@ export default function NotesPage() {
   const [reloads, setReloads] = useState(0);
   const reload = useCallback(() => setReloads((count) => count + 1), []);
   const newNote = useRef<HTMLButtonElement>(null);
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("list");
+  const askedDelete = params.get("delete") === "1";
+
+  // A List the chat named: opened once, then the address goes back to plain /notes.
+  useEffect(() => {
+    if (asked === null) return;
+    getNote(asked).then(
+      (note) => setOpen({ view: note, focus: true, confirmDelete: askedDelete }),
+      () => undefined,
+    );
+    setParams({}, { replace: true });
+  }, [asked, askedDelete, setParams]);
 
   useEffect(() => {
     let current = true;
@@ -69,9 +87,14 @@ export default function NotesPage() {
       title="Notes"
       summary={summary}
       actions={
-        <Button ref={newNote} type="button" onClick={() => setOpen({ edit: undefined })}>
-          New Note
-        </Button>
+        <>
+          <Button ref={newNote} type="button" onClick={() => setOpen({ edit: undefined })}>
+            New Note
+          </Button>
+          <Button type="button" variant="outline" onClick={() => setOpen({ newList: true })}>
+            New list
+          </Button>
+        </>
       }
     >
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
@@ -79,7 +102,7 @@ export default function NotesPage() {
           <form role="search" aria-label="Search Notes" onSubmit={(event) => event.preventDefault()}>
             <Label className="flex flex-col items-stretch gap-1.5">
               Search Notes
-              <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text, caption or file name" />
+              <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text, caption, file name or list item" />
             </Label>
           </form>
           {loaded === undefined ? (
@@ -105,17 +128,25 @@ export default function NotesPage() {
                     className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary"
                   >
                     <span className="font-medium">{untitled(note)}</span>
-                    <span className="text-xs text-muted-foreground">
-                      <time dateTime={note.updatedAt}>{savedOn(note.updatedAt)}</time>
-                      {note.attachments.length > 0 && ` · ${note.attachments.length} ${note.attachments.length === 1 ? "file" : "files"}`}
-                    </span>
+                    {isList(note) ? (
+                      <span className="text-xs text-muted-foreground">List · {listCounts(note.items)}</span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        <time dateTime={note.updatedAt}>{savedOn(note.updatedAt)}</time>
+                        {note.attachments.length > 0 && ` · ${note.attachments.length} ${note.attachments.length === 1 ? "file" : "files"}`}
+                      </span>
+                    )}
                   </button>
                 </li>
               ))}
             </ul>
           )}
         </section>
-        {open && "view" in open && <NoteView key={open.view.id} note={open.view} focus={open.focus === true} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => closeOnto(undefined)} />}
+        {open && "view" in open && isList(open.view) && (
+          <ListView key={open.view.id} list={open.view} focus={open.focus === true} confirmDelete={open.confirmDelete === true} onChanged={reload} onDeleted={() => closeOnto(undefined)} />
+        )}
+        {open && "view" in open && !isList(open.view) && <NoteView key={open.view.id} note={open.view} focus={open.focus === true} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => closeOnto(undefined)} />}
+        {open && "newList" in open && <NewListForm onCreated={(list) => closeOnto(list)} onCancel={() => closeOnto(undefined, false)} />}
         {open && "edit" in open && (
           <NoteForm key={open.edit?.id ?? "new"} note={open.edit} onSaved={(note) => closeOnto(note)} onStored={reload} onCancel={() => closeOnto(open.edit, false)} />
         )}

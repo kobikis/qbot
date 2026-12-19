@@ -17,8 +17,6 @@ from importlib.util import find_spec
 
 from qbot.db import Database
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
-
 type PromptPart = Callable[[sqlite3.Connection, str], str | None]
 
 

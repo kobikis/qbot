@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
 import { inProgress, statusLine } from "./progress";
 import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./skill-actions";
@@ -241,6 +242,11 @@ function TaskItem({
             <li key={`${index}:${line}`}>{line}</li>
           ))}
         </ul>
+      )}
+      {task.status !== "working" && costLine(task) !== undefined && (
+        <p data-testid="task-cost" title={task.cost ? costBreakdown(task.cost) : undefined} className="m-0 font-mono text-2xs text-muted-foreground">
+          {costLine(task)}
+        </p>
       )}
       {offers.map((offer) => (
         <SkillOfferBox key={offer.id} offer={offer} onDecided={onSkillChanged} onDrafting={onDrafting} />

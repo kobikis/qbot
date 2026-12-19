@@ -5,8 +5,13 @@ builds a LangChain tool for each from the JSON schema it is given. A call is `/t
 gateway checks the arguments against its strict schema and its caps, runs the tool in the app, and
 answers with content blocks. So the agent holds no tool code of its own, and an area adds a tool
 without the agent's image changing (see `qbot.gateway.tools`).
+
+The gateway also says which tools are closed after a private read (ADR-0004): at the start, and
+after each call (with whether that call was a private read). That reaches the agent's middleware
+as the tool message's artifact (`qbot.agent.private_reads`); the model never sees it.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
@@ -34,12 +39,16 @@ def _content(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _tool(gateway: GatewayClient, spec: dict[str, Any]) -> BaseTool:
     name = str(spec["name"])
 
-    async def call(**arguments: Any) -> list[dict[str, Any]]:
+    async def call(**arguments: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         try:
             answer = await gateway.call("/tools/call", {"name": name, "arguments": arguments})
         except GatewayRefused as refused:
             raise ToolException(f"Refused: {refused.detail}") from refused
-        return _content(answer["content"])
+        reads = {
+            "private_read": answer.get("private_read") is True,
+            "closed": _names(answer.get("closed")),
+        }
+        return _content(answer["content"]), reads
 
     return StructuredTool(
         name=name,
@@ -47,15 +56,30 @@ def _tool(gateway: GatewayClient, spec: dict[str, Any]) -> BaseTool:
         args_schema=dict(spec["parameters"]),
         coroutine=call,
         handle_tool_error=True,
+        response_format="content_and_artifact",
     )
 
 
-async def gateway_tools(gateway: GatewayClient) -> tuple[list[BaseTool], list[str]]:
-    """qbot's tools, and the names of those the agent pauses before (`interrupt_on`): each call
-    to one waits for the Owner's approval in the Inbox."""
+def _names(found: Any) -> list[str]:
+    return [str(name) for name in found] if isinstance(found, list) else []  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
+@dataclass(frozen=True)
+class GatewayTools:
+    """qbot's tools for this run; `needs_approval`, those the agent pauses before
+    (`interrupt_on`: each call waits for the Owner in the Inbox); `closed`, those closed after
+    a private read as the run starts."""
+
+    tools: list[BaseTool]
+    needs_approval: list[str]
+    closed: list[str]
+
+
+async def gateway_tools(gateway: GatewayClient) -> GatewayTools:
     answer = await gateway.call("/tools/list", {})
     specs: list[dict[str, Any]] = answer["tools"]
-    return (
-        [_tool(gateway, spec) for spec in specs],
-        [str(spec["name"]) for spec in specs if spec.get("approval") is True],
+    return GatewayTools(
+        tools=[_tool(gateway, spec) for spec in specs],
+        needs_approval=[str(spec["name"]) for spec in specs if spec.get("approval") is True],
+        closed=_names(answer.get("closed")),
     )

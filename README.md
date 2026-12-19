@@ -51,9 +51,17 @@ qbot's agent runs in Docker Desktop, from an image you build once and again afte
 make agent-image   # builds qbot-agent; qbot refuses a stale image and says to run this
 ```
 
-Paste your Anthropic API key in Settings → Secrets as `anthropic-api-key`. It stays in the Keychain: the agent
-never sees it, because its model calls go through the gateway (`127.0.0.1:3180`, `QBOT_GATEWAY_PORT`), which
-adds it.
+Choose the model in Settings → Model:
+- **Claude** (the default, Sonnet 5.5): paste your Anthropic API key there, and **Check** it with one tiny
+  request. It stays in the Keychain (listed in Settings → Secrets as `anthropic-api-key`): the agent never
+  sees it, because its model calls go through the gateway (`127.0.0.1:3180`, `QBOT_GATEWAY_PORT`), which adds
+  it. Each Task stops at its budget ($1 unless you set another, from $0.05 to $20), estimated from the
+  tokens Claude reports, and its cost shows under its answer.
+- **Ollama**, on this Mac: its address (`http://127.0.0.1:11434`) and a model that can use tools. **Check
+  Ollama** lists its models and tries one. The gateway forwards the agent's calls to it; cloud models are
+  refused. qbot sets the model's context size (`num_ctx`, at most 32,768) from what Ollama says of it.
+
+A change takes effect on the next Task.
 
 Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA name such as
 `Asia/Jerusalem`); qbot checks for due runs every 10 seconds (`QBOT_TIMER_SECONDS`). The morning digest is
@@ -69,3 +77,10 @@ Secrets go to the Keychain under the service `qbot`, and are never shown again.
 
 Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set
 `QBOT_TIME_ZONE` to an IANA name such as `Europe/London`.
+
+Lists are Notes with items, on the Notes page or in any chat with no model: `list groceries: milk, eggs`,
+`list phones: kobi: 054…` (a `key: value` entry; the same key again changes its value), `list groceries`,
+`list phones kobi`, `lists`, `list groceries remove eggs`, `list clear groceries` (the ticked ones) and
+`list delete groceries` (asks Delete or Keep). qbot may add items, tagged as its own; it changes a value
+only once you approve it in the Inbox, and never ticks, removes or deletes. At most 50 lists, 200 items a
+list, 200 characters an item, 40 a key or name.

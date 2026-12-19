@@ -967,9 +967,11 @@ name = "qbot"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anthropic" },
     { name = "deepagents" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "langchain" },
     { name = "langchain-anthropic" },
     { name = "langchain-core" },
@@ -990,9 +992,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anthropic", specifier = "==2.21.0" },
     { name = "deepagents", specifier = "==0.7.53" },
     { name = "fastapi", specifier = "==0.168.1" },
     { name = "httpx", specifier = "==0.29.0" },
+    { name = "httpx2", specifier = "==2.18.1" },
     { name = "langchain", specifier = "==1.7.0" },
     { name = "langchain-anthropic", specifier = "==1.9.1" },
     { name = "langchain-core", specifier = "==1.9.5" },

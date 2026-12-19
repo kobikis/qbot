@@ -28,7 +28,7 @@ import sqlite3
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -37,7 +37,6 @@ from qbot.agent.protocol import (
     Decision,
     FailedEvent,
     MessageFile,
-    ModelChoice,
     PausedEvent,
     PlanEvent,
     StepEvent,
@@ -46,10 +45,14 @@ from qbot.agent.protocol import (
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
+from qbot.gateway.grants import Grant
+from qbot.gateway.usage import Usage
 from qbot.inbox import store as inbox
+from qbot.model.catalog import dollars
+from qbot.model.task import ModelUnavailable, TaskModel, dump_task_model, load_task_model
 from qbot.tasks import events
 from qbot.tasks.ended import task_ended
-from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
+from qbot.tasks.prompt import area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
 log = logging.getLogger("qbot.tasks")
@@ -64,6 +67,20 @@ Status = Literal["queued", "working", "waiting", "done", "failed"]
 AgentState = Literal["up", "restarting", "down"]
 
 
+class TaskModels(Protocol):
+    async def for_task(self) -> TaskModel:
+        """The model the next Task runs on; `ModelUnavailable` (in words) if it can't run."""
+        ...
+
+
+def budget_stop(budget_usd: float, spent_usd: float) -> str:
+    """The line a Task over its budget ends with."""
+    return (
+        f"qbot stopped this Task at its {dollars(budget_usd)} budget, after spending about "
+        f"${spent_usd:.2f}. Raise the Task budget in Settings → Model, or ask for less at once."
+    )
+
+
 class Step(BaseModel):
     at: str
     text: str
@@ -72,6 +89,17 @@ class Step(BaseModel):
 class PlanStep(BaseModel):
     text: str
     status: Literal["pending", "in_progress", "completed"]
+
+
+class TaskCost(BaseModel):
+    """What the gateway counted for the Task's model calls: tokens, and on Claude the estimated
+    cost in dollars (0 on Ollama, which runs on this Mac)."""
+
+    usd: float
+    inputTokens: int
+    outputTokens: int
+    cacheWriteTokens: int
+    cacheReadTokens: int
 
 
 class TaskView(BaseModel):
@@ -87,6 +115,9 @@ class TaskView(BaseModel):
     stepCount: int
     plan: list[PlanStep]
     lines: list[str]
+    # What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), and what it cost, once it ended.
+    model: str | None
+    cost: TaskCost | None
 
 
 class AgentStatus(BaseModel):
@@ -120,7 +151,32 @@ def _view(row: Any) -> TaskView:
         stepCount=row["step_count"],
         plan=json.loads(row["plan"]),
         lines=json.loads(row["lines"]),
+        model=row["model"],
+        cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
     )
+
+
+def _usage(cost: TaskCost) -> Usage:
+    return Usage(
+        input_tokens=cost.inputTokens,
+        output_tokens=cost.outputTokens,
+        cache_write_tokens=cost.cacheWriteTokens,
+        cache_read_tokens=cost.cacheReadTokens,
+        usd=cost.usd,
+    )
+
+
+def _cost(grant: Grant) -> str | None:
+    usage = grant.usage
+    if usage.tokens == 0:
+        return None
+    return TaskCost(
+        usd=round(usage.usd, 6),
+        inputTokens=usage.input_tokens,
+        outputTokens=usage.output_tokens,
+        cacheWriteTokens=usage.cache_write_tokens,
+        cacheReadTokens=usage.cache_read_tokens,
+    ).model_dump_json()
 
 
 class TaskService:
@@ -131,13 +187,13 @@ class TaskService:
         clock: Clock,
         gateway: Gateway,
         runner: AgentRunner,
-        model: ModelChoice | None = None,
+        models: TaskModels,
     ) -> None:
         self._database = database
         self._clock = clock
         self._gateway = gateway
         self._runner = runner
-        self._model = model or ModelChoice(provider="anthropic", name=DEFAULT_MODEL)
+        self._models = models
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
         self._calls: dict[str, Counter[str]] = {}
@@ -339,10 +395,15 @@ class TaskService:
         self._notify(task_id)
         return waiting > 0
 
-    def _launch(self, task_id: str) -> None:
-        job = asyncio.get_running_loop().create_task(self._run(task_id))
+    def _launch(self, task_id: str) -> asyncio.Event:
+        """Runs the Task; the event is set once its request is handed to the agent (or the run
+        ended before that)."""
+        handed = asyncio.Event()
+        job = asyncio.get_running_loop().create_task(self._run(task_id, handed))
         self._running.add(job)
         job.add_done_callback(self._running.discard)
+        job.add_done_callback(lambda _: handed.set())
+        return handed
 
     # The agent's health: up, restarting after it stopped, or down saying why.
 
@@ -389,20 +450,50 @@ class TaskService:
             ).fetchall()
             db.execute("UPDATE task_agent_runs SET waiting = 0 WHERE waiting = 1")
         for row in rows:
-            self._launch(row["id"])
+            handed = self._launch(row["id"])
             self._notify(row["id"])
+            # In order: the next one starts once this one's request has reached the agent.
+            await handed.wait()
 
-    async def _run(self, task_id: str) -> None:
+    async def _task_model(self, task_id: str, row: Any) -> TaskModel | None:
+        """What the Task runs on: the model Settings → Model names when its first run starts (so
+        a change takes effect on the next Task), and the same one on every later run (a resume,
+        or a run after the Owner's decisions). None if it can't run: the Task has ended."""
+        if row["run_on"] is not None:
+            return load_task_model(row["run_on"])
+        try:
+            model = await self._models.for_task()
+        except ModelUnavailable as unavailable:
+            await self._end(
+                task_id, answer=None, failure=str(unavailable), lines=json.loads(row["lines"])
+            )
+            return None
+        await self._update(task_id, "model = ?, run_on = ?", (model.label, dump_task_model(model)))
+        return model
+
+    async def _run(self, task_id: str, handed: asyncio.Event) -> None:
         """One run of the agent for the Task: to its end, or back into the queue."""
         with self._database.read() as db:
             row = db.execute(
-                "SELECT t.text, t.steps, t.step_count, t.lines, r.runs, r.stops "
+                "SELECT t.text, t.steps, t.step_count, t.lines, t.run_on, t.cost, r.runs, r.stops "
                 "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
                 (task_id,),
             ).fetchone()
             # The Owner's decisions on the latest pause, once all are made (else None).
             decisions: dict[str, list[Decision]] | None = inbox.decisions(db, task_id)
-        grant = self._gateway.open(task_id, task_id, self._model)
+        model = await self._task_model(task_id, row)
+        if model is None:
+            return
+        grant = self._gateway.open(
+            task_id,
+            task_id,
+            model.choice,
+            budget_usd=model.budget_usd,
+            ollama_base=model.ollama_base,
+        )
+        # Its budget holds across its runs: a resumed run starts from what the last ones spent.
+        if row["cost"] is not None:
+            grant.usage.add(_usage(TaskCost.model_validate_json(row["cost"])))
         # A resumed run goes on with what the last one did: its tool-call counts, its lines.
         grant.calls.update(self._calls.get(task_id, Counter[str]()))
         for line in json.loads(row["lines"]):
@@ -421,12 +512,13 @@ class TaskService:
                 system_prompt=system_prompt(
                     self._clock(), area_prompt_parts(self._database, task_id)
                 ),
-                model=self._model,
+                model=model.choice,
                 key=grant.key,
                 resume=row["runs"] > 0,
                 decisions=decisions,
                 files=self._files.get(task_id, []),
             )
+            handed.set()
             async for line in self._runner.run(request):
                 event = events.parse_event(line)
                 if event is None or answer is not None or failure is not None or paused:
@@ -456,13 +548,18 @@ class TaskService:
         except asyncio.CancelledError:
             # The app is shutting down: the Task waits for its next start, its stop not counted.
             self._gateway.close(grant)
+            await self._update(task_id, "cost = ?", (_cost(grant),))
             await self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
         self._gateway.close(grant)
         self._calls[task_id] = grant.calls
+        await self._update(task_id, "cost = ?", (_cost(grant),))
         lines = list(grant.answer_lines)
+        if answer is None and grant.budget_stopped and grant.budget_usd is not None:
+            failure = budget_stop(grant.budget_usd, grant.usage.usd)
+            paused = None
         if paused is not None:
             try:
                 if not await self._pause(task_id, paused, lines):

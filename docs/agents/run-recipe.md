@@ -15,7 +15,10 @@ QBOT_DATA_DIR="$QBOT_STATE/data" uv run --locked uvicorn e2e_app:create_e2e_app 
 ```
 
 This is the e2e app (`tests/e2e_app.py`): the real app with an empty data dir under `QBOT_DATA_DIR`, secrets
-in memory (never the Keychain), and the agent in-process on a scripted fake model (no Docker, no Claude). Never boot `qbot.app` itself in a sandbox: its secrets go to the Keychain and its
+in memory (never the Keychain), and the agent in-process on a scripted fake model (no Docker, no Claude). A
+question with `[through the gateway]` in it runs on the agent's real Claude or Ollama client instead, through
+the gateway to a fake Anthropic and a fake Ollama in the same process (Settings → Model picks which; any
+loopback Ollama address reaches the fake). Never boot `qbot.app` itself in a sandbox: its secrets go to the Keychain and its
 data to `~/.local/share/qbot`. It listens on 127.0.0.1:3100 only; open the UI at http://localhost:3100
 (passkeys need a domain name, and the app sends 127.0.0.1 there). `make deps` takes about a minute from a
 fresh clone, the UI build a few seconds.

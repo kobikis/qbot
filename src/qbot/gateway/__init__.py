@@ -2,10 +2,14 @@
 
 It holds no secret itself: it reads the Owner's from the `SecretStore` when it adds one to a call.
 It serves, to a caller with a running Task's key:
-- `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
+- `POST /anthropic/v1/messages` (and `count_tokens`): the model call on Claude, with the Owner's
+  key added, until the Task's budget is spent;
+- `POST /ollama/api/chat`: the model call on Ollama, to Ollama on this Mac, for the Task's model;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
-  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`). After a
+  private read, other operators' outbound tools are refused for the rest of the Task
+  (`qbot.gateway.private_reads`, ADR-0004); both answers say which tools are closed;
 - `POST /skills/list`, `POST /skills/read`: the Owner's enabled Skills, and their files one by one
   (`qbot.skills.library`), recording each Skill the Task read.
 - `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
@@ -25,7 +29,7 @@ import os
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -34,16 +38,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
+from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, OLLAMA_PATH, ModelChoice
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.facts.prompt import facts_prompt
-from qbot.gateway import checkpoints
+from qbot.gateway import checkpoints, private_reads
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
 from qbot.gateway.grants import Grant, Grants
 from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult, validation_words
+from qbot.gateway.usage import claude_usage, metered, ollama_usage
 from qbot.inbox import store as inbox
+from qbot.model.catalog import dollars, is_cloud_model
+from qbot.model.ollama import Ollama, OllamaUnreachable
 from qbot.secret_store import SecretError, SecretStore
 from qbot.skills import library as skills
 
@@ -54,6 +61,17 @@ WRONG_HOST = f"The gateway only answers as {GATEWAY_HOST}."
 NO_BROWSERS = "The gateway doesn't answer browsers."
 NO_KEY_GIVEN = "The gateway needs a running Task's key."
 NOT_SERVED = "The gateway doesn't serve that."
+NOT_ON_CLAUDE = "This Task runs on Ollama, not Claude."
+NOT_ON_OLLAMA = "This Task runs on Claude, not Ollama."
+MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024
+
+
+def budget_words(budget_usd: float) -> str:
+    return (
+        f"This Task has spent its {dollars(budget_usd)} budget. Stop and answer with what you have."
+    )
+
+
 NOT_APPROVED = (
     "{tool} only runs once the Owner approves it in the Inbox, and only as approved. "
     "Call it as proposed and wait for the Owner's decision."
@@ -131,18 +149,39 @@ class Gateway:
         clock: Clock,
         tools: ToolRegistry,
         anthropic: AnthropicUpstream | None = None,
+        ollama: Ollama | None = None,
     ) -> None:
         self.database = database
         self.secret_store = secret_store
         self.clock = clock
         self.tools = tools
         self.anthropic = anthropic if anthropic is not None else AnthropicUpstream()
+        self.ollama = ollama if ollama is not None else Ollama()
         self.grants = Grants()
         self.app = self._build()
 
-    def open(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        """A grant for a Task that is starting: its key goes to the agent on stdin only."""
-        return self.grants.issue(task_id, thread_id, model)
+    def open(
+        self,
+        task_id: str,
+        thread_id: str,
+        model: ModelChoice,
+        *,
+        budget_usd: float | None = None,
+        ollama_base: str | None = None,
+        read_private: bool = False,
+    ) -> Grant:
+        """A grant for a Task that is starting: its key goes to the agent on stdin only. On
+        Claude, the gateway refuses model calls once the Task's usage reaches `budget_usd`; on
+        Ollama, it forwards to `ollama_base`. `read_private`: the Task starts as having read
+        something private (its Conversation's)."""
+        return self.grants.issue(
+            task_id,
+            thread_id,
+            model,
+            budget_usd=budget_usd,
+            ollama_base=ollama_base,
+            read_private=read_private,
+        )
 
     def close(self, grant: Grant) -> None:
         self.grants.revoke(grant)
@@ -166,6 +205,7 @@ class Gateway:
         app.add_exception_handler(Refused, refused)
 
         app.post(ANTHROPIC_PATH + "/{path:path}")(self._model_call)
+        app.post(OLLAMA_PATH + "/api/chat")(self._ollama_chat)
         app.post("/checkpoints/get")(self._checkpoint_get)
         app.post("/checkpoints/list")(self._checkpoint_list)
         app.post("/checkpoints/put")(self._checkpoint_put)
@@ -205,7 +245,20 @@ class Gateway:
 
     async def _model_call(self, path: str, request: Request) -> Response:
         grant: Grant = request.state.grant
+        if grant.model.provider != "anthropic":
+            raise Refused(403, NOT_ON_CLAUDE)
         body = checked_model_call(await request.body(), grant.model.name)
+        carried = private_reads.model_tools(body)
+        if carried:
+            with self.database.read() as db:
+                read = private_reads.sources(db, grant)
+            if read:
+                raise Refused(
+                    403, private_reads.MODEL_TOOLS_CLOSED.format(tools=", ".join(carried))
+                )
+        if grant.budget_usd is not None and grant.budget_spent and "count_tokens" not in path:
+            grant.budget_stopped = True
+            raise Refused(402, budget_words(grant.budget_usd))
         try:
             api_key = await run_in_threadpool(self.secret_store.read, ANTHROPIC_KEY_SECRET)
         except SecretError:
@@ -215,6 +268,35 @@ class Gateway:
         status, headers, chunks = await self.anthropic.forward(
             "/" + path, request.url.query, dict(request.headers), body, api_key
         )
+        if path == "v1/messages" and status < 400:
+            model = grant.model.name
+            chunks = metered(chunks, lambda raw: claude_usage(raw, model), grant.usage.add)
+        return StreamingResponse(chunks, status_code=status, headers=headers)
+
+    async def _ollama_chat(self, request: Request) -> Response:
+        """One chat call to Ollama on this Mac, for the Task's own model: never a cloud model,
+        never another address than the one the app gave the grant."""
+        grant: Grant = request.state.grant
+        if grant.model.provider != "ollama" or grant.ollama_base is None:
+            raise Refused(403, NOT_ON_OLLAMA)
+        raw = await request.body()
+        if len(raw) > MAX_OLLAMA_BODY_BYTES:
+            raise Refused(413, "That model call is too large.")
+        try:
+            body: Any = json.loads(raw)
+        except ValueError:
+            raise Refused(400, "A model call is one JSON object.") from None
+        if not isinstance(body, dict):
+            raise Refused(400, "A model call is one JSON object.")
+        model: Any = cast(dict[str, Any], body).get("model")
+        if model != grant.model.name or is_cloud_model(str(model)):
+            raise Refused(403, f"This Task runs on {grant.model.name} only.")
+        try:
+            status, headers, chunks = await self.ollama.chat(grant.ollama_base, raw)
+        except OllamaUnreachable as error:
+            raise Refused(502, str(error)) from None
+        if status < 400:
+            chunks = metered(chunks, ollama_usage, grant.usage.add)
         return StreamingResponse(chunks, status_code=status, headers=headers)
 
     # --- Checkpoints ---
@@ -254,7 +336,14 @@ class Gateway:
 
     async def _tools_list(self, request: Request) -> dict[str, Any]:
         await _parsed(request, _Empty, limit=1024)
-        return {"tools": [tool.spec() for tool in self.tools.all()]}
+        async with self.database.transaction() as db:
+            private_reads.note_read_before(db, request.state.grant)
+            read = private_reads.sources(db, request.state.grant)
+        tools = self.tools.all()
+        return {
+            "tools": [tool.spec() for tool in tools],
+            "closed": private_reads.closed(tools, read),
+        }
 
     async def _tools_call(self, request: Request) -> dict[str, Any]:
         grant: Grant = request.state.grant
@@ -273,7 +362,14 @@ class Gateway:
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
 
-        def approved_and_counted(db: sqlite3.Connection) -> None:
+        def allowed_and_counted(db: sqlite3.Connection) -> None:
+            read = private_reads.sources(db, grant)
+            if private_reads.closes(tool, read):
+                to = tool.outbound.name if tool.outbound is not None else tool.name
+                line = private_reads.skipped_line(tool.name, to)
+                if line not in grant.answer_lines:
+                    grant.add_answer_line(line)
+                raise Refused(403, private_reads.closed_words(tool.name, to))
             if tool.proposal is not None and not inbox.take_approval(
                 db,
                 thread_id=grant.thread_id,
@@ -294,24 +390,32 @@ class Gateway:
                 database=self.database,
             )
 
+        def read_after(db: sqlite3.Connection) -> set[str]:
+            # Once the call worked: a private read is recorded before its result goes back.
+            if tool.private_read:
+                private_reads.record(db, grant, tool)
+            return private_reads.sources(db, grant)
+
         result: ToolResult
         if inspect.iscoroutinefunction(tool.run):
             # Never holding the write lock across its awaits (`qbot.gateway.tools`).
             async with self.database.transaction() as db:
-                approved_and_counted(db)
+                allowed_and_counted(db)
             with self.database.read() as db:
                 result = await tool.run(context(db), arguments)
+            async with self.database.transaction() as db:
+                read = read_after(db)
         else:
 
-            def run_sync() -> ToolResult:
+            def run_sync() -> tuple[ToolResult, set[str]]:
                 with self.database.connect() as db:
-                    approved_and_counted(db)
+                    allowed_and_counted(db)
                     outcome = tool.run(context(db), arguments)
                     if isinstance(outcome, Awaitable):
                         raise TypeError(f"Gateway tool {tool.name} awaits: make it `async def`.")
-                    return outcome
+                    return outcome, read_after(db)
 
-            result = await asyncio.to_thread(run_sync)
+            result, read = await asyncio.to_thread(run_sync)
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]
@@ -319,7 +423,11 @@ class Gateway:
             {"type": "image", "mime_type": image.mime_type, "base64": image.base64}
             for image in result.images
         ]
-        return {"content": content}
+        return {
+            "content": content,
+            "private_read": tool.private_read,
+            "closed": private_reads.closed(self.tools.all(), read),
+        }
 
     # --- The Owner's Skills ---
 
