@@ -123,8 +123,10 @@ class Database:
 
     @contextmanager
     def read(self) -> Generator[sqlite3.Connection]:
-        """A read-only transaction: one snapshot, never waiting for a writer. Safe anywhere."""
+        """A read-only transaction: one snapshot, never waiting for a writer. Safe anywhere. A
+        write in it fails at once ("attempt to write a readonly database") rather than wait."""
         conn = self._begin("DEFERRED")
+        conn.execute("PRAGMA query_only = ON")
         try:
             yield conn
         finally:

@@ -10,6 +10,7 @@ through the loop), so both sit out the busy timeout and one fails.
 import asyncio
 import inspect
 import json
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -27,6 +28,7 @@ from qbot.agent.protocol import GATEWAY_URL
 from qbot.db import BlockingOnTheEventLoop, Database
 from qbot.deps import get_db
 from qbot.gateway import Gateway
+from qbot.gateway.tools import GatewayTool, ToolContext, ToolInput, ToolRegistry, ToolResult
 from qbot.settings import Settings
 from support.agents import LinesRunner
 from support.authenticator import SoftAuthenticator
@@ -189,3 +191,90 @@ async def test_a_blocking_write_on_the_event_loop_is_refused_at_once(settings: S
         db.execute("CREATE TABLE ok (n INTEGER)")
     with database.read() as db:
         assert db.execute("SELECT COUNT(*) FROM ok").fetchone()[0] == 0
+
+
+class _Nothing(ToolInput):
+    pass
+
+
+def _writes_elsewhere(database: Database) -> None:
+    with database.connect() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS elsewhere (n INTEGER)")
+        db.execute("INSERT INTO elsewhere VALUES (1)")
+
+
+async def _call_tool(gateway: Gateway, name: str) -> httpx.Response:
+    grant = open_task(gateway)
+    transport = httpx.ASGITransport(app=gateway.app, client=("127.0.0.1", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url=GATEWAY_URL) as agent:
+        return await agent.post(
+            "/tools/call",
+            json={"name": name, "arguments": {}},
+            headers={"authorization": f"Bearer {grant.key}"},
+        )
+
+
+@pytest.mark.anyio
+async def test_an_async_tool_holds_no_write_lock_while_it_awaits(
+    settings: Settings, secret_store: MemorySecretStore
+) -> None:
+    """It may await something slow (an MCP server, say): every other writer would wait on it."""
+    database: list[Database] = []
+
+    async def awaits_a_writer(ctx: ToolContext, _: _Nothing) -> ToolResult:
+        await asyncio.to_thread(_writes_elsewhere, database[0])  # Another writer, meanwhile.
+        with pytest.raises(sqlite3.OperationalError):  # Its snapshot is read-only.
+            ctx.db.execute("INSERT INTO elsewhere VALUES (2)")
+        assert ctx.database is not None
+        async with ctx.database.transaction() as db:  # A short write of its own.
+            db.execute("INSERT INTO elsewhere VALUES (3)")
+        return ToolResult(text="ok")
+
+    tool = GatewayTool(
+        name="slow_tool",
+        description="Awaits.",
+        step="Waiting",
+        input=_Nothing,
+        run=awaits_a_writer,
+        max_calls_per_task=1,
+    )
+    gateway = make_gateway(settings, secret_store, tools=ToolRegistry([tool]))
+    database.append(gateway.database)
+    started = time.monotonic()
+
+    response = await _call_tool(gateway, "slow_tool")
+
+    assert response.status_code == 200, response.text
+    assert time.monotonic() - started < 3
+    with gateway.database.read() as db:
+        assert [n for (n,) in db.execute("SELECT n FROM elsewhere ORDER BY n")] == [1, 3]
+
+
+@pytest.mark.anyio
+async def test_a_sync_tool_runs_off_the_event_loop_in_its_own_transaction(
+    settings: Settings, secret_store: MemorySecretStore
+) -> None:
+    ran_on: list[threading.Thread] = []
+
+    def writes(ctx: ToolContext, _: _Nothing) -> ToolResult:
+        ran_on.append(threading.current_thread())
+        ctx.db.execute("CREATE TABLE IF NOT EXISTS mine (n INTEGER)")
+        ctx.db.execute("INSERT INTO mine VALUES (1)")
+        return ToolResult(text="ok")
+
+    tool = GatewayTool(
+        name="sync_tool",
+        description="Writes.",
+        step="Writing",
+        input=_Nothing,
+        run=writes,
+        max_calls_per_task=1,
+    )
+    gateway = make_gateway(settings, secret_store, tools=ToolRegistry([tool]))
+
+    response = await _call_tool(gateway, "sync_tool")
+
+    assert response.status_code == 200, response.text
+    assert ran_on != [threading.current_thread()]
+    with gateway.database.read() as db:
+        assert db.execute("SELECT COUNT(*) FROM mine").fetchone()[0] == 1

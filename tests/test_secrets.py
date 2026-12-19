@@ -1,8 +1,12 @@
 import logging
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from qbot.db import Database
+from qbot.settings import Settings
 from support.clients import FakeClock
 from support.fakes import MemorySecretStore
 
@@ -86,3 +90,30 @@ def test_a_secret_is_never_logged(owner: TestClient, caplog: pytest.LogCaptureFi
 def test_secrets_need_a_session(client: TestClient, secret_store: MemorySecretStore) -> None:
     assert client.put("/api/secrets/x-token", json={"value": VALUE}).status_code == 401
     assert secret_store.values == {}
+
+
+def test_a_write_elsewhere_during_the_request_doesnt_fail_it(
+    owner: TestClient, secret_store: MemorySecretStore, settings: Settings
+) -> None:
+    # A running Task saves checkpoints all the time. One that comes while the route runs waits
+    # for the route's transaction, which holds the write lock from its start, and lands after.
+    saved = secret_store.write
+    others: list[threading.Thread] = []
+
+    def other_writer() -> None:
+        with Database(settings.db_path).connect() as other:
+            other.execute("INSERT INTO secrets (name, updated_at) VALUES ('other', 'x')")
+
+    def write_while_someone_else_writes(name: str, value: str) -> None:
+        saved(name, value)
+        others.append(threading.Thread(target=other_writer))
+        others[0].start()
+        time.sleep(0.05)
+
+    secret_store.write = write_while_someone_else_writes  # type: ignore[method-assign]
+
+    response = owner.put("/api/secrets/anthropic-api-key", json={"value": VALUE})
+    others[0].join(5)
+
+    assert response.status_code == 200
+    assert {s["name"] for s in owner.get("/api/secrets").json()} >= {"anthropic-api-key", "other"}

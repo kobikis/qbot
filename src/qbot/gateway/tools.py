@@ -35,10 +35,16 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 the step that was under way runs again from its start, so a tool may be called again with the same
 arguments after it already ran (qbot#6). Make a write idempotent, or check for what it already did.
 
-A tool's `run` gets a `ToolContext`: the Task, the app's database connection (a write transaction
-committed when the call ends; it holds the write lock, so an async tool must not await anything
-slow while it has it, see `qbot.db`), the clock, and `add_answer_line` for a line the app shows
-under the answer. A tool that writes Owner data only ever proposes, or makes one of the capped
+A tool that reads the Owner's private data (Notes, Lists, Memory) sets `private_read=True`
+(ADR-0004): a Task that called it has made a private read.
+
+A tool's `run` gets a `ToolContext`: the Task, the app's database connection, the clock, and
+`add_answer_line` for a line the app shows under the answer. A sync `run` runs in a worker thread
+in a write transaction (`ctx.db`), committed when it returns. An async `run` never holds the write
+lock while it awaits: its `ctx.db` is a read-only snapshot, and it writes in a short
+`async with ctx.database.transaction()` of its own (`qbot.db`).
+
+A tool that writes Owner data only ever proposes, or makes one of the capped
 automatic adds (ADR-0002).
 
 **A tool that needs the Owner's approval** (a Proposal kind: a Fact, a List value change, a
@@ -71,6 +77,7 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from qbot.db import Database
 from qbot.deps import Clock
 
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -110,11 +117,16 @@ class ToolResult:
 
 @dataclass(frozen=True)
 class ToolContext:
+    """What a tool's `run` gets. A sync `run` runs in a worker thread, and `db` is a write
+    transaction committed when it returns. An async `run` gets `db` as a read-only snapshot, and
+    writes in `async with database.transaction()`, after any slow await (`qbot.db`)."""
+
     task_id: str
     thread_id: str
     db: sqlite3.Connection
     clock: Clock
     add_answer_line: Callable[[str], None]
+    database: Database | None = None
 
 
 type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
@@ -145,11 +157,13 @@ PROPOSAL_KIND_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 @dataclass(frozen=True)
 class ProposalKind[I: ToolInput]:
     """Marks a gateway tool for approval. `id` names the kind (the Inbox filters by it), `label`
-    is its name in the Inbox ("Fact"), `describe` words one call for the Owner."""
+    is its name in the Inbox ("Fact"), `describe` words one call for the Owner, and `approve` is
+    the Inbox's Approve button's word for it ("Remember")."""
 
     id: str
     label: str
     describe: ProposalDescribe[I]
+    approve: str = "Approve"
 
 
 class ToolDefinitionError(Exception):
@@ -166,6 +180,9 @@ class GatewayTool[I: ToolInput]:
     max_calls_per_task: int
     max_result_chars: int = DEFAULT_MAX_RESULT_CHARS
     proposal: ProposalKind[I] | None = None
+    # True when a call reads something private of the Owner's (a Note, a List, recalled Memory):
+    # ADR-0004's private read, after which #14 closes other operators' tools for the Task.
+    private_read: bool = False
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -181,10 +198,13 @@ class GatewayTool[I: ToolInput]:
         if not 1 <= len(self.description) <= MAX_DESCRIPTION or not self.step.strip():
             raise ToolDefinitionError(f"{self.name}: it needs a description and a step.")
         if self.proposal is not None and (
-            not PROPOSAL_KIND_ID.match(self.proposal.id) or not self.proposal.label.strip()
+            not PROPOSAL_KIND_ID.match(self.proposal.id)
+            or not self.proposal.label.strip()
+            or not 1 <= len(self.proposal.approve.strip()) <= 20
         ):
             raise ToolDefinitionError(
-                f"{self.name}: its proposal kind needs a snake_case id and a label."
+                f"{self.name}: its proposal kind needs a snake_case id, a label and an approve "
+                "word."
             )
         object.__setattr__(self, "parameters", self.input.model_json_schema())
 

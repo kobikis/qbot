@@ -5,17 +5,22 @@ It serves, to a caller with a running Task's key:
 - `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
-  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`).
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
+- `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
+  every run (`qbot.facts.prompt`).
 It refuses everything else: other paths, callers without a key, other host names, browsers.
 
 `Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
 UI (`qbot.serve`); in tests and `make dev` the in-process agent calls it with no socket.
 """
 
+import asyncio
+import inspect
 import ipaddress
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -29,6 +34,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.facts.prompt import facts_prompt
 from qbot.gateway import checkpoints
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
@@ -162,6 +168,7 @@ class Gateway:
         app.post("/checkpoints/writes")(self._checkpoint_writes)
         app.post("/tools/list")(self._tools_list)
         app.post("/tools/call")(self._tools_call)
+        app.post("/facts")(self._facts)
         return app
 
     async def _guard(
@@ -230,6 +237,13 @@ class Gateway:
             checkpoints.put_writes(db, request.state.grant.thread_id, body)
         return {}
 
+    # --- The Owner's Facts: not a private read (ADR-0004), they are the Owner's own words ---
+
+    async def _facts(self, request: Request) -> dict[str, str]:
+        await _parsed(request, _Empty, limit=1024)
+        with self.database.read() as db:
+            return {"prompt": facts_prompt(db)}
+
     # --- qbot's tools ---
 
     async def _tools_list(self, request: Request) -> dict[str, Any]:
@@ -252,7 +266,8 @@ class Gateway:
             arguments = tool.input.model_validate_json(json.dumps(call.arguments))
         except ValidationError as error:
             raise Refused(422, validation_words(error)) from None
-        async with self.database.transaction() as db:
+
+        def approved_and_counted(db: sqlite3.Connection) -> None:
             if tool.proposal is not None and not inbox.take_approval(
                 db,
                 thread_id=grant.thread_id,
@@ -262,15 +277,35 @@ class Gateway:
             ):
                 raise Refused(403, NOT_APPROVED.format(tool=tool.name))
             grant.calls[tool.name] += 1
-            context = ToolContext(
+
+        def context(db: sqlite3.Connection) -> ToolContext:
+            return ToolContext(
                 task_id=grant.task_id,
                 thread_id=grant.thread_id,
                 db=db,
                 clock=self.clock,
                 add_answer_line=grant.add_answer_line,
+                database=self.database,
             )
-            outcome = tool.run(context, arguments)
-            result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome
+
+        result: ToolResult
+        if inspect.iscoroutinefunction(tool.run):
+            # Never holding the write lock across its awaits (`qbot.gateway.tools`).
+            async with self.database.transaction() as db:
+                approved_and_counted(db)
+            with self.database.read() as db:
+                result = await tool.run(context(db), arguments)
+        else:
+
+            def run_sync() -> ToolResult:
+                with self.database.connect() as db:
+                    approved_and_counted(db)
+                    outcome = tool.run(context(db), arguments)
+                    if isinstance(outcome, Awaitable):
+                        raise TypeError(f"Gateway tool {tool.name} awaits: make it `async def`.")
+                    return outcome
+
+            result = await asyncio.to_thread(run_sync)
         content: list[dict[str, str]] = [
             {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
         ]

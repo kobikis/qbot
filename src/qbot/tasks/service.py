@@ -36,6 +36,7 @@ from qbot.agent.protocol import (
     AnswerEvent,
     Decision,
     FailedEvent,
+    MessageFile,
     ModelChoice,
     PausedEvent,
     PlanEvent,
@@ -139,6 +140,8 @@ class TaskService:
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
         self._calls: dict[str, Counter[str]] = {}
+        # Each Task's message files, in memory only, until it ends (qbot.tasks.files).
+        self._files: dict[str, list[MessageFile]] = {}
         self._state: AgentState = "up"
         self._problem: str | None = None
         self._recovery: asyncio.Task[None] | None = None
@@ -181,12 +184,18 @@ class TaskService:
         self._recover(wait_first=False)
 
     async def start(
-        self, text: str, *, then: Callable[[sqlite3.Connection, str], None] | None = None
+        self,
+        text: str,
+        files: list[MessageFile] | None = None,
+        *,
+        then: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> TaskView:
         """Starts a Task for `text`. Returns it, working, or queued while the agent is down.
 
-        `then(db, task_id)` writes what goes with the Task (the Schedule it is a run of, say) in
-        the same transaction, so it is there before the Task's run begins."""
+        `files`, the message's Attachments, go to this Task's agent only and are kept in memory
+        only, never stored: a Task resumed after qbot restarts has lost them (its Conversation
+        still names them). `then(db, task_id)` writes what goes with the Task (the Schedule it is
+        a run of, say) in the same transaction, so it is there before the Task's run begins."""
         task_id = uuid.uuid4().hex
         waits = self._state != "up"
         async with self._database.transaction() as db:
@@ -200,6 +209,8 @@ class TaskService:
             )
             if then is not None:
                 then(db, task_id)
+        if files:
+            self._files[task_id] = files
         if not waits:
             self._launch(task_id)
         view = self.get(task_id)
@@ -288,6 +299,7 @@ class TaskService:
     ) -> None:
         status = "done" if answer is not None else "failed"
         self._calls.pop(task_id, None)
+        self._files.pop(task_id, None)
         await self._update(
             task_id,
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
@@ -411,6 +423,7 @@ class TaskService:
                 key=grant.key,
                 resume=row["runs"] > 0,
                 decisions=decisions,
+                files=self._files.get(task_id, []),
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)

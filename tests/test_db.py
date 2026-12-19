@@ -99,3 +99,35 @@ def test_the_app_migrates_its_database_on_start(tmp_path: Path) -> None:
     applied = Database(settings.db_path).applied_migrations()
     assert "0001_auth.sql" in applied
     assert len(applied) == len(set(applied))
+
+
+def test_a_write_transaction_holds_the_write_lock_from_its_start(tmp_path: Path) -> None:
+    # So a read and then a write in it can't fail because someone else wrote in between.
+    database = Database(tmp_path / "qbot.db", migrations=tmp_path / "none")
+    (tmp_path / "none").mkdir()
+    database.migrate()
+    with database.connect() as db:
+        db.execute("SELECT count(*) FROM schema_migrations").fetchone()
+        other = sqlite3.connect(database.path, timeout=0)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            other.execute("INSERT INTO schema_migrations VALUES ('x', 'y', 'z')")
+        other.close()
+        db.execute("INSERT INTO schema_migrations VALUES ('a', 'b', 'c')")
+
+    assert database.applied_migrations() == ["a"]
+
+
+def test_a_write_transaction_that_fails_leaves_nothing(tmp_path: Path) -> None:
+    database = Database(tmp_path / "qbot.db", migrations=tmp_path / "none")
+    (tmp_path / "none").mkdir()
+    database.migrate()
+
+    def fail_after_writing() -> None:
+        with database.connect() as db:
+            db.execute("INSERT INTO schema_migrations VALUES ('a', 'b', 'c')")
+            raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        fail_after_writing()
+
+    assert database.applied_migrations() == []
