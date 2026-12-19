@@ -38,6 +38,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.types import Command, Interrupt
 
 from qbot.agent.checkpointer import GatewayCheckpointSaver
+from qbot.agent.facts import FactsMiddleware, load_facts
 from qbot.agent.gateway_client import GatewayClient
 from qbot.agent.message_files import MessageFilesMiddleware, human_message
 from qbot.agent.protocol import (
@@ -159,18 +160,19 @@ async def run_task(
         tools, needs_approval = await gateway_tools(gateway)
         skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
         backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})
+        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11). The
+        # Skills middleware has a name of its own, so deepagents keeps it here, before the Facts.
+        middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            TodoListMiddleware(),
+            MessageFilesMiddleware(request),
+            RescanningSkillsMiddleware(backend),
+            FactsMiddleware(await load_facts(gateway)),
+        ]
         agent = create_deep_agent(
             model=model,
             tools=tools,
             system_prompt=request.system_prompt,
-            middleware=cast(
-                list[AgentMiddleware[Any, Any, Any]],
-                [
-                    TodoListMiddleware(),
-                    MessageFilesMiddleware(request),
-                    RescanningSkillsMiddleware(backend),
-                ],
-            ),
+            middleware=middleware,
             backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(needs_approval),

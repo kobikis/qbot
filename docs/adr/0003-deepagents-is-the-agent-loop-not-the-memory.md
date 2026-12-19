@@ -31,12 +31,16 @@ Why: deepagents saves writing a loop, planning, Subagents and approvals, but it 
 - Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
 - **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once.** An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
 
+## Amendment (qbot#11): how Facts reach a Task
+
+The Facts are added by qbot's own small agent middleware (`qbot.agent.facts.FactsMiddleware`), not MemoryMiddleware. At the start of every run the agent asks the gateway for the Facts section (`POST /facts`, written by the app, `qbot.facts.prompt`) and the middleware appends it to the system prompt on each model call. Nothing of it is kept in the thread's state, so an edit shows in the next Task of a Conversation, and in a paused Task once it carries on. It is the last middleware the agent passes to `create_deep_agent`, so the Facts end the system prompt after deepagents' own sections; deepagents puts its SkillsMiddleware after caller middleware, so whoever adds Skills keeps the Facts last (`tests/test_facts_in_tasks.py` checks the prompt ends with them).
+
 ## Amendment (qbot#15): how Skills reach the agent
 
 The container mounts no Owner data (ADR-0001, ADR-0002), so SkillsMiddleware can't read a Skills folder. Instead:
 - the Skills' files live in the data dir's `skills/<name>/`, each Skill fixed at its content hash; a Skill whose files no longer match is left out;
 - at the start of each run the agent asks the gateway for the enabled Skills (`/skills/list`: names, descriptions and file lists, no contents) and routes `/skills/` in its CompositeBackend to a read-only backend over them, beside the StateBackend scratch space;
 - SkillsMiddleware lists them from their front matter; a `read_file` of a Skill's file fetches it from the gateway (`/skills/read`), which records that the Task used that Skill. Writes under `/skills/` are refused;
-- the subclass (`RescanningSkillsMiddleware`) takes the stock middleware's place by name and clears the cached list before each run, so a Skill enabled mid-Conversation is seen on the next turn (#5416). The default general-purpose Subagent gets the stock middleware over the same backend; deepagents leaves the cached list out of a Subagent's state, so it loads afresh on each call.
+- the subclass (`RescanningSkillsMiddleware`) clears the cached list before each run, so a Skill enabled mid-Conversation is seen on the next turn (#5416). It has a name of its own, not the stock "SkillsMiddleware": create_deep_agent would put a middleware of that name after every caller middleware, after the Facts, which end the system prompt. So it sits before FactsMiddleware in the list, deepagents adds no SkillsMiddleware of its own, and the default general-purpose Subagent has no Skills (#14 replaces that Subagent; it can add them).
 
 Skills are instructions only: the library refuses any file that would run (a script, a shebang, a SKILL.md that runs shell on load or declares hooks) and any Markdown code block that looks like a script, since qbot has no shell.

@@ -152,6 +152,7 @@ class TestSaveAsSkill:
         [proposal] = qbot.waiting()
         assert proposal["kind"] == "skill"
         assert proposal["kindLabel"] == "Skill"
+        assert proposal["approveLabel"] == "Save skill"
         assert proposal["title"] == "Add the Skill flight-check"
         assert proposal["detail"] == drafted_skill(FARES, "flight-check")
         assert proposal["taskId"] == drafting["id"]

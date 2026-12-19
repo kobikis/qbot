@@ -53,6 +53,8 @@ class ProposalView(BaseModel):
     id: str
     kind: str
     kindLabel: str
+    # The Approve button's word for this kind ("Remember" for a Fact).
+    approveLabel: str
     title: str
     detail: str
     status: Status
@@ -118,6 +120,7 @@ def open_pause(
                 "tool": one_line(action.tool, 64),
                 "kind": "",
                 "kind_label": "",
+                "approve_label": "Approve",
                 "title": "",
                 "detail": "",
                 "arguments": "{}",
@@ -138,6 +141,7 @@ def open_pause(
                 row |= {
                     "kind": tool.proposal.id,
                     "kind_label": tool.proposal.label,
+                    "approve_label": tool.proposal.approve,
                     "title": one_line(text.title, TITLE_LIMIT) or tool.proposal.label,
                     "detail": _detail(text.detail),
                     "arguments": arguments.model_dump_json(),
@@ -149,9 +153,10 @@ def open_pause(
                 row["refusal"] = one_line(refused.reason, 300)
             db.execute(
                 "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
-                "tool, kind, kind_label, title, detail, arguments, status, refusal, created_at) "
-                "VALUES (:id, :task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, "
-                ":kind, :kind_label, :title, :detail, :arguments, :status, :refusal, :created_at)",
+                "tool, kind, kind_label, approve_label, title, detail, arguments, status, refusal, "
+                "created_at) VALUES (:id, :task_id, :thread_id, :pause_id, :interrupt_id, "
+                ":position, :tool, :kind, :kind_label, :approve_label, :title, :detail, "
+                ":arguments, :status, :refusal, :created_at)",
                 row
                 | {
                     "id": uuid.uuid4().hex,
@@ -202,6 +207,7 @@ def _view(row: sqlite3.Row) -> ProposalView:
         id=row["id"],
         kind=row["kind"],
         kindLabel=row["kind_label"],
+        approveLabel=row["approve_label"],
         title=row["title"],
         detail=row["detail"],
         status=row["status"],

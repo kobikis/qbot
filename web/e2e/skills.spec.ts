@@ -44,7 +44,7 @@ test("Save as skill under an answer drafts a Skill that is added, enabled, only 
   await expect(skillRow(page, name)).toHaveCount(0);
 
   await page.goto("/inbox");
-  await proposal.getByRole("button", { name: "Approve" }).click();
+  await proposal.getByRole("button", { name: "Save skill" }).click();
   await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
 
   // Added, enabled, and the drafting Task's answer says so; no Save as skill under it.

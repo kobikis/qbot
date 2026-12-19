@@ -146,11 +146,13 @@ PROPOSAL_KIND_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 @dataclass(frozen=True)
 class ProposalKind[I: ToolInput]:
     """Marks a gateway tool for approval. `id` names the kind (the Inbox filters by it), `label`
-    is its name in the Inbox ("Fact"), `describe` words one call for the Owner."""
+    is its name in the Inbox ("Fact"), `describe` words one call for the Owner, and `approve` is
+    the Inbox's Approve button's word for it ("Remember")."""
 
     id: str
     label: str
     describe: ProposalDescribe[I]
+    approve: str = "Approve"
 
 
 class ToolDefinitionError(Exception):
@@ -185,10 +187,13 @@ class GatewayTool[I: ToolInput]:
         if not 1 <= len(self.description) <= MAX_DESCRIPTION or not self.step.strip():
             raise ToolDefinitionError(f"{self.name}: it needs a description and a step.")
         if self.proposal is not None and (
-            not PROPOSAL_KIND_ID.match(self.proposal.id) or not self.proposal.label.strip()
+            not PROPOSAL_KIND_ID.match(self.proposal.id)
+            or not self.proposal.label.strip()
+            or not 1 <= len(self.proposal.approve.strip()) <= 20
         ):
             raise ToolDefinitionError(
-                f"{self.name}: its proposal kind needs a snake_case id and a label."
+                f"{self.name}: its proposal kind needs a snake_case id, a label and an approve "
+                "word."
             )
         object.__setattr__(self, "parameters", self.input.model_json_schema())
 

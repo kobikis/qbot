@@ -10,8 +10,13 @@ records that the Task used the Skill.
 
 **Rescanned every run** (ADR-0003): stock SkillsMiddleware loads the Skills once per thread and
 keeps them in the checkpointed state, so a Skill enabled mid-Conversation would never be seen
-(deepagents #5416). `RescanningSkillsMiddleware` loads them afresh on every run, and takes the
-stock middleware's place by name.
+(deepagents #5416). `RescanningSkillsMiddleware` loads them afresh on every run.
+
+**A name of its own**, not the stock "SkillsMiddleware": create_deep_agent puts a middleware with
+that name in the stock one's slot, after every caller middleware, which would put the Skills after
+the Owner's Facts; the Facts end the system prompt (qbot#11). With its own name it stays where
+`run_task` lists it, before FactsMiddleware. So deepagents adds no SkillsMiddleware of its own, and
+its default general-purpose Subagent gets none: Skills are the main agent's.
 """
 
 import json
@@ -178,8 +183,8 @@ class RescanningSkillsMiddleware(SkillsMiddleware[Any, Any]):
     @property
     @override
     def name(self) -> str:
-        # The stock middleware's name, so create_deep_agent puts this one in its place.
-        return "SkillsMiddleware"
+        # Not the stock name, which create_deep_agent would move after every caller middleware.
+        return "QbotSkillsMiddleware"
 
     @override
     def format_skills_locations(self) -> str:

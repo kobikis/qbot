@@ -8,6 +8,8 @@ It serves, to a caller with a running Task's key:
   for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
 - `POST /skills/list`, `POST /skills/read`: the Owner's enabled Skills, and their files one by one
   (`qbot.skills.library`), recording each Skill the Task read.
+- `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
+  every run (`qbot.facts.prompt`).
 It refuses everything else: other paths, callers without a key, other host names, browsers.
 
 `Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
@@ -32,6 +34,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.facts.prompt import facts_prompt
 from qbot.gateway import checkpoints
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
@@ -168,6 +171,7 @@ class Gateway:
         app.post("/tools/call")(self._tools_call)
         app.post("/skills/list")(self._skills_list)
         app.post("/skills/read")(self._skills_read)
+        app.post("/facts")(self._facts)
         return app
 
     async def _guard(
@@ -235,6 +239,13 @@ class Gateway:
         with self.database.connect() as db:
             checkpoints.put_writes(db, request.state.grant.thread_id, body)
         return {}
+
+    # --- The Owner's Facts: not a private read (ADR-0004), they are the Owner's own words ---
+
+    async def _facts(self, request: Request) -> dict[str, str]:
+        await _parsed(request, _Empty, limit=1024)
+        with self.database.connect() as db:
+            return {"prompt": facts_prompt(db)}
 
     # --- qbot's tools ---
 

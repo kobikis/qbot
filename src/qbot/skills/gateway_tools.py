@@ -88,6 +88,6 @@ tools = [
         run=_add,
         max_calls_per_task=3,
         max_result_chars=2000,
-        proposal=ProposalKind(id="skill", label="Skill", describe=_describe),
+        proposal=ProposalKind(id="skill", label="Skill", describe=_describe, approve="Save skill"),
     )
 ]
