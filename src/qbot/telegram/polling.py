@@ -6,7 +6,7 @@ refused token it stops and says so."""
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 from qbot.telegram.api import BotClient, TelegramUnreachable, without_tokens
@@ -18,16 +18,16 @@ log = logging.getLogger("qbot.telegram")
 ALLOWED_UPDATES = ["message", "callback_query"]
 # 409s in a row before Settings → Telegram says another program uses the token.
 CONFLICTS_BEFORE_WARNING = 3
-TOKEN_IN_USE = (
+IN_USE_ELSEWHERE = (
     "Another program is reading this bot's messages with the same token, so qbot may miss "
     "some. Stop it, or in Telegram send /revoke to @BotFather and connect the new token here."
 )
-REFUSED_TOKEN = (
+REFUSED = (
     "Telegram refused the bot token: it was revoked, or isn't a bot's. Make a new one with "
     "@BotFather and connect Telegram again."
 )
 
-type Wait = Callable[[float], Awaitable[None]]
+type Wait = Callable[[float], Coroutine[Any, Any, None]]
 
 
 class Polling:
@@ -105,8 +105,8 @@ class Polling:
             if not result.get("ok"):
                 code = result.get("error_code")
                 if code in (401, 404):
-                    log.warning(REFUSED_TOKEN)
-                    await self._on_refused(REFUSED_TOKEN)
+                    log.warning(REFUSED)
+                    await self._on_refused(REFUSED)
                     break
                 failures += 1
                 why = without_tokens(str(result.get("description") or "no reason given"))
@@ -114,8 +114,9 @@ class Polling:
                 if code == 409:
                     conflicts += 1
                     if conflicts == CONFLICTS_BEFORE_WARNING:
-                        self._on_conflict(TOKEN_IN_USE)
-                retry = (result.get("parameters") or {}).get("retry_after")
+                        self._on_conflict(IN_USE_ELSEWHERE)
+                parameters = result.get("parameters")
+                retry = parameters.get("retry_after") if isinstance(parameters, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                 await self._pause(
                     float(retry) if isinstance(retry, int) else min(60.0, 2.0 ** min(failures, 6))
                 )
@@ -124,14 +125,19 @@ class Polling:
             if conflicts >= CONFLICTS_BEFORE_WARNING:
                 self._on_conflict(None)
             conflicts = 0
-            updates = result.get("result")
-            for update in updates if isinstance(updates, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            found = result.get("result")
+            updates: list[Any] = found if isinstance(found, list) else []  # pyright: ignore[reportUnknownVariableType]
+            for update in updates:
                 if self._stopping:
                     break
-                if not isinstance(update, dict) or not isinstance(update.get("update_id"), int):  # pyright: ignore[reportUnknownMemberType]
+                if not isinstance(update, dict):
                     continue
-                offset = max(offset or 0, update["update_id"] + 1)
+                checked: dict[str, Any] = update  # pyright: ignore[reportUnknownVariableType]
+                update_id = checked.get("update_id")
+                if not isinstance(update_id, int):
+                    continue
+                offset = max(offset or 0, update_id + 1)
                 try:
-                    await self._on_update(update)  # pyright: ignore[reportUnknownArgumentType]
+                    await self._on_update(checked)
                 except Exception:
                     log.exception("The Telegram bot couldn't handle an update")

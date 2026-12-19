@@ -15,13 +15,18 @@ from typing import Any, Literal
 
 from qbot.telegram.api import DOWNLOAD_MAX_BYTES, Method, Result, TelegramUnreachable
 
-TOKEN = "7000000001:AAfake-qbot-bot-token-0123456789abcdefgh"
+TOKEN = "7000000001:AAfake-qbot-bot-token-0123456789abcdefgh"  # noqa: S105 (the fake's own)
 REVOKED = "7000000002:AAfake-revoked-bot-token-0123456789abcd"
-BOT = {"id": 7000000001, "is_bot": True, "first_name": "qbot", "username": "kobi_qbot_bot"}
+BOT: dict[str, Any] = {
+    "id": 7000000001,
+    "is_bot": True,
+    "first_name": "qbot",
+    "username": "kobi_qbot_bot",
+}
 
-OWNER = {"id": 4242, "username": "kobi_owner", "first_name": "Kobi"}
-STRANGER = {"id": 9999, "username": "curious_cat", "first_name": "Cat"}
-GROUP = {"id": -1001234, "type": "supergroup", "title": "Family"}
+OWNER: dict[str, Any] = {"id": 4242, "username": "kobi_owner", "first_name": "Kobi"}
+STRANGER: dict[str, Any] = {"id": 9999, "username": "curious_cat", "first_name": "Cat"}
+GROUP: dict[str, Any] = {"id": -1001234, "type": "supergroup", "title": "Family"}
 
 _CONFLICT = (
     "Conflict: terminated by other getUpdates request; make sure that only one bot instance "
@@ -97,7 +102,9 @@ class FakeTelegram:
         self, sender: dict[str, Any], text: str | None, chat: dict[str, Any] | None = None
     ) -> int:
         """A user writes `text` to the bot, in their private chat or in `chat`."""
-        where = chat if chat is not None else {"id": sender["id"], "type": "private"}
+        where: dict[str, Any] = (
+            chat if chat is not None else {"id": sender["id"], "type": "private"}
+        )
         with self._lock:
             self._s.chats.add(where["id"])
             message: dict[str, Any] = {
@@ -147,7 +154,11 @@ class FakeTelegram:
                 "chat": {"id": sender["id"], "type": "private"},
             }
             if sent.kind == "photo":
-                message["photo"] = [ref(sent.data[:1], 1), ref(sent.data[:2], 2), ref(sent.data, size)]
+                message["photo"] = [
+                    ref(sent.data[:1], 1),
+                    ref(sent.data[:2], 2),
+                    ref(sent.data, size),
+                ]
             else:
                 message[sent.kind] = ref(sent.data, size)
             if sent.caption is not None:
@@ -188,7 +199,7 @@ class FakeTelegram:
 
     def fail_sends(self, count: int, why: Literal["network", "timeout"] = "timeout") -> None:
         with self._lock:
-            self._s.unreachable_sends.extend([why] * count)
+            self._s.unreachable_sends.extend(why for _ in range(count))
 
     # --- What tests read ---
 

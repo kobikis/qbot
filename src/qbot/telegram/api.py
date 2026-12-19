@@ -126,12 +126,8 @@ class HttpBotApi:
         return result_from(body, response.status_code)
 
     async def download(self, token: str, file_path: str) -> bytes:
-        # A path is Telegram's own, e.g. `photos/file_3.jpg`: anything else never reaches the address.
-        if (
-            not is_bot_token(token)
-            or _FILE_PATH.fullmatch(file_path) is None
-            or ".." in file_path
-        ):
+        # A path is Telegram's own (`photos/file_3.jpg`): nothing else reaches the address.
+        if not is_bot_token(token) or _FILE_PATH.fullmatch(file_path) is None or ".." in file_path:
             raise ValueError("Telegram gave no file to download.")
         url = f"{self._base}/file/bot{token}/{file_path}"
         try:
@@ -201,7 +197,11 @@ class BotClient:
         self, chat_id: int, message_id: int, text: str, keyboard: Keyboard | None = None
     ) -> Result:
         """Rewrites one of the bot's messages; without a keyboard its buttons go."""
-        params: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": fitted(text)}
+        params: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": fitted(text),
+        }
         if keyboard is not None:
             params["reply_markup"] = _markup(keyboard)
         return await self.call("editMessageText", params)

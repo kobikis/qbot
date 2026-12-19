@@ -39,17 +39,17 @@ HELP = (
     "wants your approval for. A reply to one of its answers, or a message within 30 minutes of "
     "the last one, continues that conversation; /new starts a fresh one. Photos, files and "
     "video go with the message.\n"
-    "\"note …\" saves a Note (with the files on the message). \"todo …\" adds a to-do and "
-    "\"todos\" lists yours, with Done and Snooze buttons. \"list groceries: milk, eggs\" adds to "
-    "a list (\"list phones: dana: 054…\" keeps a number), \"list groceries\" shows it with tick "
-    "buttons and \"lists\" lists yours. \"remember …\" keeps a fact qbot gets with every "
-    "question; \"facts\" lists them. \"schedule every day at 9 …\" has qbot do something "
-    "regularly, once you approve; \"schedules\" lists yours. \"save as skill\", as a reply to an "
+    '"note …" saves a Note (with the files on the message). "todo …" adds a to-do and '
+    '"todos" lists yours, with Done and Snooze buttons. "list groceries: milk, eggs" adds to '
+    'a list ("list phones: dana: 054…" keeps a number), "list groceries" shows it with tick '
+    'buttons and "lists" lists yours. "remember …" keeps a fact qbot gets with every '
+    'question; "facts" lists them. "schedule every day at 9 …" has qbot do something '
+    'regularly, once you approve; "schedules" lists yours. "save as skill", as a reply to an '
     "answer, drafts a Skill from it, for your approval."
 )
 CUT = "\n[Cut to fit one Telegram message: the whole answer is in qbot's chat.]"
 NO_ANSWER_TO_SAVE = (
-    "There's no answer of qbot's here to save as a Skill. Reply \"save as skill\" (or \"save as "
+    'There\'s no answer of qbot\'s here to save as a Skill. Reply "save as skill" (or "save as '
     'skill <name>") to the answer you want to save.'
 )
 FILE_TOO_BIG = (
@@ -107,7 +107,9 @@ def schedule_run_started(number: int, text: str, late: bool) -> str:
 
 # --- Proposals (the Inbox) ---
 
-TOO_LONG_HERE = "It's too long to show here whole: read it, and approve or reject it, in qbot's Inbox."
+TOO_LONG_HERE = (
+    "It's too long to show here whole: read it, and approve or reject it, in qbot's Inbox."
+)
 
 
 def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
@@ -175,7 +177,11 @@ def todos(open_: list[TodoView]) -> tuple[str, Keyboard | None]:
         due = f" ({todo.dueText})" if todo.dueText is not None else ""
         lines.append(f"{number}{ellipsized(todo.text, room - len(number) - len(due))}{due}")
     keyboard: Keyboard = [
-        [(f"Done #{t.number}", f"td:{t.id}"), ("Tomorrow", f"tt:{t.id}"), ("Next week", f"tw:{t.id}")]
+        [
+            (f"Done #{t.number}", f"td:{t.id}"),
+            ("Tomorrow", f"tt:{t.id}"),
+            ("Next week", f"tw:{t.id}"),
+        ]
         for t in listed
     ]
     return "\n".join([heading, *lines, *more]), keyboard

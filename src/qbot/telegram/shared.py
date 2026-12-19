@@ -49,7 +49,7 @@ def status_line(task: TaskView, now: datetime) -> str:
 
 
 def usd(amount: float) -> str:
-    """"$1.23"; a cost below a cent is "under $0.01", never "$0.00"."""
+    """ "$1.23"; a cost below a cent is "under $0.01", never "$0.00"."""
     if 0 < amount < 0.005:
         return "under $0.01"
     return f"${amount:.2f}"

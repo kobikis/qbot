@@ -20,7 +20,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate
 
 from fastapi import HTTPException
 
@@ -31,7 +31,14 @@ from qbot.deps import Clock, timestamp
 from qbot.inbox import store as inbox
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
-from qbot.lists.items import ListRefused, PlainItem, ShowList, Toggle, list_lines, parse_list_command
+from qbot.lists.items import (
+    ListRefused,
+    PlainItem,
+    ShowList,
+    Toggle,
+    list_lines,
+    parse_list_command,
+)
 from qbot.notes.store import NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import parse_save_as_skill
@@ -84,6 +91,10 @@ def _dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}  # pyright: ignore[reportUnknownVariableType]
 
 
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []  # pyright: ignore[reportUnknownVariableType]
+
+
 def _sender_label(user: dict[str, Any]) -> str:
     name = user.get("username")
     ok = isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", name)
@@ -106,8 +117,8 @@ class SentFileRef:
 def sent_file(message: dict[str, Any]) -> SentFileRef | None:
     """The file on a message, if any: a photo's largest size, a document, audio, a video or a
     voice message (Telegram sends one per message)."""
-    photos = message.get("photo")
-    if isinstance(photos, list) and photos:
+    photos = _list(message.get("photo"))
+    if photos:
         return SentFileRef(_dict(photos[-1]), "photo.jpg", "image/jpeg")
     for field, name, mime in (
         ("document", "document", "application/octet-stream"),
@@ -115,9 +126,8 @@ def sent_file(message: dict[str, Any]) -> SentFileRef | None:
         ("video", "video.mp4", "video/mp4"),
         ("voice", "voice.ogg", "audio/ogg"),
     ):
-        ref = message.get(field)
-        if isinstance(ref, dict):
-            return SentFileRef(_dict(ref), name, mime)
+        if isinstance(message.get(field), dict):
+            return SentFileRef(_dict(message.get(field)), name, mime)
     return None
 
 
@@ -154,14 +164,24 @@ class TelegramBot:
 
     # --- Plumbing ---
 
-    def _in_db[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+    def _in_db[**P, T](
+        self,
+        work: Callable[Concatenate[sqlite3.Connection, P], T],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> T:
         with self._database.connect() as db:
-            return work(db)
+            return work(db, *args, **kwargs)
 
-    async def _db[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
-        """Database work in a worker thread, so a write waiting on SQLite's lock never holds up
-        the event loop."""
-        return await asyncio.to_thread(self._in_db, work)
+    async def _db[**P, T](
+        self,
+        work: Callable[Concatenate[sqlite3.Connection, P], T],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> T:
+        """Database work in a worker thread (`work(db, *args)`), so a write waiting on SQLite's
+        lock never holds up the event loop."""
+        return await asyncio.to_thread(self._in_db, work, *args, **kwargs)
 
     def _spawn(self, work: Awaitable[Any]) -> None:
         async def run() -> None:
@@ -187,7 +207,11 @@ class TelegramBot:
                 sent = await self._client.send_message(chat_id, text, keyboard)
             except TelegramUnreachable as unreachable:
                 if attempt == 2:
-                    log.warning("The Telegram bot couldn't send %s, after trying twice: %s", what, unreachable)
+                    log.warning(
+                        "The Telegram bot couldn't send %s, after trying twice: %s",
+                        what,
+                        unreachable,
+                    )
                     return None
                 await asyncio.sleep(self._retry_delay)
                 continue
@@ -267,7 +291,8 @@ class TelegramBot:
     def _gather(self, album: str, message: dict[str, Any]) -> None:
         """Holds an album's part until the album seems whole: Telegram sends each file of one
         message as its own update, sharing a `media_group_id`, the caption on one of them."""
-        parts, timer = self._albums.get(album, ([], None))
+        no_parts: list[dict[str, Any]] = []
+        parts, timer = self._albums.get(album, (no_parts, None))
         if timer is not None:
             timer.cancel()
         parts.append(message)
@@ -387,7 +412,9 @@ class TelegramBot:
         try:
             saved = await asyncio.to_thread(notes.create, title, text)
         except NoteError as refused:
-            await self.send(chat_id, f"Couldn't save the note: {refused.words}", "why a note wasn't saved")
+            await self.send(
+                chat_id, f"Couldn't save the note: {refused.words}", "why a note wasn't saved"
+            )
             return
         reply = words.note_saved(saved.title)
         for file, data in read:
@@ -432,11 +459,17 @@ class TelegramBot:
             if isinstance(got, str):
                 await self.send(chat_id, got, "why a file couldn't be read")
                 return
-            sent.append(SentFile(name=file.name, mimeType=file.mime_type, data=base64.b64encode(got).decode()))
+            sent.append(
+                SentFile(
+                    name=file.name, mimeType=file.mime_type, data=base64.b64encode(got).decode()
+                )
+            )
         try:
             checked = message_files(sent)
         except HTTPException as refused:
-            await self.send(chat_id, words.couldnt_ask(str(refused.detail)), "why files couldn't go")
+            await self.send(
+                chat_id, words.couldnt_ask(str(refused.detail)), "why files couldn't go"
+            )
             return
         now = self._clock()
 
@@ -556,7 +589,7 @@ class TelegramBot:
             await answer(decided.offer.line)
             await edit(decided.offer.line)
             await self._db(lambda db: store.settle(db, "offer", offer_id))
-            if decided.task is not None and owner is not None:
+            if decided.task is not None:
                 await self._started_draft(owner, decided.task)
         else:
             await answer(words.NOT_OURS)
@@ -570,7 +603,9 @@ class TelegramBot:
         approve, proposal_id = decision
         stamp = timestamp(self._clock())
         try:
-            view = await self._db(lambda db: inbox.decide(db, proposal_id, approve=approve, now=stamp))
+            view = await self._db(
+                lambda db: inbox.decide(db, proposal_id, approve=approve, now=stamp)
+            )
         except LookupError:
             await answer(inbox.NO_SUCH_PROPOSAL)
             return
@@ -591,7 +626,7 @@ class TelegramBot:
     ) -> None:
         now = self._clock()
 
-        def toggle(db: sqlite3.Connection):  # noqa: ANN202
+        def toggle(db: sqlite3.Connection):
             list_id = store.list_of_item(db, item_id)
             if list_id is None:
                 raise ListRefused(lists.GONE)
@@ -659,8 +694,12 @@ class TelegramBot:
         if followed.status_message is None or followed.kind == "schedule":
             return
         now = self._clock()
-        said = QUEUED if view.status == "queued" and view.notice == QUEUED else status_line(view, now)
-        last_said, last_status, last_at = self._shown.get(view.id, ("", "", datetime.min.replace(tzinfo=now.tzinfo)))
+        said = (
+            QUEUED if view.status == "queued" and view.notice == QUEUED else status_line(view, now)
+        )
+        last_said, last_status, last_at = self._shown.get(
+            view.id, ("", "", datetime.min.replace(tzinfo=now.tzinfo))
+        )
         if said == last_said or (view.status == last_status and now - last_at < STATUS_EDIT_EVERY):
             return
         self._shown[view.id] = (said, view.status, now)
@@ -695,64 +734,62 @@ class TelegramBot:
             if owner is None:
                 return
             now = self._clock()
-            for run in await self._db(lambda db: store.new_schedule_runs(db, place(owner), now)):
-                await self._db(lambda db: store.add_task(db, run.task_id, owner, "schedule", now))
+            for run in await self._db(store.new_schedule_runs, place(owner), now):
+                await self._db(store.add_task, run.task_id, owner, "schedule", now)
                 said = words.schedule_run_started(run.schedule, run.text, run.late)
                 message_id = await self.send(owner, said, "a schedule's run")
                 if message_id is not None:
-                    await self._db(lambda db: store.add_message(db, owner, message_id, run.task_id))
+                    await self._db(store.add_message, owner, message_id, run.task_id)
             for followed in await self._db(store.unanswered):
                 self.follow(followed.task_id)
             await self._post_proposals(owner)
             await self._post_offers(owner)
 
     async def _post_proposals(self, owner: int) -> None:
-        def read(db: sqlite3.Connection):  # noqa: ANN202
+        def read(db: sqlite3.Connection):
             posted = store.posted(db, "proposal")
             waiting = [p for p in inbox.listing(db) if p.status == "waiting" and p.id not in posted]
-            settled = {
-                ref: inbox.get(db, ref)
-                for ref, (_, _, done) in posted.items()
-                if not done
-            }
+            settled = {ref: inbox.get(db, ref) for ref, (_, _, done) in posted.items() if not done}
             return posted, waiting, settled
 
         posted, waiting, unsettled = await self._db(read)
         for proposal in waiting:
             said, keyboard = words.proposal(proposal)
             message_id = await self.send(owner, said, "a Proposal to approve", keyboard)
-            await self._db(lambda db: store.add_post(db, "proposal", proposal.id, owner, message_id))
+            await self._db(store.add_post, "proposal", proposal.id, owner, message_id)
         for ref, view in unsettled.items():
             if view is not None and view.status == "waiting":
                 continue
             chat_id, message_id, _ = posted[ref]
             if view is not None and message_id is not None:
                 await self.edit(chat_id, message_id, words.proposal_decided(view))
-            await self._db(lambda db: store.settle(db, "proposal", ref))
+            await self._db(store.settle, "proposal", ref)
 
     async def _post_offers(self, owner: int) -> None:
-        def read(db: sqlite3.Connection):  # noqa: ANN202
+        def read(db: sqlite3.Connection):
             posted = store.posted(db, "offer")
             waiting = [
                 view
                 for offer_id in store.waiting_offers_under_telegram(db)
                 if offer_id not in posted and (view := skills.offer_view(db, offer_id)) is not None
             ]
-            unsettled = {ref: skills.offer_view(db, ref) for ref, (_, _, done) in posted.items() if not done}
+            unsettled = {
+                ref: skills.offer_view(db, ref) for ref, (_, _, done) in posted.items() if not done
+            }
             return posted, waiting, unsettled
 
         posted, waiting, unsettled = await self._db(read)
         for offer in waiting:
             said, keyboard = words.offer(offer)
             message_id = await self.send(owner, said, "a Skill offer", keyboard)
-            await self._db(lambda db: store.add_post(db, "offer", offer.id, owner, message_id))
+            await self._db(store.add_post, "offer", offer.id, owner, message_id)
         for ref, view in unsettled.items():
             if view is not None and view.status == "waiting":
                 continue
             chat_id, message_id, _ = posted[ref]
             if view is not None and message_id is not None:
                 await self.edit(chat_id, message_id, view.line)
-            await self._db(lambda db: store.settle(db, "offer", ref))
+            await self._db(store.settle, "offer", ref)
 
     async def stop(self) -> None:
         """Stops writing to Telegram. An album still arriving is handled as it stands first."""

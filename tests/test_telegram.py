@@ -30,7 +30,7 @@ from support.proposing_model import proposing
 WORKING = "Asked qbot. It's working on it."
 
 
-def eventually[T](check: Callable[[], T], seconds: float = 10) -> T:
+def eventually[T](check: Callable[[], T | None], seconds: float = 10) -> T:
     """Waits for `check` to return something truthy, and returns it."""
     deadline = time.monotonic() + seconds
     while True:
@@ -110,6 +110,7 @@ class Phone:
         return self.telegram.messages(OWNER["id"])[-1]
 
     def sweep(self) -> None:
+        assert self.client.portal is not None
         self.client.portal.call(self.app.state.telegram.sweep)
 
     def task(self, text: str) -> dict[str, Any]:
@@ -165,15 +166,19 @@ class TestOnlyTheOwner:
     def test_anyone_else_is_refused_and_starts_nothing(self, phone: Phone) -> None:
         phone.telegram.message(STRANGER, "What's in the owner's inbox?")
 
-        eventually(lambda: phone.telegram.texts(STRANGER["id"]) == ["This bot answers its owner only."])
+        eventually(
+            lambda: phone.telegram.texts(STRANGER["id"]) == ["This bot answers its owner only."]
+        )
         assert phone.client.get("/api/tasks").json() == []
 
     def test_groups_are_refused_even_with_the_owner_in_them(self, phone: Phone) -> None:
         phone.telegram.message(OWNER, "Anything urgent?", GROUP)
 
         eventually(
-            lambda: phone.telegram.texts(GROUP["id"])
-            == ["This bot works only in a private chat with its owner."]
+            lambda: (
+                phone.telegram.texts(GROUP["id"])
+                == ["This bot works only in a private chat with its owner."]
+            )
         )
         assert phone.client.get("/api/tasks").json() == []
 
@@ -185,7 +190,9 @@ class TestOnlyTheOwner:
 
         press = phone.telegram.press(STRANGER, listed.message_id, listed.data("Done #1"))
 
-        eventually(lambda: phone.telegram.answers() == [(press, "Only qbot's owner can decide that.")])
+        eventually(
+            lambda: phone.telegram.answers() == [(press, "Only qbot's owner can decide that.")]
+        )
         assert phone.client.get("/api/todos").json()["open"][0]["status"] == "open"
 
 
@@ -214,7 +221,9 @@ class TestPairing:
 
             phone.telegram.message(STRANGER, f"/pair {code['code']}")
             eventually(lambda: len(phone.telegram.texts(STRANGER["id"])) == 1)
-            assert phone.telegram.texts(STRANGER["id"])[0].startswith("That pairing code didn't work.")
+            assert phone.telegram.texts(STRANGER["id"])[0].startswith(
+                "That pairing code didn't work."
+            )
             assert phone.secrets.values[OWNER_SECRET] == "4242"
         finally:
             phone.close()
@@ -236,7 +245,8 @@ class TestConnecting:
 
             shaped_wrong = client.put("/api/telegram", json={"token": "not a token"})
             revoked = client.put(
-                "/api/telegram", json={"token": "7000000002:AAfake-revoked-bot-token-0123456789abcd"}
+                "/api/telegram",
+                json={"token": "7000000002:AAfake-revoked-bot-token-0123456789abcd"},
             )
 
             assert shaped_wrong.status_code == 400
@@ -311,13 +321,13 @@ class TestConversations:
             phone, "Best ramen in Tel Aviv?"
         )
 
-    def test_slash_new_starts_a_fresh_conversation_for_the_next_message(
-        self, phone: Phone
-    ) -> None:
+    def test_slash_new_starts_a_fresh_conversation_for_the_next_message(self, phone: Phone) -> None:
         self._exchange(phone, "Best ramen in Tel Aviv?")
 
         phone.telegram.message(OWNER, "/new")
-        eventually(lambda: phone.to_owner()[-1] == "New conversation: your next message starts fresh.")
+        eventually(
+            lambda: phone.to_owner()[-1] == "New conversation: your next message starts fresh."
+        )
         self._exchange(phone, "Flights to Rome?")
 
         assert self._conversation(phone, "Flights to Rome?") != self._conversation(
@@ -333,8 +343,10 @@ class TestConversations:
 
         phone.telegram.message(OWNER, "And their licences?")
         eventually(
-            lambda: phone.to_owner()
-            == [WORKING, "Queued: I'll take this once I've answered the last one."]
+            lambda: (
+                phone.to_owner()
+                == [WORKING, "Queued: I'll take this once I've answered the last one."]
+            )
         )
         gate.set()
 
@@ -350,7 +362,11 @@ class TestCommands:
         phone.telegram.message(OWNER, "/todos@kobi_qbot_bot")
         listed = eventually(lambda: phone.last() if phone.last().buttons else None)
         assert listed.text == "To-dos (1 open):\n#1 call the bank (due 2026-12-20)"
-        assert [b["text"] for b in (listed.buttons or [[]])[0]] == ["Done #1", "Tomorrow", "Next week"]
+        assert [b["text"] for b in (listed.buttons or [[]])[0]] == [
+            "Done #1",
+            "Tomorrow",
+            "Next week",
+        ]
 
         press = phone.telegram.press(OWNER, listed.message_id, listed.data("Done #1"))
 
@@ -413,11 +429,16 @@ class TestCommands:
     ) -> None:
         phone.telegram.file(OWNER, FakeFile("voice", OGG))
         eventually(
-            lambda: phone.to_owner()
-            == ["I can't listen to audio yet, so send it as text, or save it with `note`."]
+            lambda: (
+                phone.to_owner()
+                == ["I can't listen to audio yet, so send it as text, or save it with `note`."]
+            )
         )
 
-        phone.telegram.file(OWNER, FakeFile("document", PNG, caption="What's this?", name="x.png", mime_type="image/png"))
+        phone.telegram.file(
+            OWNER,
+            FakeFile("document", PNG, caption="What's this?", name="x.png", mime_type="image/png"),
+        )
 
         eventually(lambda: any(t.startswith("Answer to What's this?") for t in phone.to_owner()))
 
@@ -437,23 +458,27 @@ class TestCommands:
 
         phone.telegram.reply(OWNER, "save as skill trip-planner", answered.message_id)
 
-        eventually(lambda: any(t["text"].startswith("save as skill") for t in phone.client.get("/api/tasks").json()))
+        eventually(
+            lambda: any(
+                t["text"].startswith("save as skill") for t in phone.client.get("/api/tasks").json()
+            )
+        )
         eventually(lambda: len(phone.to_owner()) >= 3)
         assert phone.to_owner()[2] in (WORKING, "Done in 0s")
 
 
 class TestProposals:
     @pytest.fixture
-    def proposer(
-        self, settings: Settings, authenticator: SoftAuthenticator
-    ) -> Iterator[Phone]:
+    def proposer(self, settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Phone]:
         opened = Phone(settings, authenticator, proposing())
         yield opened
         opened.close()
 
     def test_a_proposal_comes_with_buttons_and_approve_runs_it(self, proposer: Phone) -> None:
         proposer.telegram.message(OWNER, "Tell Dana I'm late")
-        proposal = eventually(lambda: next((m for m in proposer.telegram.messages(OWNER["id"]) if m.buttons), None))
+        proposal = eventually(
+            lambda: next((m for m in proposer.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
         assert proposal.text.startswith("Message: ")
         assert [b["text"] for b in (proposal.buttons or [[]])[0]] == ["Approve", "Reject"]
         eventually(lambda: proposer.to_owner()[0] == "Waiting for your approval in the Inbox")
@@ -462,20 +487,30 @@ class TestProposals:
 
         eventually(lambda: proposer.telegram.answers() == [(press, "Approved.")])
         eventually(lambda: any(t.startswith("Approved: ") for t in proposer.to_owner()))
-        decided = next(m for m in proposer.telegram.messages(OWNER["id"]) if m.message_id == proposal.message_id)
+        decided = next(
+            m
+            for m in proposer.telegram.messages(OWNER["id"])
+            if m.message_id == proposal.message_id
+        )
         assert decided.text.endswith("\nApproved.")
         assert decided.buttons is None
         assert len(SENT) == 1
 
     def test_a_decision_in_the_inbox_takes_the_buttons_away(self, proposer: Phone) -> None:
         proposer.telegram.message(OWNER, "Tell Dana I'm late")
-        proposal = eventually(lambda: next((m for m in proposer.telegram.messages(OWNER["id"]) if m.buttons), None))
+        proposal = eventually(
+            lambda: next((m for m in proposer.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
         waiting = proposer.client.get("/api/inbox").json()["proposals"][0]
 
         proposer.client.post(f"/api/inbox/{waiting['id']}/reject")
         proposer.sweep()
 
-        decided = next(m for m in proposer.telegram.messages(OWNER["id"]) if m.message_id == proposal.message_id)
+        decided = next(
+            m
+            for m in proposer.telegram.messages(OWNER["id"])
+            if m.message_id == proposal.message_id
+        )
         assert decided.text.endswith("\nRejected.")
         assert decided.buttons is None
 
@@ -484,17 +519,25 @@ class TestFittingOneMessage:
     def test_a_long_answer_is_cut_and_the_lines_under_it_stay(
         self, settings: Settings, authenticator: SoftAuthenticator
     ) -> None:
-        from qbot.agent.fake_model import scripted
+        from langchain_core.language_models import BaseChatModel
         from langchain_core.messages import AIMessage
 
-        phone = Phone(settings, authenticator, lambda _: scripted(AIMessage(content="a" * 6000)))
+        from qbot.agent.fake_model import scripted
+
+        def long_answer(_: object) -> BaseChatModel:
+            return scripted(AIMessage(content="a" * 6000))
+
+        phone = Phone(settings, authenticator, long_answer)
         try:
             phone.telegram.message(OWNER, "Summarise it all")
             eventually(lambda: len(phone.to_owner()) == 2)
             answer = phone.to_owner()[1]
             assert len(answer) <= MAX_MESSAGE_LENGTH
             assert answer.startswith("aaa")
-            assert "a\n[Cut to fit one Telegram message: the whole answer is in qbot's chat.]" in answer
+            assert (
+                "a\n[Cut to fit one Telegram message: the whole answer is in qbot's chat.]"
+                in answer
+            )
         finally:
             phone.close()
 
@@ -526,3 +569,55 @@ def test_stopping_the_app_stops_long_polling(phone: Phone) -> None:
 class _Closed:
     def __exit__(self, *_: object) -> None:
         return None
+
+
+class TestSchedulesOnTelegram:
+    def test_a_schedule_asked_for_here_answers_each_run_here(
+        self, phone: Phone, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        phone.telegram.message(OWNER, "schedule every day at 10:00 check flight prices")
+        eventually(lambda: len(phone.to_owner()) == 1)
+        assert phone.client.post("/api/schedules/1/approve").status_code == 200
+
+        phone.clock.advance(timedelta(hours=1, minutes=1))
+        assert phone.client.portal is not None
+        phone.client.portal.call(phone.app.state.timer.tick)
+
+        eventually(lambda: len(phone.to_owner()) == 3)
+        assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
+        assert phone.to_owner()[2].startswith("Answer to check flight prices")
+
+    def test_a_schedule_made_on_the_web_stays_off_telegram(self, phone: Phone) -> None:
+        made = phone.client.post(
+            "/api/schedules",
+            json={"text": "Calendar", "rule": {"kind": "daily", "time": "10:00"}},
+        )
+        assert made.status_code == 201, made.text
+        phone.clock.advance(timedelta(days=1))
+        assert phone.client.portal is not None
+        phone.client.portal.call(phone.app.state.timer.tick)
+
+        eventually(lambda: any(t["text"] == "Calendar" for t in phone.client.get("/api/tasks").json()))
+        phone.sweep()
+        assert phone.to_owner() == []
+
+
+def test_an_album_is_one_message_with_all_its_files(phone: Phone, models: TalkingModels) -> None:
+    phone.telegram.album(
+        OWNER,
+        [FakeFile("photo", JPEG), FakeFile("photo", JPEG)],
+        "What do these show?",
+    )
+
+    eventually(lambda: len(phone.to_owner()) == 2)
+    assert phone.to_owner()[1].startswith("Answer to What do these show?")
+    assert len(phone.client.get("/api/tasks").json()) == 1
+
+
+def test_a_file_over_20_mb_is_refused_with_where_to_add_it(phone: Phone) -> None:
+    phone.telegram.file(OWNER, FakeFile("video", b"x", caption="Look", size=21 * 1024 * 1024))
+
+    eventually(lambda: len(phone.to_owner()) == 1)
+    assert phone.to_owner()[0].startswith("That file is over 20 MB")
+    assert phone.client.get("/api/tasks").json() == []

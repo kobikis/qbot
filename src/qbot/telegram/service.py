@@ -27,8 +27,8 @@ from qbot.telegram.polling import Polling
 
 log = logging.getLogger("qbot.telegram")
 
-TOKEN_SECRET = "telegram-bot"
-OWNER_SECRET = "telegram-owner-user-id"
+TOKEN_SECRET = "telegram-bot"  # noqa: S105 (a name, not a value)
+OWNER_SECRET = "telegram-owner-user-id"  # noqa: S105 (a name, not a value)
 
 _WHERE = (
     "In Telegram, open @BotFather, send /newbot (or /token for a bot you have), and copy the "
