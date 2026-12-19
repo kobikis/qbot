@@ -60,3 +60,22 @@ on the host to the loopback gateway; the gateway itself is unchanged.
 **The image** holds the agent's code and its locked dependencies only, built from `docker/agent.Dockerfile`
 with an ignore file that lets nothing else in. It is labelled with a hash of that code, and qbot refuses a
 stale image with "Rebuild it with `make agent-image`".
+
+## Amendment (qbot#5): Ollama through the gateway, and the budget held there
+
+**The model a Task runs on** is chosen by the app when the Task starts (Settings → Model) and fixed in its
+grant: Claude (a listed model) or a model on Ollama. A key for a Task on Claude can't reach Ollama, and one
+for a Task on Ollama can't reach Claude.
+
+**Ollama** is reached only through the gateway, like Claude. The gateway forwards `POST /ollama/api/chat`,
+for the Task's own model only, to the Ollama address the app put in the grant: plain http on this Mac's
+loopback, checked when the Owner saved it. It forwards nothing else of Ollama's API (no pull, push or delete)
+and never a cloud model (by its name, and the app checks Ollama's own details of the model before the Task
+starts). The agent never learns the address. Its context size (`num_ctx`) comes from the app too, since
+deepagents can't learn it from Ollama.
+
+**The per-Task budget is enforced at the gateway, not in the agent.** The gateway reads the token counts in
+each answer Claude sends back (before the agent sees them), prices them from Anthropic's list prices, and
+refuses the Task's next model call once the estimate reaches the budget. A hijacked agent can't skip or
+reset it: it holds neither the counts nor the key. A Task may go over its budget by at most one model call,
+so the line it ends with says what it spent. Ollama's calls are counted in tokens and cost nothing.

@@ -5,6 +5,7 @@ import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { costBreakdown, costLine } from "./cost";
 import { statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import type { Task } from "./tasks";
@@ -174,6 +175,11 @@ function TaskItem({ task, now }: { task: Task; now: number }) {
             <li key={`${index}:${line}`}>{line}</li>
           ))}
         </ul>
+      )}
+      {task.status !== "working" && costLine(task) !== undefined && (
+        <p data-testid="task-cost" title={task.cost ? costBreakdown(task.cost) : undefined} className="m-0 font-mono text-2xs text-muted-foreground">
+          {costLine(task)}
+        </p>
       )}
     </li>
   );

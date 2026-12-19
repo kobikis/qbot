@@ -11,6 +11,7 @@ from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import ToolRegistry
+from qbot.model.ollama import Ollama
 from qbot.settings import Settings
 from support.clients import FakeClock
 from support.fakes import MemorySecretStore
@@ -24,6 +25,7 @@ def make_gateway(
     *,
     tools: ToolRegistry | None = None,
     upstream: Callable[[httpx.Request], httpx.Response] | None = None,
+    ollama: httpx.AsyncBaseTransport | None = None,
 ) -> Gateway:
     database = Database(settings.db_path)
     database.migrate()
@@ -34,6 +36,7 @@ def make_gateway(
         clock=FakeClock(),
         tools=tools or ToolRegistry(),
         anthropic=AnthropicUpstream(transport=httpx.MockTransport(handler)),
+        ollama=Ollama(ollama),
     )
 
 

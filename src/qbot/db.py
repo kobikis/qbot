@@ -45,12 +45,30 @@ class Database:
         return conn
 
     @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection]:
-        """A connection in a transaction: committed when the block ends, rolled back on error."""
-        conn = self._open(autocommit=False)
+    def connect(self, *, immediate: bool = False) -> Generator[sqlite3.Connection]:
+        """A connection in a transaction: committed when the block ends, rolled back on error.
+
+        With `immediate`, the transaction takes the write lock when it begins (`BEGIN
+        IMMEDIATE`), so it can read and then write even while others write: a plain transaction
+        that read first fails with "database is locked" if another write commits before its own.
+        Other writers wait for it (`busy_timeout`), so keep it short: no network call inside."""
+        if not immediate:
+            conn = self._open(autocommit=False)
+            try:
+                with conn:
+                    yield conn
+            finally:
+                conn.close()
+            return
+        conn = self._open(autocommit=True)
         try:
-            with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
                 yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
         finally:
             conn.close()
 

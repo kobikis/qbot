@@ -25,7 +25,9 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
 - A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change.
-- To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
+- To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`, or `through_gateway(gateway)` for the agent's real Claude/Ollama client against fakes (`create_app(anthropic=..., ollama_transport=...)`, `tests/support/fake_anthropic.py`, `fake_ollama.py`).
+- Settings → Model (`src/qbot/model/`) chooses each Task's model when it starts; the gateway meters Claude's usage against the per-Task budget (`qbot.gateway.usage`).
+- A route that reads and then writes opens `database.connect(immediate=True)` itself (in a sync route, or off the event loop), so a Task writing meanwhile can't fail it with "database is locked"; never hold it across a network call.
 
 ## Rules
 

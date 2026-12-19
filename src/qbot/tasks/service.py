@@ -7,14 +7,13 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
 from qbot.agent.protocol import (
     AnswerEvent,
     FailedEvent,
-    ModelChoice,
     PlanEvent,
     StepEvent,
     TaskRequest,
@@ -22,8 +21,11 @@ from qbot.agent.protocol import (
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
+from qbot.gateway.grants import Grant
+from qbot.model.catalog import dollars
+from qbot.model.task import ModelUnavailable, TaskModel
 from qbot.tasks import events
-from qbot.tasks.prompt import DEFAULT_MODEL, system_prompt
+from qbot.tasks.prompt import system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable
 
 log = logging.getLogger("qbot.tasks")
@@ -34,6 +36,20 @@ RESTARTED = "qbot restarted before this Task finished. Ask again."
 Status = Literal["working", "done", "failed"]
 
 
+class TaskModels(Protocol):
+    async def for_task(self) -> TaskModel:
+        """The model the next Task runs on; `ModelUnavailable` (in words) if it can't run."""
+        ...
+
+
+def budget_stop(budget_usd: float, spent_usd: float) -> str:
+    """The line a Task over its budget ends with."""
+    return (
+        f"qbot stopped this Task at its {dollars(budget_usd)} budget, after spending about "
+        f"${spent_usd:.2f}. Raise the Task budget in Settings → Model, or ask for less at once."
+    )
+
+
 class Step(BaseModel):
     at: str
     text: str
@@ -42,6 +58,17 @@ class Step(BaseModel):
 class PlanStep(BaseModel):
     text: str
     status: Literal["pending", "in_progress", "completed"]
+
+
+class TaskCost(BaseModel):
+    """What the gateway counted for the Task's model calls: tokens, and on Claude the estimated
+    cost in dollars (0 on Ollama, which runs on this Mac)."""
+
+    usd: float
+    inputTokens: int
+    outputTokens: int
+    cacheWriteTokens: int
+    cacheReadTokens: int
 
 
 class TaskView(BaseModel):
@@ -56,6 +83,9 @@ class TaskView(BaseModel):
     stepCount: int
     plan: list[PlanStep]
     lines: list[str]
+    # What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), and what it cost, once it ended.
+    model: str | None
+    cost: TaskCost | None
 
 
 def _view(row: Any) -> TaskView:
@@ -71,7 +101,22 @@ def _view(row: Any) -> TaskView:
         stepCount=row["step_count"],
         plan=json.loads(row["plan"]),
         lines=json.loads(row["lines"]),
+        model=row["model"],
+        cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
     )
+
+
+def _cost(grant: Grant) -> str | None:
+    usage = grant.usage
+    if usage.tokens == 0:
+        return None
+    return TaskCost(
+        usd=round(usage.usd, 6),
+        inputTokens=usage.input_tokens,
+        outputTokens=usage.output_tokens,
+        cacheWriteTokens=usage.cache_write_tokens,
+        cacheReadTokens=usage.cache_read_tokens,
+    ).model_dump_json()
 
 
 class TaskService:
@@ -82,13 +127,13 @@ class TaskService:
         clock: Clock,
         gateway: Gateway,
         runner: AgentRunner,
-        model: ModelChoice | None = None,
+        models: TaskModels,
     ) -> None:
         self._database = database
         self._clock = clock
         self._gateway = gateway
         self._runner = runner
-        self._model = model or ModelChoice(provider="anthropic", name=DEFAULT_MODEL)
+        self._models = models
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
 
@@ -156,16 +201,38 @@ class TaskService:
         if changed is not None:
             changed.set()
 
-    def _end(self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]):
+    def _end(
+        self,
+        task_id: str,
+        *,
+        answer: str | None,
+        failure: str | None,
+        lines: list[str],
+        cost: str | None = None,
+    ):
         status = "done" if answer is not None else "failed"
         self._update(
             task_id,
-            "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
-            (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
+            "status = ?, answer = ?, failure = ?, lines = ?, cost = ?, ended_at = ?",
+            (status, answer, failure, json.dumps(lines), cost, timestamp(self._clock())),
         )
 
     async def _run(self, task_id: str, text: str) -> None:
-        grant = self._gateway.open(task_id, task_id, self._model)
+        """Runs the Task on the model Settings → Model names now, so a change takes effect on
+        the next Task."""
+        try:
+            model = await self._models.for_task()
+        except ModelUnavailable as unavailable:
+            self._end(task_id, answer=None, failure=str(unavailable), lines=[])
+            return
+        self._update(task_id, "model = ?", (model.label,))
+        grant = self._gateway.open(
+            task_id,
+            task_id,
+            model.choice,
+            budget_usd=model.budget_usd,
+            ollama_base=model.ollama_base,
+        )
         answer: str | None = None
         failure: str | None = None
         steps: list[dict[str, str]] = []
@@ -176,7 +243,7 @@ class TaskService:
                 thread_id=task_id,
                 text=text,
                 system_prompt=system_prompt(self._clock()),
-                model=self._model,
+                model=model.choice,
                 key=grant.key,
             )
             async for line in self._runner.run(request):
@@ -211,6 +278,14 @@ class TaskService:
             failure = NO_ANSWER
         finally:
             self._gateway.close(grant)
+            if answer is None and grant.budget_stopped and grant.budget_usd is not None:
+                failure = budget_stop(grant.budget_usd, grant.usage.usd)
             if answer is None and failure is None:
                 failure = NO_ANSWER
-            self._end(task_id, answer=answer, failure=failure, lines=list(grant.answer_lines))
+            self._end(
+                task_id,
+                answer=answer,
+                failure=failure,
+                lines=list(grant.answer_lines),
+                cost=_cost(grant),
+            )

@@ -11,7 +11,8 @@ from fastapi import Cookie, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from qbot.auth import sessions
-from qbot.deps import ClockDep, DbDep
+from qbot.db import Database
+from qbot.deps import ClockDep, DbDep, get_database
 from qbot.settings import Settings
 
 SESSION_COOKIE = "qbot_session"
@@ -73,12 +74,16 @@ def has_session(db: DbDep, clock: ClockDep, token: str | None) -> bool:
 
 
 def require_session(
-    db: DbDep,
+    database: Annotated[Database, Depends(get_database)],
     clock: ClockDep,
     token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> None:
-    """Every API route but the login depends on this."""
-    if not has_session(db, clock, token):
+    """Every API route but the login depends on this. It reads the session on a connection of its
+    own, so a route's own transaction (`DbDep`) only begins if the route asks for one, and holds
+    no lock while a route waits on the network."""
+    with database.connect() as db:
+        signed_in = has_session(db, clock, token)
+    if not signed_in:
         raise HTTPException(status_code=401, detail=NOT_SIGNED_IN)
 
 

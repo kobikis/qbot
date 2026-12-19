@@ -3,8 +3,6 @@ To-dos…) adds to it here, without the agent's image changing."""
 
 from datetime import datetime
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
-
 
 def system_prompt(now: datetime) -> str:
     local = now.astimezone()
