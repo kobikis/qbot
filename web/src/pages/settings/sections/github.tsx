@@ -602,6 +602,6 @@ function Notifications({
 export const section: SettingsSection = {
   id: "github",
   title: "GitHub",
-  order: 40,
+  order: 45,
   Component: GitHubSettings,
 };

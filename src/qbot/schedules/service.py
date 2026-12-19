@@ -155,8 +155,10 @@ def create(
     rule: Rule,
     skip_if: SkipCheck | None,
     made_in: MadeIn,
+    thread: str | None = None,
 ) -> Schedule:
-    """Made on the Schedules page: active at once. Asked for in chat: waiting for approval."""
+    """Made on the Schedules page: active at once. Asked for in chat: waiting for approval.
+    `thread` is where its runs answer besides the web ("telegram:<chat id>": that Telegram chat)."""
     count = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
     if count >= MAX_SCHEDULES:
         raise ScheduleError(f"There are {MAX_SCHEDULES} schedules already. Delete one first.")
@@ -164,7 +166,7 @@ def create(
     waiting = made_in == "chat"
     cursor = db.execute(
         "INSERT INTO schedules (text, rule, time_zone, skip_if, status, made_in, created_at, "
-        "next_run_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "next_run_at, thread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             check_text(text),
             json.dumps(rule_json(rule)),
@@ -174,6 +176,7 @@ def create(
             made_in,
             timestamp(now),
             None if waiting else next_at,
+            thread,
         ),
     )
     return get(db, cursor.lastrowid or 0)

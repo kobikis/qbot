@@ -75,6 +75,14 @@ files change on disk is left out until you add it again.
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.
 
+To talk to qbot from your phone, make a Telegram bot: in Telegram, send `/newbot` to @BotFather and paste the
+token it gives you in Settings → Telegram (it goes to the Keychain as `telegram-bot`). Then **Make a pairing
+code** and send `/pair <code>` to your bot within 10 minutes: from then on it answers only you, in your private
+chat with it (your Telegram user id is kept as `telegram-owner-user-id`). Each message is a question; a reply
+to an answer, or a message within 30 minutes of the last, carries on the same chat, and `/new` starts a fresh
+one. Proposals, Skill offers, to-dos and Lists come with buttons; `/help` lists the commands. Telegram keeps
+the messages on its servers, so don't send it what you wouldn't put there.
+
 Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set
 `QBOT_TIME_ZONE` to an IANA name such as `Europe/London`.
 

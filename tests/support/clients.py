@@ -16,6 +16,7 @@ from qbot.gateway.tools import ToolRegistry
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
+from qbot.telegram.api import BotApi
 from support.authenticator import SoftAuthenticator
 from support.fake_github import FakeGitHub
 from support.fakes import MemorySecretStore
@@ -44,6 +45,7 @@ def local_client(
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
     github_transport: AsyncBaseTransport | None = None,
+    telegram_api: BotApi | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -60,6 +62,7 @@ def local_client(
         github_transport=github_transport
         if github_transport is not None
         else FakeGitHub().transport(),
+        telegram_api=telegram_api,
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

@@ -64,6 +64,7 @@ from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_github import FakeGitHub
 from support.fake_ollama import FakeOllama
+from support.fake_telegram import FakeTelegram
 from support.fakes import MemorySecretStore
 from support.github_scripts import github_script
 from support.list_scripts import list_script
@@ -173,6 +174,7 @@ def create_e2e_app() -> FastAPI:
         ),
         ollama_transport=httpx.ASGITransport(FakeOllama().app),
         github_transport=FakeGitHub().transport(),
+        telegram_api=FakeTelegram(),
     )
     app.state.tasks.retry_every = RETRY_EVERY
     return app
