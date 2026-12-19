@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7
 
       # The same uv as the build backend pin in pyproject.toml. uv fetches the Python in .python-version.
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.12.13"
           enable-cache: true
