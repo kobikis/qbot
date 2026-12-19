@@ -9,18 +9,26 @@ Tasks (on the event loop), later the timer. So that none of them ever meets "dat
 - **Nothing waits for the lock on the event loop's thread.** That would freeze the loop, and the
   writer it waits for may need the loop to let go (FastAPI commits a request's `DbDep` transaction
   through it): both then sit out the timeout. So async code writes in
-  `async with database.transaction()`, which takes and gives back the lock in a worker thread. It
-  may read with `read()`: in WAL mode a reader never waits.
+  `async with database.transaction()`, which waits for the lock in a worker thread. Once it holds
+  the lock nothing waits, so its statements and its commit run on the loop: giving the lock back
+  must never need a worker thread, as those may all be busy waiting for the lock. It may read
+  with `read()`: in WAL mode a reader never waits.
 - Sync code (a `def` route, a worker thread, startup) uses `connect()`. It refuses to run on an
   event loop's thread (`BlockingOnTheEventLoop`), so a slip fails in tests rather than deadlocking.
+- A transaction holding the lock, or waiting for it, longer than `SLOW_LOCK_SECONDS` is logged
+  (`qbot.db`), naming where it began; one that gives up names who held the lock.
 """
 
 import asyncio
 import hashlib
+import logging
 import sqlite3
+import sys
 import threading
+import time
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
 from importlib.resources.abc import Traversable
@@ -39,6 +47,44 @@ ON_THE_EVENT_LOOP = (
     "Database.connect() waits for SQLite's write lock, so it can't run on the event loop: use "
     "`async with database.transaction()` there, or `read()` to read (see qbot.db)."
 )
+
+
+log = logging.getLogger(__name__)
+
+# Holding the write lock, or waiting for it, longer than this is logged with who held it.
+SLOW_LOCK_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class _Holder:
+    conn: int  # id() of the connection holding it
+    where: str
+    since: float
+
+
+# Who holds each database file's write lock in this process, and since when (for the log).
+_holders: dict[str, _Holder] = {}
+_holders_lock = threading.Lock()
+_QBOT_DB = __file__
+
+
+def _caller() -> str:
+    """The first frame outside this module and the standard library: who wants the lock."""
+    frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name != _QBOT_DB and ("/qbot/" in name or "/tests/" in name):
+            return f"{name.rsplit('/src/', 1)[-1]}:{frame.f_lineno} {frame.f_code.co_name}"
+        frame = frame.f_back
+    return "unknown"
+
+
+def _holding(path: str) -> str:
+    with _holders_lock:
+        holder = _holders.get(path)
+    if holder is None:
+        return "another process, or none now"
+    return f"{holder.where}, for {time.monotonic() - holder.since:.1f}s"
 
 
 class BlockingOnTheEventLoop(RuntimeError):
@@ -90,22 +136,47 @@ class Database:
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
-    def _begin(self, mode: str) -> sqlite3.Connection:
+    def _begin(self, mode: str, where: str | None = None) -> sqlite3.Connection:
         conn = self._open()
+        writes = mode == "IMMEDIATE"
+        where = where or (_caller() if writes else "")
+        asked = time.monotonic()
         try:
             conn.execute(f"BEGIN {mode}")
-        except BaseException:
+        except BaseException as error:
             conn.close()
+            if writes and isinstance(error, sqlite3.OperationalError):
+                log.warning(
+                    "%s gave up on the write lock after %.1fs; it is held by %s",
+                    where, time.monotonic() - asked, _holding(str(self.path)),
+                )  # fmt: skip
             raise
+        if writes:
+            got = time.monotonic()
+            if got - asked > SLOW_LOCK_SECONDS:
+                log.warning("%s waited %.1fs for the write lock", where, got - asked)
+            with _holders_lock:
+                _holders[str(self.path)] = _Holder(id(conn), where, got)
         return conn
 
-    @staticmethod
-    def _finish(conn: sqlite3.Connection, *, commit: bool) -> None:
+    def _finish(self, conn: sqlite3.Connection, *, commit: bool) -> None:
+        """Ends the transaction. It never waits: a write transaction holds the lock already."""
         try:
             if conn.in_transaction:
                 conn.execute("COMMIT" if commit else "ROLLBACK")
         finally:
+            with _holders_lock:
+                holder = _holders.get(str(self.path))
+                if holder is not None and holder.conn == id(conn):
+                    del _holders[str(self.path)]
+                else:
+                    holder = None
             conn.close()
+        if holder is not None and time.monotonic() - holder.since > SLOW_LOCK_SECONDS:
+            log.warning(
+                "%s held the write lock for %.1fs: every other writer waited for it",
+                holder.where, time.monotonic() - holder.since,
+            )  # fmt: skip
 
     @contextmanager
     def connect(self) -> Generator[sqlite3.Connection]:
@@ -135,14 +206,16 @@ class Database:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[sqlite3.Connection]:
-        """`connect()` for async code: the lock is taken, and the transaction committed, in a
-        worker thread, so the event loop never waits. Holding the lock, the block's own
-        statements don't wait, so they may run on the loop; keep it short, since every other
-        writer waits for it."""
+        """`connect()` for async code: the lock is waited for in a worker thread, so the event
+        loop never waits. Holding it, nothing in the transaction waits, so the block's own
+        statements and the commit run on the loop: giving the lock back never needs a worker
+        thread, which may all be taken by writers waiting for it. Keep it short, since every
+        other writer waits for it."""
         handoff = _Handoff()
+        where = _caller()
 
         def begin() -> sqlite3.Connection | None:
-            conn = self._begin("IMMEDIATE")
+            conn = self._begin("IMMEDIATE", where)
             with handoff.lock:
                 if not handoff.abandoned:
                     handoff.conn = conn
@@ -166,9 +239,9 @@ class Database:
         try:
             yield conn
         except BaseException:
-            await asyncio.shield(asyncio.to_thread(self._finish, conn, commit=False))
+            self._finish(conn, commit=False)
             raise
-        await asyncio.shield(asyncio.to_thread(self._finish, conn, commit=True))
+        self._finish(conn, commit=True)
 
     def applied_migrations(self) -> list[str]:
         with self.connect() as conn:
