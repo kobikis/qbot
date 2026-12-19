@@ -2,10 +2,12 @@ import { Plug } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
+import { CollapseAll, CollapseToggle } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { api, problem } from "@/lib/api";
+import { useOpenCards, type OpenCards } from "@/lib/open-cards";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -14,10 +16,13 @@ import {
   STATUS_LABELS,
   SWITCH_CHOICES,
   connectionNameProblem,
+  connectionNeeds,
   readsToAllow,
   schemaText,
   secretToPaste,
   signInReturn,
+  toolCountLine,
+  toolsNeeds,
   waitingSummary,
   type McpConnection,
   type McpPage,
@@ -94,6 +99,16 @@ function ConnectionList() {
   }, []);
   useEffect(() => void load(), [load]);
 
+  // Each card, and each card's tool list, shows open or closed as the Owner left it (qbot#40).
+  const cards = useOpenCards("connection");
+  const toolLists = useOpenCards("connection-tools");
+  function setAll(open: boolean) {
+    for (const connection of page?.connections ?? []) {
+      cards.setOpen(connection.name, open, connectionNeeds(connection));
+      if (open) toolLists.setOpen(connection.name, true, toolsNeeds(connection));
+    }
+  }
+
   const replace = useCallback((changed: McpConnection) => {
     setPage((current) => current && { ...current, connections: current.connections.map((c) => (c.name === changed.name ? changed : c)) });
   }, []);
@@ -113,11 +128,22 @@ function ConnectionList() {
         (page.connections.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">No connections yet.</p>
         ) : (
-          <ul aria-label="Connections" className="m-0 flex list-none flex-col gap-4 p-0">
-            {page.connections.map((connection) => (
-              <ConnectionCard key={connection.name} connection={connection} redirectUri={page.redirectUri} onChanged={replace} onRemoved={load} />
-            ))}
-          </ul>
+          <div className="flex flex-col gap-2">
+            <CollapseAll onCollapseAll={() => setAll(false)} onExpandAll={() => setAll(true)} />
+            <ul aria-label="Connections" className="m-0 flex list-none flex-col gap-4 p-0">
+              {page.connections.map((connection) => (
+                <ConnectionCard
+                  key={connection.name}
+                  connection={connection}
+                  redirectUri={page.redirectUri}
+                  cards={cards}
+                  toolLists={toolLists}
+                  onChanged={replace}
+                  onRemoved={load}
+                />
+              ))}
+            </ul>
+          </div>
         ))}
       {page !== undefined && <AddConnection page={page} onAdded={load} />}
     </div>
@@ -198,22 +224,37 @@ async function changeConnection(run: () => Promise<McpConnection>, onChanged: (c
   }
 }
 
+/**
+ * A connection's card. Collapsed, it is one line: its name, status and tools counted by switch. It
+ * shows open by default when it needs the Owner (`connectionNeeds`), and its tool list folds on its
+ * own.
+ */
 function ConnectionCard({
   connection,
   redirectUri,
+  cards,
+  toolLists,
   onChanged,
   onRemoved,
 }: {
   connection: McpConnection;
   redirectUri: string;
+  cards: OpenCards;
+  toolLists: OpenCards;
   onChanged: (changed: McpConnection) => void;
   onRemoved: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
   const titleId = useId();
+  const bodyId = useId();
+  const toolsId = useId();
   const waiting = waitingSummary(connection);
   const reads = readsToAllow(connection);
+  const needs = connectionNeeds(connection);
+  const open = cards.isOpen(connection.name, needs);
+  const toolsNeed = toolsNeeds(connection);
+  const toolsOpen = toolLists.isOpen(connection.name, toolsNeed, true);
 
   async function run(work: () => Promise<unknown>) {
     setBusy(true);
@@ -245,95 +286,113 @@ function ConnectionCard({
 
   return (
     <li aria-labelledby={titleId} className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex items-center gap-2">
+      <h3 className="m-0 flex text-sm font-normal">
+        <CollapseToggle open={open} onOpenChange={(next) => cards.setOpen(connection.name, next, needs)} controls={bodyId} className="flex-1">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <Plug aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <h3 id={titleId} className="m-0 font-mono text-sm font-semibold">
+            <span id={titleId} className="font-mono font-semibold">
               {connection.name}
-            </h3>
+            </span>{" "}
             <span
               data-testid="connection-status"
               className={cn("rounded-full border px-2 text-2xs", connection.status === "needs-attention" ? "border-failed/40 text-failed" : connection.status === "connected" ? "border-border text-foreground" : "border-border-subtle text-muted-foreground")}
             >
               {STATUS_LABELS[connection.status]}
+            </span>{" "}
+            <span data-testid="tool-count" className="text-xs text-muted-foreground">
+              {toolCountLine(connection)}
+            </span>
+          </span>
+        </CollapseToggle>
+      </h3>
+      <div id={bodyId} hidden={!open} className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate font-mono text-xs text-muted-foreground">{connection.url}</span>
+            <span className="text-xs text-muted-foreground">
+              Sign-in: {SIGN_IN_LABELS[connection.signIn]}
+              {connection.header !== null && ` (${connection.header})`} · Run by {connection.operator}
             </span>
           </div>
-          <span className="truncate font-mono text-xs text-muted-foreground">{connection.url}</span>
-          <span className="text-xs text-muted-foreground">
-            Sign-in: {SIGN_IN_LABELS[connection.signIn]}
-            {connection.header !== null && ` (${connection.header})`} · Run by {connection.operator}
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {connection.signIn === "oauth" && (
-            <Button size="sm" variant={connection.signedIn ? "outline" : "default"} disabled={busy} onClick={() => void connect()}>
-              {connection.signedIn ? "Sign in again" : "Connect"}
-            </Button>
-          )}
-          {connection.signedIn && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void run(() => changeConnection(() => api<McpConnection>(path(connection.name, "/check"), { method: "POST" }), onChanged, "Couldn't check the connection"))}
-            >
-              Check
-            </Button>
-          )}
-          {!removing ? (
-            <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>
-              Remove
-            </Button>
-          ) : (
-            <span className="flex items-center gap-2">
-              <span className="text-sm">Remove {connection.name} and delete its tokens?</span>
-              <Button size="sm" variant="destructive" onClick={() => void remove()}>
+          <div className="flex flex-wrap gap-2">
+            {connection.signIn === "oauth" && (
+              <Button size="sm" variant={connection.signedIn ? "outline" : "default"} disabled={busy} onClick={() => void connect()}>
+                {connection.signedIn ? "Sign in again" : "Connect"}
+              </Button>
+            )}
+            {connection.signedIn && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run(() => changeConnection(() => api<McpConnection>(path(connection.name, "/check"), { method: "POST" }), onChanged, "Couldn't check the connection"))}
+              >
+                Check
+              </Button>
+            )}
+            {!removing ? (
+              <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>
                 Remove
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>
-                Cancel
-              </Button>
-            </span>
-          )}
-        </div>
-      </div>
-      {connection.problem !== null && (
-        <p role="alert" className="m-0 text-sm text-failed">
-          {connection.problem}
-        </p>
-      )}
-      {connection.signInProblem !== null && connection.signInProblem !== connection.problem && (
-        <p role="alert" className="m-0 text-sm text-failed">
-          {connection.signInProblem}
-        </p>
-      )}
-      {connection.signIn === "oauth" && !connection.signedIn && connection.signInProblem === null && connection.problem === null && (
-        <p className="m-0 text-sm text-muted-foreground">Press Connect to sign in. qbot lists the server&apos;s tools once you have.</p>
-      )}
-      <PasteSecret connection={connection} redirectUri={redirectUri} onChanged={onChanged} />
-      {waiting !== undefined && <p className="m-0 text-sm text-needs-you">{waiting} qbot doesn&apos;t use them until you do.</p>}
-      <MayReceiveReads connection={connection} onChanged={onChanged} />
-      {connection.tools.length > 0 && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="m-0 text-xs font-medium text-muted-foreground">Tools</h4>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy || reads.length === 0}
-              onClick={() => void run(() => changeConnection(() => api<McpConnection>(path(connection.name, "/allow-reads"), { method: "POST" }), onChanged, "Couldn't allow the reads"))}
-            >
-              Allow all reads
-            </Button>
+            ) : (
+              <span className="flex items-center gap-2">
+                <span className="text-sm">Remove {connection.name} and delete its tokens?</span>
+                <Button size="sm" variant="destructive" onClick={() => void remove()}>
+                  Remove
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>
+                  Cancel
+                </Button>
+              </span>
+            )}
           </div>
-          <ul aria-label={`Tools of ${connection.name}`} className="m-0 flex list-none flex-col divide-y divide-border-subtle rounded-lg border border-border-subtle p-0">
-            {connection.tools.map((tool) => (
-              <ToolRow key={tool.name} connection={connection.name} tool={tool} onChanged={onChanged} />
-            ))}
-          </ul>
-        </>
-      )}
+        </div>
+        {connection.problem !== null && (
+          <p role="alert" className="m-0 text-sm text-failed">
+            {connection.problem}
+          </p>
+        )}
+        {connection.signInProblem !== null && connection.signInProblem !== connection.problem && (
+          <p role="alert" className="m-0 text-sm text-failed">
+            {connection.signInProblem}
+          </p>
+        )}
+        {connection.signIn === "oauth" && !connection.signedIn && connection.signInProblem === null && connection.problem === null && (
+          <p className="m-0 text-sm text-muted-foreground">Press Connect to sign in. qbot lists the server&apos;s tools once you have.</p>
+        )}
+        <PasteSecret connection={connection} redirectUri={redirectUri} onChanged={onChanged} />
+        {waiting !== undefined && <p className="m-0 text-sm text-needs-you">{waiting} qbot doesn&apos;t use them until you do.</p>}
+        <MayReceiveReads connection={connection} onChanged={onChanged} />
+        {connection.tools.length > 0 && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="m-0 flex text-xs font-medium text-muted-foreground">
+                <CollapseToggle open={toolsOpen} onOpenChange={(next) => toolLists.setOpen(connection.name, next, toolsNeed)} controls={toolsId} className="[&>svg]:mt-0 [&>svg]:size-3.5">
+                  Tools
+                </CollapseToggle>
+              </h4>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || reads.length === 0}
+                onClick={() => void run(() => changeConnection(() => api<McpConnection>(path(connection.name, "/allow-reads"), { method: "POST" }), onChanged, "Couldn't allow the reads"))}
+              >
+                Allow all reads
+              </Button>
+            </div>
+            <ul
+              id={toolsId}
+              hidden={!toolsOpen}
+              aria-label={`Tools of ${connection.name}`}
+              className="m-0 flex list-none flex-col divide-y divide-border-subtle rounded-lg border border-border-subtle p-0"
+            >
+              {connection.tools.map((tool) => (
+                <ToolRow key={tool.name} connection={connection.name} tool={tool} onChanged={onChanged} />
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     </li>
   );
 }

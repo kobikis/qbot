@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readUpload, shortVersion, sizeText, skillsSummary, type Skill } from "./skills";
+import { firstLine, readUpload, shortVersion, sizeText, skillNeeds, skillsSummary, type Skill } from "./skills";
 
 function skill(name: string, enabled: boolean): Skill {
   return { name, description: "d", version: "a".repeat(64), enabled, origin: "upload", addedAt: "2026-12-19T09:00:00+00:00", files: [], problem: null };
@@ -31,5 +31,18 @@ describe("an upload", () => {
       { path: "SKILL.md", text: "---\nname: a\n---" },
       { path: "trip/references/lisbon.md", text: "# Lisbon" },
     ]);
+  });
+});
+
+describe("a collapsed Skill", () => {
+  it("shows the first line of its description", () => {
+    expect(firstLine("Plans a weekend trip.")).toBe("Plans a weekend trip.");
+    expect(firstLine("\n  Plans a trip.  \nThen books it.")).toBe("Plans a trip.");
+    expect(firstLine("")).toBe("");
+  });
+
+  it("needs the Owner only when qbot leaves it out", () => {
+    expect(skillNeeds(skill("a", true))).toBe("");
+    expect(skillNeeds({ ...skill("a", true), problem: "Its files changed on disk." })).not.toBe("");
   });
 });
