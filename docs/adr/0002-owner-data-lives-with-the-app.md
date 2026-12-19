@@ -1,0 +1,24 @@
+# Owner data lives with the app; the agent reads and proposes through the gateway
+
+All Owner data is in the app's SQLite database under `~/.local/share/qbot/`, with Attachments as files beside it. That covers:
+- Notes and Lists;
+- Facts and Memory;
+- To-dos;
+- Schedules and Watches;
+- the Inbox;
+- Conversations, as the deepagents checkpointer's state.
+
+The agent reaches this data only through typed gateway calls:
+- **Reads:** search Notes and Lists, read Facts, recall past Tasks, list To-dos.
+- **Writes:** Proposals, which take effect only when the Owner approves them, plus two automatic adds the Owner allowed: To-dos and List items. Both are tagged as the agent's and capped.
+
+**Why:** a hijacked agent must not be able to edit Facts, Schedules or Skills, or silently change a stored phone number. In software-factory the Assistant's notes and memory lived in its zone, a folder mounted into the container. Here the container mounts nothing, so its worst case is a wrong answer or a rejected Proposal. Keeping the checkpointer's state in the app also means a dead or rebuilt container never loses a Conversation or a pending approval.
+
+## Consequences
+- Every agent step makes one local call to save its state, which costs a few milliseconds.
+- Everything that needs no model works while the agent is down:
+  - the UI;
+  - `note`, `todo` and `list` commands;
+  - approvals;
+  - Watch checks and tell-me notices.
+- Tasks queue until the agent is back, and a Task in flight resumes once.

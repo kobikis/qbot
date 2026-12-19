@@ -1,0 +1,77 @@
+# qbot
+
+qbot is the Owner's personal assistant. It answers requests, keeps the Owner's notes, lists and to-dos, runs schedules and watches, and acts on the Owner's behalf only with their approval.
+
+## Language
+
+**Owner**:
+The one person qbot works for, and the only one who can approve what it proposes.
+_Avoid_: User, admin
+
+**qbot**:
+The assistant itself: the agent, the product, and the repo.
+_Avoid_: Assistant, bot, Claude
+
+**Task**:
+One request to qbot and its answer, from the Owner, a Schedule or a Watch.
+_Avoid_: Job, errand, Assistant Task
+
+**Conversation**:
+Tasks that follow on from each other. Each Task sees the earlier turns.
+_Avoid_: Thread, session, chat history
+
+**Note**:
+Something the Owner saves for qbot to recall in later Tasks: a title, text and any Attachments. It counts as the Owner's own words.
+_Avoid_: Memory, document
+
+**List**:
+A Note with a name and items in place of text. An item is either plain text the Owner ticks, or a `key: value` entry.
+_Avoid_: Checklist, table
+
+**Attachment**:
+An image, audio or video file on a Note or on a message to qbot.
+_Avoid_: Upload, media
+
+**Fact**:
+A short fact or standing instruction the Owner writes, which qbot gets with every Task.
+_Avoid_: Memory, preference, profile
+
+**To-do**:
+Something the Owner has to do, on the Owner's to-do list, sometimes with a due day.
+_Avoid_: Task, reminder, action item
+
+**Schedule**:
+A Task the Owner set to run once or on a repeating rule.
+_Avoid_: Cron job, routine, reminder
+
+**Watch**:
+A rule the Owner approved that checks a source (mail, GitHub, calendar) and either tells the Owner or starts a Task when something new appears.
+_Avoid_: Trigger, alert, subscription
+
+**Skill**:
+A folder of instructions qbot loads when its description fits the request. Only the Owner adds one.
+_Avoid_: Plugin, tool, prompt
+
+**Memory**:
+What qbot remembers of its past Tasks and recalls in later ones. The Owner can review it and forget it.
+_Avoid_: Facts, history, context
+
+**Surface**:
+A place where the Owner talks to qbot: its web UI, Slack or Telegram.
+_Avoid_: Channel, client, frontend
+
+**Plan**:
+qbot's own working checklist for one Task: the steps it means to take and which are done. It is not the Owner's to-do list.
+_Avoid_: To-do, todo list, checklist
+
+**Subagent**:
+A helper qbot hands one part of a Task to, which reports back. It works within the same Task.
+_Avoid_: Task, worker, child agent
+
+**Inbox**:
+Where everything qbot proposes waits for the Owner's Approve or Reject.
+_Avoid_: Queue, approvals list, notifications
+
+**Proposal**:
+Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule asked for in chat, a Skill, a call to an Ask tool, or a changed list value.
+_Avoid_: Request, suggestion, pending action
