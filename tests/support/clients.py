@@ -17,6 +17,7 @@ from qbot.secret_store import SecretStore
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
+from support.fake_github import FakeGitHub
 from support.fakes import MemorySecretStore
 
 
@@ -42,10 +43,12 @@ def local_client(
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
+    github_transport: AsyncBaseTransport | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
-    otherwise: a test never reaches Docker or a real model."""
+    otherwise, and a fake GitHub unless `github_transport` says otherwise: a test never reaches
+    Docker, a real model or GitHub."""
     app = create_app(
         settings,
         secret_store=secret_store if secret_store is not None else MemorySecretStore(),
@@ -54,6 +57,9 @@ def local_client(
         gateway_tools=gateway_tools,
         anthropic=anthropic,
         ollama_transport=ollama_transport,
+        github_transport=github_transport
+        if github_transport is not None
+        else FakeGitHub().transport(),
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

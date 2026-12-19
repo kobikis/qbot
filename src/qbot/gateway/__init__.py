@@ -33,6 +33,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import State
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, OLLAMA_PATH, ModelChoice
@@ -147,8 +148,11 @@ class Gateway:
         tools: ToolRegistry,
         anthropic: AnthropicUpstream | None = None,
         ollama: Ollama | None = None,
+        state: State | None = None,
     ) -> None:
         self.database = database
+        # The app's `app.state`, which every tool call's context carries (`ToolContext.state`).
+        self.state = state if state is not None else State()
         self.secret_store = secret_store
         self.clock = clock
         self.tools = tools
@@ -381,6 +385,7 @@ class Gateway:
                 db=db,
                 clock=self.clock,
                 add_answer_line=grant.add_answer_line,
+                state=self.state,
             )
             outcome = tool.run(context, arguments)
             result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome

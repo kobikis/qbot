@@ -48,8 +48,11 @@ arguments after it already ran (qbot#6). Make a write idempotent, or check for w
   other tools.
 
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
-call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
-that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
+call ends), the clock, `add_answer_line` for a line the app shows under the answer, and `state`
+(the app's `app.state`, where an area's app-side service lives, such as `app.state.github`). A
+tool that writes Owner data only ever proposes, or makes one of the capped automatic adds
+(ADR-0002). A tool that can't do what was asked raises `ToolRefused(words)`: the model gets the
+words as the call's error, and nothing is recorded for it (no private read).
 
 **A tool that needs the Owner's approval** (a Proposal kind: a Fact, a List value change, a
 Skill…) also gets `proposal=ProposalKind(id=, label=, describe=)`:
@@ -80,8 +83,10 @@ from types import ModuleType
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.datastructures import State
 
 from qbot.deps import Clock
+from qbot.gateway.anthropic import Refused
 
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 MAX_CALLS_LIMIT = 100
@@ -125,6 +130,17 @@ class ToolContext:
     db: sqlite3.Connection
     clock: Clock
     add_answer_line: Callable[[str], None]
+    # The app's `app.state`: where an area keeps an app-side service its tools use (GitHub's
+    # `app.state.github`, which reads the Owner's tokens from the Keychain). Never the agent's.
+    state: State = field(default_factory=State)
+
+
+class ToolRefused(Refused):
+    """A tool couldn't do what was asked (GitHub isn't connected, or answered 404): `words` go to
+    the model as the call's error. Nothing is recorded for the call: no private read."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(502, words)
 
 
 type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
