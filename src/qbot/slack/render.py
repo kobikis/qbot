@@ -129,6 +129,12 @@ def answer(task: TaskView) -> Rendered:
         text = "\n".join([f"qbot couldn't do that: {escape(task.failure or '')}", *footer_text])
         return text, [rich_text(text)]
     text = "\n".join([f"*qbot:* {escape(task.answer or '')}", *footer_text])
+    if task.plain:
+        # qbot's own words, which may quote someone's mail subject: plain text, never Markdown.
+        plain = _plain_sections(f"qbot: {task.answer or ''}")
+        if footer:
+            plain.append(rich_text("\n".join(footer_text)))
+        return text, plain
     blocks = rich_text_blocks(task.answer or "", "markdown")
     label: dict[str, Any] = {"type": "text", "text": "qbot: ", "style": {"bold": True}}
     first = blocks[0]

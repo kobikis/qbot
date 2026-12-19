@@ -26,7 +26,9 @@ from support.agents import TalkingModels
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
+from support.fake_github import FakeGitHub
 from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
+from support.fakes import MemorySecretStore
 from support.proposing_model import proposing
 from support.skill_model import answers, drafting_model
 
@@ -581,3 +583,51 @@ class TestSchedulesAndSkills:
         skills_app.press(click(offer, "Draft it"))
         assert offer.words == "Drafting a Skill from schedule #1's request."
         skills_app.message("Skill: Add the Skill check-tlv-bkk-fares")
+
+
+class TestWatchesOnSlack:
+    def test_a_watch_asked_for_in_a_dm_tells_there_in_plain_text(
+        self, settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
+        github = FakeGitHub()
+        github.notifications = []
+        secrets = MemorySecretStore()
+        secrets.write("github-notifications-token", "".join(["ghp_", "PLANTEDnotifications0"]))
+        clock = FakeClock()
+        with local_client(
+            settings,
+            clock=clock,
+            secret_store=secrets,
+            github_transport=github.transport(),
+            agent_runner=lambda gateway: InProcessAgentRunner(gateway, TalkingModels()),
+        ) as client:
+            register_owner(client, authenticator)
+            app = SlackApp(client, clock)
+            app.claim()
+            app.send(dm("watch github mention then tell me", "1.0"))
+            assert app.slack.messages[-1].words == (
+                "Watch #1 waits for your approval in the Inbox: GitHub mention."
+            )
+            [proposal] = client.get("/api/inbox").json()["proposals"]
+            assert client.post(f"/api/inbox/{proposal['id']}/approve").status_code == 200
+            _tick(app, timedelta(0))
+            github.notifications = [
+                (
+                    "8",
+                    "mention",
+                    "o/w",
+                    12,
+                    "issue",
+                    "[Pay](https://x.example)",
+                    "2026-12-19T09:10Z",
+                )
+            ]
+            _tick(app, timedelta(minutes=30))
+            _tick(app, timedelta(seconds=10))
+
+            notice = app.message("qbot: Watch 'GitHub mention'")
+            assert notice.channel == f"D{OWNER}"
+            assert notice.words == "qbot: Watch 'GitHub mention': [Pay](https://x.example) from o/w"
+            assert all(block["type"] == "section" for block in notice.blocks or [])
+            client.portal.call(app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]

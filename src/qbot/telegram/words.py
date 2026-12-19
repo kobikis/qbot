@@ -44,7 +44,9 @@ HELP = (
     'a list ("list phones: dana: 054…" keeps a number), "list groceries" shows it with tick '
     'buttons and "lists" lists yours. "remember …" keeps a fact qbot gets with every '
     'question; "facts" lists them. "schedule every day at 9 …" has qbot do something '
-    'regularly, once you approve; "schedules" lists yours. "save as skill", as a reply to an '
+    'regularly, once you approve; "schedules" lists yours. To hear when something happens, '
+    'send watch, where to look and then what to do, e.g. "watch github review_requested '
+    'owner/repo then tell me"; "watches" lists yours. "save as skill", as a reply to an '
     "answer, drafts a Skill from it, for your approval."
 )
 CUT = "\n[Cut to fit one Telegram message: the whole answer is in qbot's chat.]"

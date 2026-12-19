@@ -27,3 +27,7 @@ The agent reaches this data only through typed gateway calls:
   - A resumed Task re-runs the step that was under way from its start, so every gateway tool must be safe to run twice.
   - If it stops a second time, it fails and the Owner asks again.
 - Attachments on a chat message reach only that message's Task (qbot#9). The app checks them and hands them to the agent with the Task, and keeps nothing on disk. The agent adds an image's bytes to that Task's model calls only, never to the Conversation's saved state, so later Tasks know the file's name but not its contents.
+
+## Amendment (qbot#19): Watches are checked by the app
+
+A watch's check runs in the app on its timer (`qbot.watches.timer_jobs`), every 30 minutes, with no model: through the MCP connections the app holds the sign-ins for (`McpConnections.read_on`: Gmail's `search_threads`, Calendar's `list_events`, only when the Owner has that tool On) and GitHub's notifications token. So checks and "tell me" notices keep working while the agent is down; a Task an "ask" watch starts queues until the agent is back. What a check reads is someone else's text: a title or sender is cut to 200 characters, kept on one line and shown as plain text (a notice's Task is marked plain and as having read external content). An "ask" watch's Task gets only the Owner's instruction and the item's id (characters ids are made of), never its subject or sender.

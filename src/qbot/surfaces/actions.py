@@ -46,7 +46,8 @@ async def decide_proposal(
         raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
     except inbox.AlreadyDecided as decided:
         raise ActionRefused(str(decided)) from None
-    await tasks.after_decision(view.taskId)
+    if view.taskId is not None:
+        await tasks.after_decision(view.taskId)
     return view
 
 

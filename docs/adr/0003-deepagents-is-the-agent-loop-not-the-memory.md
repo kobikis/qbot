@@ -44,3 +44,7 @@ The container mounts no Owner data (ADR-0001, ADR-0002), so SkillsMiddleware can
 - the subclass (`RescanningSkillsMiddleware`) clears the cached list before each run, so a Skill enabled mid-Conversation is seen on the next turn (#5416). It has a name of its own, not the stock "SkillsMiddleware": create_deep_agent would put a middleware of that name after every caller middleware, after the Facts, which end the system prompt. So it sits before FactsMiddleware in the list, deepagents adds no SkillsMiddleware of its own, and the default general-purpose Subagent has no Skills (#14 replaces that Subagent; it can add them).
 
 Skills are instructions only: the library refuses any file that would run (a script, a shebang, a SKILL.md that runs shell on load or declares hooks) and any Markdown code block that looks like a script, since qbot has no shell.
+
+## Amendment (qbot#19): Proposals the app makes from the Owner's own words
+
+`interrupt_on` stays the only way the **agent** gets anything approved. A watch asked for in chat (`watch mail … then …`) is different: the app reads the Owner's words itself, with no model, and opens an app-made Proposal (`app_proposals`, `qbot.inbox.store.AppProposalKind`) with no Task behind it. The Inbox lists it beside the agent's; Approve or Reject calls the area's `decided` hook in the same transaction, and Telegram's buttons work on it as on any Proposal. Nothing the agent says or reads can open one: only a chat command does.

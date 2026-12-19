@@ -135,6 +135,8 @@ class TaskView(BaseModel):
     # What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), and what it cost, once it ended.
     model: str | None
     cost: TaskCost | None
+    # qbot wrote the answer itself, with no model (a Watch's notice): plain text, not Markdown.
+    plain: bool = False
 
 
 class AgentStatus(BaseModel):
@@ -172,6 +174,7 @@ def _view(row: Any) -> TaskView:
         lines=json.loads(row["lines"]),
         model=row["model"],
         cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
+        plain=bool(row["plain_answer"]),
     )
 
 
@@ -321,6 +324,36 @@ class TaskService:
             self._files[task_id] = files
         if launch:
             self._launch(task_id)
+        view = self.get(task_id)
+        if view is None:
+            raise LookupError(task_id)
+        return view
+
+    async def tell(
+        self,
+        text: str,
+        answer: str,
+        *,
+        then: Callable[[sqlite3.Connection, str], None] | None = None,
+    ) -> TaskView:
+        """A Task qbot answers itself, with no model (a Watch's notice): done at once, in a
+        Conversation of its own, its answer plain text. The agent plays no part, so it works
+        while the agent is down. `then(db, task_id)` writes what goes with it, as for `start`;
+        the end-of-Task hooks run as for any Task."""
+        task_id = uuid.uuid4().hex
+        now = timestamp(self._clock())
+        async with self._database.transaction() as db:
+            conversation_id = conversations.create(db, text, now)
+            conversations.add_task(db, conversation_id, task_id, now)
+            db.execute(
+                "INSERT INTO tasks (id, text, status, started_at, ended_at, answer, "
+                "plain_answer) VALUES (?, ?, 'done', ?, ?, ?, 1)",
+                (task_id, text, now, now, answer),
+            )
+            if then is not None:
+                then(db, task_id)
+        await task_ended(self._database, self._clock(), task_id, "done")
+        self._notify(task_id)
         view = self.get(task_id)
         if view is None:
             raise LookupError(task_id)
