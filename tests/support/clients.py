@@ -1,0 +1,57 @@
+"""TestClients that talk to the app as the Owner's browser does: from 127.0.0.1, at localhost."""
+
+from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from qbot.app import create_app
+from qbot.secret_store import SecretStore
+from qbot.settings import Settings
+from support.authenticator import SoftAuthenticator
+from support.fakes import MemorySecretStore
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, by: timedelta) -> None:
+        self.now += by
+
+
+@contextmanager
+def local_client(
+    settings: Settings,
+    *,
+    secret_store: SecretStore | None = None,
+    clock: FakeClock | None = None,
+    client_host: str = "127.0.0.1",
+    **kwargs: Any,
+) -> Generator[TestClient]:
+    app = create_app(
+        settings,
+        secret_store=secret_store if secret_store is not None else MemorySecretStore(),
+        clock=clock if clock is not None else FakeClock(),
+    )
+    with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
+        yield client
+
+
+def register_owner(client: TestClient, authenticator: SoftAuthenticator) -> str:
+    """Registers the authenticator's passkey as the Owner's. Returns the recovery code."""
+    options = client.post("/api/auth/register/options").json()
+    response = client.post("/api/auth/register", json=authenticator.create(options))
+    assert response.status_code == 200, response.text
+    return response.json()["recoveryCode"]
+
+
+def sign_in(client: TestClient, authenticator: SoftAuthenticator) -> None:
+    options = client.post("/api/auth/sign-in/options").json()
+    response = client.post("/api/auth/sign-in", json=authenticator.get(options))
+    assert response.status_code == 204, response.text

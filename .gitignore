@@ -28,3 +28,7 @@ sk-ant-*
 ghp_*
 github_pat_*
 xox[abprs]-*
+
+# `make dev`'s database, and the e2e signed-in session.
+/.dev-data/
+web/e2e/.auth/
