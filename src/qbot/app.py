@@ -19,6 +19,7 @@ from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.github.client import GitHubApi
 from qbot.github.service import GitHub
+from qbot.mcp.service import MCP_SIGNED_IN_PATH, McpConnections, McpNetwork
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
 from qbot.routing import include_area_routers
@@ -54,6 +55,7 @@ def create_app(
     ollama_transport: AsyncBaseTransport | None = None,
     github_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
+    mcp_network: McpNetwork | None = None,
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
@@ -69,6 +71,8 @@ def create_app(
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
     is the gateway's ASGI app, which `python -m qbot` serves on its own port (`qbot.serve`).
 
+    `mcp_network` is how MCP connections reach their servers (`qbot.mcp`): the real network
+    (public HTTPS only) by default; tests pass a fake MCP server's transport.
     `app.state.slack` is qbot's Slack app (`qbot.slack`): tests pass `slack_transport` (a fake
     Slack Web API) and `slack_connect` (a fake Socket Mode WebSocket).
 
@@ -97,6 +101,15 @@ def create_app(
         anthropic=anthropic,
         ollama=ollama,
     )
+    mcp = McpConnections(
+        database=database,
+        secret_store=store,
+        clock=now,
+        redirect_uri=f"{settings.origin}{MCP_SIGNED_IN_PATH}",
+        network=mcp_network,
+    )
+    # The On and Ask tools of the Owner's MCP connections, as they are at each call.
+    gateway.tools.add_source(mcp.gateway_tools)
     runner = (
         agent_runner(gateway)
         if agent_runner is not None
@@ -146,6 +159,7 @@ def create_app(
             await http_telegram.aclose()
         await tasks.aclose()
         await ollama.aclose()
+        await mcp.aclose()
         await github_api.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -157,6 +171,7 @@ def create_app(
     app.state.gateway = gateway
     app.state.tasks = tasks
     app.state.ollama = ollama
+    app.state.mcp = mcp
     app.state.slack = slack
     app.state.telegram = telegram
     timer = Timer(

@@ -13,6 +13,7 @@ from qbot.app import create_app
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry
+from qbot.mcp.service import McpNetwork
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
 from qbot.slack.socket_mode import Connect
@@ -47,6 +48,7 @@ def local_client(
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
+    mcp_network: McpNetwork | None = None,
     github_transport: AsyncBaseTransport | None = None,
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
@@ -64,6 +66,7 @@ def local_client(
         gateway_tools=gateway_tools,
         anthropic=anthropic,
         ollama_transport=ollama_transport,
+        mcp_network=mcp_network,
         github_transport=github_transport
         if github_transport is not None
         else FakeGitHub().transport(),
