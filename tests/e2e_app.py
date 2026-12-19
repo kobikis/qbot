@@ -23,6 +23,13 @@ web/e2e/facts.spec.ts).
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
+
+A question with `THROUGH_GATEWAY` in it runs on the agent's real Claude or Ollama client instead
+(whichever Settings → Model names), through the gateway to a fake Anthropic and a fake Ollama in
+this process (tests/support/fake_anthropic.py, fake_ollama.py). Any loopback address reaches the
+fake Ollama. The Keychain stand-in reads a fake Anthropic API key when none is saved, so those
+Tasks work whatever other specs do to Settings → Secrets, and specs that expect no secrets still
+see none listed.
 """
 
 import os
@@ -31,6 +38,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 
@@ -40,10 +48,13 @@ from qbot.agent.protocol import TaskRequest
 from qbot.app import create_app
 from qbot.container.docker import DOCKER_NOT_RUNNING
 from qbot.gateway import Gateway
+from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
-from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
+from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
 from support.fact_scripts import fact_script
+from support.fake_anthropic import FakeAnthropic
+from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
 from support.recall_model import recall_or
@@ -58,6 +69,19 @@ TIMER_SECONDS = 1.0
 # "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
 _demo = recall_or(demo_model(delay=MODEL_DELAY))
 SEND = "Send a message:"
+THROUGH_GATEWAY = "[through the gateway]"
+# 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.5.
+FAKE_USAGE = {"input_tokens": 12_000, "output_tokens": 500}
+
+
+class E2eSecretStore(MemorySecretStore):
+    """Secrets in memory, with a fake Anthropic API key until one is saved."""
+
+    def read(self, name: str) -> str | None:
+        value = super().read(name)
+        if value is None and name == "anthropic-api-key":
+            return "sk-ant-api03-e2e-fake"
+        return value
 
 
 def _model(request: TaskRequest) -> BaseChatModel:
@@ -86,7 +110,12 @@ RETRY_EVERY = 0.5
 
 class E2EAgent:
     def __init__(self, gateway: Gateway) -> None:
-        self._inner = InProcessAgentRunner(gateway, _model)
+        real = through_gateway(gateway)
+
+        def model(request: TaskRequest) -> BaseChatModel:
+            return real(request) if THROUGH_GATEWAY in request.text else _model(request)
+
+        self._inner = InProcessAgentRunner(gateway, model)
         self._down_until = 0.0
         self._downed: set[str] = set()
 
@@ -111,12 +140,16 @@ def create_e2e_app() -> FastAPI:
     Path(settings.data_dir).mkdir(parents=True)
     app = create_app(
         settings,
-        secret_store=MemorySecretStore(),
+        secret_store=E2eSecretStore(),
         agent_runner=E2EAgent,
         gateway_tools=ToolRegistry(
             [*discover_tools().all(), *discover_tools(support.approval_area).all()]
         ),
         timer_seconds=TIMER_SECONDS,
+        anthropic=AnthropicUpstream(
+            transport=httpx.ASGITransport(FakeAnthropic(usage=FAKE_USAGE).app)
+        ),
+        ollama_transport=httpx.ASGITransport(FakeOllama().app),
     )
     app.state.tasks.retry_every = RETRY_EVERY
     return app

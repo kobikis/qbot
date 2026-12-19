@@ -2,7 +2,8 @@
 
 The app opens a grant when a Task starts and gives its key to the agent on stdin, nowhere else.
 The key is 256 random bits, kept only as a hash here, and revoked when the Task ends. A grant
-fixes what the key may touch: its Task's thread, its model, and its tool-call counts.
+fixes what the key may touch: its Task's thread, its model (and on Ollama, where Ollama is), its
+tool-call counts, and on Claude its budget, held against the usage the gateway counted.
 """
 
 import hashlib
@@ -11,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from qbot.agent.protocol import ModelChoice
+from qbot.gateway.usage import Usage
 
 # The most lines the gateway's tools may add under one answer, and how long each may be.
 MAX_ANSWER_LINES = 10
@@ -29,6 +31,17 @@ class Grant:
     key: str = field(repr=False)
     calls: Counter[str] = field(default_factory=Counter[str])
     answer_lines: list[str] = field(default_factory=list[str])
+    # Each Task stops at this estimated cost (Claude only); None means no budget (Ollama: free).
+    budget_usd: float | None = None
+    # Where Ollama is, for a Task on Ollama: set by the app, never by the agent.
+    ollama_base: str | None = None
+    usage: Usage = field(default_factory=Usage)
+    # Set when the gateway refused a model call because the budget was spent.
+    budget_stopped: bool = False
+
+    @property
+    def budget_spent(self) -> bool:
+        return self.budget_usd is not None and self.usage.usd >= self.budget_usd
 
     def add_answer_line(self, line: str) -> None:
         """A line the app adds under the Task's answer ("Added 1 to-do."), from a tool's run."""
@@ -41,8 +54,23 @@ class Grants:
     def __init__(self) -> None:
         self._by_digest: dict[str, Grant] = {}
 
-    def issue(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        grant = Grant(task_id=task_id, thread_id=thread_id, model=model, key=secrets.token_hex(32))
+    def issue(
+        self,
+        task_id: str,
+        thread_id: str,
+        model: ModelChoice,
+        *,
+        budget_usd: float | None = None,
+        ollama_base: str | None = None,
+    ) -> Grant:
+        grant = Grant(
+            task_id=task_id,
+            thread_id=thread_id,
+            model=model,
+            key=secrets.token_hex(32),
+            budget_usd=budget_usd,
+            ollama_base=ollama_base,
+        )
         self._by_digest[_digest(grant.key)] = grant
         return grant
 

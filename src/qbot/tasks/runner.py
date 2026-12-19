@@ -7,7 +7,9 @@ gateway's ASGI app with no socket, through the same checks as in Docker.
 **The fake-model e2e seam:** `InProcessAgentRunner(gateway, model)` where `model` builds a chat
 model for each request, e.g. `qbot.agent.fake_model.demo_model()`, or your own
 `lambda request: scripted(AIMessage(tool_calls=[...]), "answer")` to drive a gateway tool.
-`tests/e2e_app.py` wires one; `make dev` uses `QBOT_AGENT=fake`.
+`tests/e2e_app.py` wires one; `make dev` uses `QBOT_AGENT=fake`. `through_gateway(gateway)` is
+the real thing in-process: the agent's own Claude or Ollama client, reaching the gateway's app with
+no socket, so the gateway's model calls, metering and budget apply (point the gateway at fakes).
 """
 
 import asyncio
@@ -16,11 +18,14 @@ import os
 from collections.abc import AsyncIterator, Callable
 from typing import Protocol, runtime_checkable
 
+import anthropic
 import httpx
+import httpx2
 from langchain_core.language_models import BaseChatModel
 
 from qbot.agent.fake_model import demo_model
 from qbot.agent.gateway_client import GatewayClient
+from qbot.agent.model import gateway_model
 from qbot.agent.protocol import AgentEvent, TaskRequest
 from qbot.agent.run import run_task
 from qbot.gateway import Gateway
@@ -28,6 +33,24 @@ from qbot.gateway import Gateway
 ModelFactory = Callable[[TaskRequest], BaseChatModel]
 
 log = logging.getLogger("qbot.tasks")
+
+
+# Where the in-process agent seems to call from: loopback, as the relay's calls arrive.
+IN_PROCESS_CLIENT = ("127.0.0.1", 50000)
+
+
+def through_gateway(gateway: Gateway) -> ModelFactory:
+    """The agent's real model client for each Task (Claude or Ollama, as the Task's model says),
+    calling `gateway`'s app in-process through every check the gateway makes."""
+
+    def model(request: TaskRequest) -> BaseChatModel:
+        claude = anthropic.DefaultAsyncHttpxClient(
+            transport=httpx2.ASGITransport(app=gateway.app, client=IN_PROCESS_CLIENT)
+        )
+        ollama = httpx.ASGITransport(app=gateway.app, client=IN_PROCESS_CLIENT)
+        return gateway_model(request, anthropic_client=claude, ollama_transport=ollama)
+
+    return model
 
 
 class AgentUnavailable(Exception):
@@ -65,7 +88,7 @@ class InProcessAgentRunner:
             await lines.put(event.model_dump_json())
 
         async def agent() -> None:
-            transport = httpx.ASGITransport(app=self._gateway.app, client=("127.0.0.1", 50000))
+            transport = httpx.ASGITransport(app=self._gateway.app, client=IN_PROCESS_CLIENT)
             client = GatewayClient(request.key, transport=transport)
             try:
                 await run_task(request, gateway=client, model=self._model(request), emit=emit)
