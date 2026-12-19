@@ -28,12 +28,13 @@ from typing import Any, Literal, cast
 import httpx
 from deepagents import create_deep_agent  # pyright: ignore[reportUnknownVariableType]
 from deepagents.backends import StateBackend
-from langchain.agents.middleware import InterruptOnConfig, TodoListMiddleware
+from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.types import Command, Interrupt
 
 from qbot.agent.checkpointer import GatewayCheckpointSaver
+from qbot.agent.facts import FactsMiddleware, load_facts
 from qbot.agent.gateway_client import GatewayClient
 from qbot.agent.message_files import MessageFilesMiddleware, human_message
 from qbot.agent.protocol import (
@@ -146,11 +147,17 @@ async def run_task(
 ) -> None:
     try:
         tools, needs_approval = await gateway_tools(gateway)
+        # FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11).
+        middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            TodoListMiddleware(),
+            MessageFilesMiddleware(request),
+            FactsMiddleware(await load_facts(gateway)),
+        ]
         agent = create_deep_agent(
             model=model,
             tools=tools,
             system_prompt=request.system_prompt,
-            middleware=[TodoListMiddleware(), MessageFilesMiddleware(request)],
+            middleware=middleware,
             backend=StateBackend(),
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(needs_approval),
