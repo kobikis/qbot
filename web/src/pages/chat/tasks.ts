@@ -1,7 +1,8 @@
 /** A Task as the API sends it (qbot.tasks.service.TaskView). Steps and Plan items are what the
  * agent reported, already checked and capped by the app: show them as plain text. */
 
-export type TaskStatus = "working" | "done" | "failed";
+/** `waiting`: paused until the Owner decides its Proposals in the Inbox. */
+export type TaskStatus = "working" | "waiting" | "done" | "failed";
 export type PlanStatus = "pending" | "in_progress" | "completed";
 
 export interface TaskStep {

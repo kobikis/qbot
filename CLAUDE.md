@@ -25,6 +25,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - How to boot and test it from a sandbox: `docs/agents/run-recipe.md`.
 - Extending the app: an area's API is `src/qbot/<area>/routes.py` exporting `router` (found by `qbot.routing`, behind the session); its tables are a new `src/qbot/migrations/NNNN_<area>_<what>.sql`; a Settings section is a new file in `web/src/pages/settings/sections/`; a place's sub-pages are nested routes in its own `web/src/pages/<place>/page.tsx`. Fakes for e2e go in `tests/e2e_app.py`.
 - A tool the agent calls is a **gateway tool**: `src/qbot/<area>/gateway_tools.py` exporting `tools = [GatewayTool(...)]` with a strict `ToolInput` model and caps (see `qbot.gateway.tools`). The agent learns it from the gateway; its image doesn't change.
+- A **Proposal kind** (something the agent may only propose: a Fact, a List value change, a Skill…) is a gateway tool with `proposal=ProposalKind(id=, label=, describe=)`, in the area's own `gateway_tools.py`. The agent pauses before each call (`interrupt_on`), the Inbox shows `describe`'s words, and the gateway runs the tool only once the Owner approves (`qbot.inbox`, ADR-0003 amendment).
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules

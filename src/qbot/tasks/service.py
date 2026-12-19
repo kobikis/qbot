@@ -1,5 +1,9 @@
 """Tasks: one request to qbot and its answer. The app starts the agent for it, reads its progress
 as it comes, keeps it in the database, and tells whoever watches (the Chat page, over SSE).
+
+A run that pauses for the Owner (a tool marked for approval, `qbot.inbox`) leaves its Task
+**waiting**: its Proposals are in the Inbox, and `resume` starts the next run once they are all
+decided. A waiting Task survives a restart: its thread is checkpointed in the app's database.
 """
 
 import asyncio
@@ -13,8 +17,10 @@ from pydantic import BaseModel
 
 from qbot.agent.protocol import (
     AnswerEvent,
+    Decision,
     FailedEvent,
     ModelChoice,
+    PausedEvent,
     PlanEvent,
     StepEvent,
     TaskRequest,
@@ -22,6 +28,8 @@ from qbot.agent.protocol import (
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
+from qbot.gateway.grants import MAX_ANSWER_LINES
+from qbot.inbox import store as inbox
 from qbot.tasks import events
 from qbot.tasks.prompt import DEFAULT_MODEL, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable
@@ -31,7 +39,7 @@ log = logging.getLogger("qbot.tasks")
 NO_ANSWER = "qbot's agent stopped without an answer. Ask again."
 RESTARTED = "qbot restarted before this Task finished. Ask again."
 
-Status = Literal["working", "done", "failed"]
+Status = Literal["working", "waiting", "done", "failed"]
 
 
 class Step(BaseModel):
@@ -62,7 +70,9 @@ def _view(row: Any) -> TaskView:
     return TaskView(
         id=row["id"],
         text=row["text"],
-        status=row["status"],
+        status="waiting"
+        if row["status"] == "working" and row["paused_at"] is not None
+        else row["status"],
         startedAt=row["started_at"],
         endedAt=row["ended_at"],
         answer=row["answer"],
@@ -97,7 +107,7 @@ class TaskService:
         with self._database.connect() as db:
             db.execute(
                 "UPDATE tasks SET status = 'failed', failure = ?, ended_at = ? "
-                "WHERE status = 'working'",
+                "WHERE status = 'working' AND paused_at IS NULL",
                 (RESTARTED, timestamp(self._clock())),
             )
 
@@ -109,13 +119,39 @@ class TaskService:
                 "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
                 (task_id, text, timestamp(self._clock())),
             )
-        job = asyncio.get_running_loop().create_task(self._run(task_id, text))
-        self._running.add(job)
-        job.add_done_callback(self._running.discard)
+        self._spawn(task_id, text)
         view = self.get(task_id)
         if view is None:
             raise LookupError(task_id)
         return view
+
+    def resume(self, task_id: str) -> bool:
+        """Continues a waiting Task once none of its Proposals waits (call it on the event loop,
+        after the decision is committed). False if it isn't ready, or not waiting."""
+        with self._database.connect() as db:
+            row = db.execute(
+                "SELECT text FROM tasks WHERE id = ? AND status = 'working' "
+                "AND paused_at IS NOT NULL",
+                (task_id,),
+            ).fetchone()
+            decisions = None if row is None else inbox.decisions(db, task_id)
+            if row is None or decisions is None:
+                return False
+            changed = db.execute(
+                "UPDATE tasks SET paused_at = NULL WHERE id = ? AND paused_at IS NOT NULL",
+                (task_id,),
+            ).rowcount
+        if changed == 0:
+            return False
+        self._spawn(task_id, row["text"], decisions)
+        return True
+
+    def _spawn(
+        self, task_id: str, text: str, resume: dict[str, list[Decision]] | None = None
+    ) -> None:
+        job = asyncio.get_running_loop().create_task(self._run(task_id, text, resume))
+        self._running.add(job)
+        job.add_done_callback(self._running.discard)
 
     def get(self, task_id: str) -> TaskView | None:
         with self._database.connect() as db:
@@ -164,24 +200,57 @@ class TaskService:
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
 
-    async def _run(self, task_id: str, text: str) -> None:
-        grant = self._gateway.open(task_id, task_id, self._model)
+    def _pause(self, task_id: str, thread_id: str, paused: PausedEvent, lines: list[str]) -> bool:
+        """Puts the run's paused calls in the Inbox. True if any waits for the Owner (the Task
+        waits), False if the app refused them all (the thread resumes at once)."""
+        with self._database.connect() as db:
+            waiting = inbox.open_pause(
+                db,
+                task_id=task_id,
+                thread_id=thread_id,
+                paused=paused,
+                tools=self._gateway.tools,
+                clock=self._clock,
+            )
+            db.execute(
+                "UPDATE tasks SET paused_at = ?, lines = ? WHERE id = ?",
+                (timestamp(self._clock()) if waiting else None, json.dumps(lines), task_id),
+            )
+        changed = self._changed.pop(task_id, None)
+        if changed is not None:
+            changed.set()
+        return waiting > 0
+
+    async def _run(
+        self, task_id: str, text: str, resume: dict[str, list[Decision]] | None = None
+    ) -> None:
+        thread_id = task_id
+        grant = self._gateway.open(task_id, thread_id, self._model)
         answer: str | None = None
         failure: str | None = None
+        paused: PausedEvent | None = None
         steps: list[dict[str, str]] = []
         step_count = 0
+        earlier_lines: list[str] = []
+        if resume is not None:
+            before = self.get(task_id)
+            if before is not None:
+                steps = [step.model_dump() for step in before.steps]
+                step_count = before.stepCount
+                earlier_lines = before.lines
         try:
             request = TaskRequest(
                 task_id=task_id,
-                thread_id=task_id,
+                thread_id=thread_id,
                 text=text,
                 system_prompt=system_prompt(self._clock()),
                 model=self._model,
                 key=grant.key,
+                resume=resume,
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)
-                if event is None or answer is not None or failure is not None:
+                if event is None or answer is not None or failure is not None or paused:
                     continue
                 match event:
                     case StepEvent(tool=tool):
@@ -201,16 +270,36 @@ class TaskService:
                             failure = NO_ANSWER
                     case FailedEvent(reason=reason):
                         failure = events.one_line(reason, events.REASON_LIMIT) or NO_ANSWER
+                    case PausedEvent():
+                        paused = event
         except AgentUnavailable as unavailable:
             failure = str(unavailable)
         except asyncio.CancelledError:
-            failure = RESTARTED
+            lines = [*earlier_lines, *grant.answer_lines][:MAX_ANSWER_LINES]
+            self._end(task_id, answer=None, failure=RESTARTED, lines=lines)
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
             failure = NO_ANSWER
         finally:
             self._gateway.close(grant)
-            if answer is None and failure is None:
-                failure = NO_ANSWER
-            self._end(task_id, answer=answer, failure=failure, lines=list(grant.answer_lines))
+        lines = [*earlier_lines, *grant.answer_lines][:MAX_ANSWER_LINES]
+        if paused is not None and failure is None:
+            try:
+                if self._pause(task_id, thread_id, paused, lines):
+                    return
+            except inbox.MalformedPause as malformed:
+                failure = str(malformed)
+            else:
+                self._spawn(task_id, text, self._resume_now(task_id))
+                return
+        if answer is None and failure is None:
+            failure = NO_ANSWER
+        self._end(task_id, answer=answer, failure=failure, lines=lines)
+
+    def _resume_now(self, task_id: str) -> dict[str, list[Decision]]:
+        with self._database.connect() as db:
+            decisions = inbox.decisions(db, task_id)
+        if decisions is None:
+            raise LookupError(task_id)
+        return decisions

@@ -1,10 +1,12 @@
 import { CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Link } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import type { Task } from "./tasks";
@@ -157,15 +159,27 @@ export default function ChatPage() {
   );
 }
 
+const STATUS_TONE: Record<Task["status"], string> = {
+  working: "text-muted-foreground",
+  done: "text-muted-foreground",
+  waiting: "text-needs-you",
+  failed: "text-failed",
+};
+
 /** One Task: the Owner's question, its status line and progress, then its answer. */
 function TaskItem({ task, now }: { task: Task; now: number }) {
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
-      <p role="status" data-testid="task-status" className={task.status === "failed" ? "m-0 text-xs text-failed" : "m-0 text-xs text-muted-foreground"}>
+      <p role="status" data-testid="task-status" className={cn("m-0 text-xs", STATUS_TONE[task.status])}>
         {statusLine(task, now)}
       </p>
       <TaskProgress task={task} />
+      {task.status === "waiting" && (
+        <Link to="/inbox" className="w-fit text-sm text-link">
+          Open the Inbox
+        </Link>
+      )}
       {task.answer !== null && <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />}
       {task.failure !== null && <p className="m-0 text-sm text-failed">{task.failure}</p>}
       {task.lines.length > 0 && (

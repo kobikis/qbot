@@ -50,6 +50,12 @@ def _tool(gateway: GatewayClient, spec: dict[str, Any]) -> BaseTool:
     )
 
 
-async def gateway_tools(gateway: GatewayClient) -> list[BaseTool]:
+async def gateway_tools(gateway: GatewayClient) -> tuple[list[BaseTool], list[str]]:
+    """qbot's tools, and the names of those the agent pauses before (`interrupt_on`): each call
+    to one waits for the Owner's approval in the Inbox."""
     answer = await gateway.call("/tools/list", {})
-    return [_tool(gateway, spec) for spec in answer["tools"]]
+    specs: list[dict[str, Any]] = answer["tools"]
+    return (
+        [_tool(gateway, spec) for spec in specs],
+        [str(spec["name"]) for spec in specs if spec.get("approval") is True],
+    )

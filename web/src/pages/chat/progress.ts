@@ -3,7 +3,8 @@ import type { Task } from "./tasks";
 /**
  * A Task's progress in words, ported from software-factory #265 (assistant-task-progress.ts):
  * "Working (1m 20s): Updating its Plan · 2 of 5 done" while it works, "Done in 2m 05s" or
- * "Failed after 7s" once it ends, and its steps folded into "12 steps, 2m 05s".
+ * "Failed after 7s" once it ends, "Waiting for your approval in the Inbox" while a Proposal of it
+ * waits, and its steps folded into "12 steps, 2m 05s".
  */
 
 /** A duration as people say it: "45s", "2m 05s", "1h 02m". */
@@ -30,6 +31,7 @@ export function planCount(task: Task): string | undefined {
 export function statusLine(task: Task, now: number): string {
   if (task.status === "done") return `Done in ${worked(task, now)}`;
   if (task.status === "failed") return `Failed after ${worked(task, now)}`;
+  if (task.status === "waiting") return "Waiting for your approval in the Inbox";
   const latest = task.steps.at(-1)?.text;
   const count = planCount(task);
   return `Working (${worked(task, now)})${latest === undefined ? "" : `: ${latest}`}${count === undefined ? "" : ` · ${count}`}`;
