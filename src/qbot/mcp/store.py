@@ -43,7 +43,8 @@ class Tool:
     def shown(self) -> Definition:
         """The definition the card shows: as listed, or as pinned once it's gone."""
         found = self.listed or self.pinned
-        assert found is not None  # A row has one or the other (store.listing keeps it so).
+        if found is None:  # take_listing never keeps a row with neither.
+            raise ValueError(f"{self.name} has no definition.")
         return found
 
     @property

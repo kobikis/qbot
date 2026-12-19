@@ -18,6 +18,7 @@ import base64
 import hashlib
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlencode, urlsplit
@@ -113,7 +114,7 @@ class Grant:
                 resource=str(value["resource"]),
                 redirect_uri=str(value["redirectUri"]),
             )
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             return None
 
 
@@ -151,7 +152,9 @@ def _keepable(value: Any, limit: int = _KEEPABLE_LIMIT) -> bool:
 
 
 def _strings(value: Any) -> list[str]:
-    return [v for v in cast(list[Any], value) if isinstance(v, str)] if isinstance(value, list) else []
+    return (
+        [v for v in cast(list[Any], value) if isinstance(v, str)] if isinstance(value, list) else []
+    )
 
 
 async def _send(
@@ -190,7 +193,7 @@ async def _send(
 
 
 async def _first(
-    http: httpx.AsyncClient, urls: list[str], ok: Any
+    http: httpx.AsyncClient, urls: list[str], ok: Callable[[dict[str, Any]], bool]
 ) -> dict[str, Any] | None:
     for url in urls:
         status, json_value = await _send(http, "GET", url)
@@ -226,12 +229,19 @@ def _same_issuer(a: str, b: str) -> bool:
     return a.rstrip("/") == b.rstrip("/")
 
 
+def _names_servers(metadata: dict[str, Any]) -> bool:
+    return bool(_strings(metadata.get("authorization_servers")))
+
+
+def _issued_by(metadata: dict[str, Any], issuer: str) -> bool:
+    named: Any = metadata.get("issuer")
+    return isinstance(named, str) and _same_issuer(named, issuer)
+
+
 async def discover(http: httpx.AsyncClient, server: str) -> Discovery:
     """Where to sign in to the MCP server at `server`, as its metadata says."""
     host = _host(server)
-    resource_meta = await _first(
-        http, _resource_urls(server), lambda j: bool(_strings(j.get("authorization_servers")))
-    )
+    resource_meta = await _first(http, _resource_urls(server), _names_servers)
     if resource_meta is None:
         raise OAuthProblem(
             f"{host} publishes no OAuth metadata (/.well-known/oauth-protected-resource), so it "
@@ -255,7 +265,7 @@ async def discover(http: httpx.AsyncClient, server: str) -> Discovery:
     metadata = await _first(
         http,
         _issuer_urls(issuer_text),
-        lambda j: isinstance(j.get("issuer"), str) and _same_issuer(j["issuer"], issuer_text),
+        lambda found: _issued_by(found, issuer_text),
     )
     issuer_host = _host(issuer_text)
     if metadata is None:
@@ -350,7 +360,9 @@ async def register(http: httpx.AsyncClient, discovery: Discovery, redirect_uri: 
     if client_secret is None:
         return Client(client_id=client_id, client_secret=None, auth="none", registered=True)
     named: Any = (answer or {}).get("token_endpoint_auth_method")
-    auth: ClientAuth = "client_secret_post" if named == "client_secret_post" else "client_secret_basic"
+    auth: ClientAuth = (
+        "client_secret_post" if named == "client_secret_post" else "client_secret_basic"
+    )
     return Client(client_id=client_id, client_secret=client_secret, auth=auth, registered=True)
 
 
@@ -450,7 +462,11 @@ EXPIRED = (
 async def refresh(http: httpx.AsyncClient, grant: Grant, refresh_token: str) -> Access:
     """An access token for the resource, from the refresh token. `rotated`: a new refresh token
     the server handed back in its place."""
-    form = {"grant_type": "refresh_token", "refresh_token": refresh_token, "resource": grant.resource}
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "resource": grant.resource,
+    }
     headers = {"content-type": "application/x-www-form-urlencoded", **_proof(grant.client, form)}
     status, answer = await _send(
         http, "POST", grant.token_endpoint, headers=headers, content=urlencode(form)

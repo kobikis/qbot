@@ -67,8 +67,8 @@ class Call:
 class FakeMcp:
     tools: list[dict[str, Any]] = field(default_factory=default_tools)
     auth: str = "oauth"
-    token: str = "fake-header-token"
-    token_header: str = "authorization"
+    token: str = "fake-header-token"  # noqa: S105 - a fake's, for tests
+    token_header: str = "authorization"  # noqa: S105
     sse: bool = False
     registration: bool = True
     deny: bool = False
@@ -117,7 +117,8 @@ class FakeMcp:
             return True
         given = request.headers.get(self.token_header, "")
         if self.auth == "token":
-            expected = self.token if self.token_header != "authorization" else f"Bearer {self.token}"
+            bearer = self.token_header.lower() == "authorization"
+            expected = f"Bearer {self.token}" if bearer else self.token
             return given == expected
         scheme, _, value = given.partition(" ")
         return scheme.lower() == "bearer" and value in self.access_tokens
@@ -153,7 +154,11 @@ class FakeMcp:
             return JSONResponse(answer)
         answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         if self.sse:
-            ping = {"jsonrpc": "2.0", "method": "notifications/message", "params": {}}
+            ping: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": {},
+            }
             body = f"event: message\ndata: {json.dumps(ping)}\n\ndata: {json.dumps(answer)}\n\n"
             return Response(body, media_type="text/event-stream", headers=headers)
         return JSONResponse(answer, headers=headers)
@@ -214,7 +219,11 @@ class FakeMcp:
     def _tokens(self, refresh: str | None = None) -> dict[str, Any]:
         access = "access-" + secrets.token_hex(8)
         self.access_tokens.add(access)
-        answer: dict[str, Any] = {"access_token": access, "token_type": "Bearer", "expires_in": 3600}
+        answer: dict[str, Any] = {
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
         if refresh is not None:
             answer["refresh_token"] = refresh
         return answer

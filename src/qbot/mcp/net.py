@@ -15,7 +15,7 @@ import ipaddress
 import socket
 import ssl
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import anyio
@@ -89,7 +89,11 @@ class CheckedBackend(httpcore.AsyncNetworkBackend):
     def __init__(
         self, inner: httpcore.AsyncNetworkBackend | None = None, resolve: Resolve | None = None
     ) -> None:
-        self._inner = inner if inner is not None else httpcore.AnyIOBackend()
+        self._inner: httpcore.AsyncNetworkBackend = (
+            inner
+            if inner is not None
+            else cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
+        )
         self._resolve = resolve if resolve is not None else system_resolve
 
     async def connect_tcp(

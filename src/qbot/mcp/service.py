@@ -29,12 +29,11 @@ again until the Owner reviews it.
 import asyncio
 import json
 import logging
-from dataclasses import replace
 import secrets as random
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -57,7 +56,6 @@ from qbot.mcp.definitions import (
     name_problem,
     one_line,
     schema_problem,
-    stored,
     version,
 )
 from qbot.mcp.net import checked_transport, url_problem
@@ -138,7 +136,9 @@ def header_problem(header: str) -> str | None:
     if not header.isascii():
         return "A header's name must be plain ASCII."
     if header.lower() in RESERVED_HEADERS:
-        return f"{header} is a header qbot sets itself: name the one your server reads its token from."
+        return (
+            f"{header} is a header qbot sets itself: name the one your server reads its token from."
+        )
     return None
 
 
@@ -330,8 +330,8 @@ class McpConnections:
         self._connections: dict[str, store.Connection] = {}
         self._attempts: dict[str, _Attempt] = {}
         self._access: dict[str, _Access] = {}
-        self._refreshing: dict[str, asyncio.Lock] = {}
-        with database.connect() as db:
+        self._refreshing: dict[tuple[int, str], asyncio.Lock] = {}
+        with database.read() as db:
             self._reload(db)
 
     def http(self) -> httpx.AsyncClient:
@@ -557,7 +557,8 @@ class McpConnections:
         try:
             listed = await self._in_session(connection, lambda opened: opened.list_tools())
         except McpFailure as failure:
-            await self._write(lambda db: store.set_problem(db, name, failure.words))
+            words = failure.words
+            await self._write(lambda db: store.set_problem(db, name, words))
             return await self.view_of(name)
         now = timestamp(self.clock())
 
@@ -682,8 +683,9 @@ class McpConnections:
                 else:
                     client = await oauth.register(http, discovery, self.redirect_uri)
         except oauth.OAuthProblem as problem:
-            await self._write(lambda db: store.sign_in_failed(db, name, str(problem)))
-            raise McpRefused(str(problem)) from None
+            words = str(problem)
+            await self._write(lambda db: store.sign_in_failed(db, name, words))
+            raise McpRefused(words) from None
         state = oauth.random_value()
         verifier = oauth.random_value()
         self._attempts[state] = _Attempt(
@@ -806,10 +808,17 @@ class McpConnections:
 
     async def _access_token(self, connection: store.Connection, *, fresh: bool) -> str:
         name = connection.name
-        lock = self._refreshing.setdefault(name, asyncio.Lock())
+        # One refresh at a time per connection (a rotated refresh token is spent once). Keyed by
+        # the loop too: tests run the gateway on a loop of its own.
+        key = (id(asyncio.get_running_loop()), name)
+        lock = self._refreshing.setdefault(key, asyncio.Lock())
         async with lock:
             held = self._access.get(name)
-            if not fresh and held is not None and held.expires_at - EXPIRY_MARGIN > time.monotonic():
+            if (
+                not fresh
+                and held is not None
+                and held.expires_at - EXPIRY_MARGIN > time.monotonic()
+            ):
                 return held.token
             refresh_token = await self._secret(name, "oauth-refresh")
             grant = oauth.Grant.from_text(await self._secret(name, "oauth-grant"))
@@ -822,8 +831,9 @@ class McpConnections:
                 async with self.http() as http:
                     access = await oauth.refresh(http, grant, refresh_token)
             except oauth.SignInExpired as expired:
-                await self._write(lambda db: store.signed_out(db, name, str(expired)))
-                raise McpFailure("server-refused", str(expired)) from None
+                words = str(expired)
+                await self._write(lambda db: store.signed_out(db, name, words))
+                raise McpFailure("server-refused", words) from None
             except oauth.OAuthProblem as problem:
                 raise McpFailure("unreachable", str(problem)) from None
             if access.rotated is not None:
@@ -848,14 +858,22 @@ class McpConnections:
                 async with self.http() as http, session(http, connection.url, headers) as opened:
                     return await work(opened)
             except McpFailure as failure:
-                if failure.refusal == "server-refused" and connection.sign_in == "oauth" and not fresh:
+                if (
+                    failure.refusal == "server-refused"
+                    and connection.sign_in == "oauth"
+                    and not fresh
+                ):
                     self._access.pop(connection.name, None)
                     continue
                 raise
         raise AssertionError("unreachable")
 
     async def _call(
-        self, connection: store.Connection, tool: str, pinned_version: str, arguments: dict[str, Any]
+        self,
+        connection: store.Connection,
+        tool: str,
+        pinned_version: str,
+        arguments: dict[str, Any],
     ) -> tuple[CallResult | None, Definition | None]:
         """Calls `tool` if the server still lists it as reviewed: (its answer, None), or
         (None, what it lists now, or None when it no longer lists it)."""
@@ -879,27 +897,20 @@ class McpConnections:
         if why_not is not None or connection is None:
             return ToolResult(text=why_not or f"{name} isn't connected now. Answer without it.")
         # What comes back is external content (the server's words), whatever it is.
-        _write_for_task(
+        await _write_for_task(
             ctx, lambda db: external_reads.mark(db, ctx.task_id, f"MCP {name}", ctx.clock())
         )
         try:
             result, now = await self._call(connection, tool, pinned_version, dict(args.arguments))
         except McpFailure as failure:
+            words = failure.words
             if failure.refusal in ("server-refused", "refused-host"):
-                _write_for_task(ctx, lambda db: store.set_problem(db, name, failure.words))
-                self._changed(name, problem=failure.words)
-            return ToolResult(text=f"qbot couldn't call {tool} on {name}: {failure.words}")
+                await _write_for_task(ctx, lambda db: store.set_problem(db, name, words))
+                self._changed(name, problem=words)
+            return ToolResult(text=f"qbot couldn't call {tool} on {name}: {words}")
         if result is None:
-            changed = now
-
-            def record(db: Any) -> None:
-                if changed is None:
-                    store.gone_now(db, name, tool)
-                else:
-                    store.seen_now(db, name, changed)
-
-            _write_for_task(ctx, record)
-            self._changed(name, tool=tool, listed=changed)
+            await _write_for_task(ctx, _listed_now(name, tool, now))
+            self._changed(name, tool=tool, listed=now)
             return ToolResult(
                 text=(
                     f"{tool} changed on {name} since the Owner reviewed it, so qbot won't call it "
@@ -944,9 +955,7 @@ class McpConnections:
             updated.append(connection)
         self._set(updated)
 
-    async def read_on(
-        self, host: str, tool: str, arguments: dict[str, Any]
-    ) -> CallResult | None:
+    async def read_on(self, host: str, tool: str, arguments: dict[str, Any]) -> CallResult | None:
         """A model-free read (a Watch's check, a Schedule's skip check): calls `tool` on the
         first connection on `host` where it is On and reviewed, as a Task's call to an On tool
         would be. None: no such connection, so the source counts as not connected. Raises
@@ -965,21 +974,29 @@ class McpConnections:
             pinned_version = version(found.pinned)
             result, now = await self._call(connection, tool, pinned_version, arguments)
             if result is None:
-                changed, name = now, connection.name
-
-                def record(db: Any) -> None:
-                    if changed is None:
-                        store.gone_now(db, name, tool)
-                    else:
-                        store.seen_now(db, name, changed)
-
-                await self._write(record)
+                await self._write(_listed_now(connection.name, tool, now))
                 return None
             return result
         return None
 
 
-def _write_for_task(ctx: ToolContext, work: Callable[[Any], None]) -> None:
-    """A write that goes with a Task's tool call, in the call's own transaction."""
-    work(ctx.db)
+def _listed_now(name: str, tool: str, now: Definition | None) -> Callable[[Any], None]:
+    """Records how a call found the tool listed: otherwise than reviewed, or not at all."""
 
+    def record(db: Any) -> None:
+        if now is None:
+            store.gone_now(db, name, tool)
+        else:
+            store.seen_now(db, name, now)
+
+    return record
+
+
+async def _write_for_task(ctx: ToolContext, work: Callable[[Any], None]) -> None:
+    """A write that goes with a Task's tool call: in its own short transaction, never across
+    the call's slow awaits (`qbot.db`; an async tool's `ctx.db` is read-only)."""
+    database = ctx.database
+    if database is None:
+        raise RuntimeError("An MCP tool runs only in the gateway, which hands it the database.")
+    async with database.transaction() as db:
+        work(db)

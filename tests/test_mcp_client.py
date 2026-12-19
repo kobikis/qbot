@@ -24,7 +24,10 @@ async def test_it_lists_a_servers_tools_and_calls_one(sse: bool) -> None:
     async with _http(fake) as http, session(http, URL, TOKEN) as opened:
         tools = await opened.list_tools()
         result = await opened.call_tool("create_task", {"title": "Pay rent"})
-    assert [(t.name, t.kind) for t in tools] == [("search_tasks", "read"), ("create_task", "action")]
+    assert [(t.name, t.kind) for t in tools] == [
+        ("search_tasks", "read"),
+        ("create_task", "action"),
+    ]
     assert result.text == 'create_task got {"title": "Pay rent"}\n\n[image content, not shown]'
     assert not result.is_error
     assert [(c.host, c.tool, c.arguments) for c in fake.calls] == [
@@ -66,7 +69,8 @@ def test_an_address_must_be_https_on_the_public_internet() -> None:
     )
     for host in ("localhost", "127.0.0.1", "10.0.0.5", "mac.local", "box", "100.100.1.1"):
         problem = net.url_problem(f"https://{host}/mcp")
-        assert problem is not None and "isn't on the public internet" in problem, host
+        assert problem is not None, host
+        assert "isn't on the public internet" in problem, host
     assert net.url_problem("https://user:pw@mcp.notion.com/") is not None
 
 
@@ -83,14 +87,15 @@ async def test_it_connects_only_to_the_public_address_it_checked() -> None:
     inner = _Inner()
 
     async def resolve(host: str, port: int) -> list[str]:
-        return {"good.example": ["93.184.215.14"], "rebound.example": ["93.184.215.14", "10.0.0.1"]}[
-            host
-        ]
+        return {
+            "good.example": ["93.184.215.14"],
+            "rebound.example": ["93.184.215.14", "10.0.0.1"],
+        }[host]
 
     backend = net.CheckedBackend(inner, resolve)  # pyright: ignore[reportArgumentType]
     await backend.connect_tcp("good.example", 443)
     assert inner.connected == ["93.184.215.14"]
-    with pytest.raises(net.AddressRefused, match="resolves to 10.0.0.1"):
+    with pytest.raises(net.AddressRefused, match=r"resolves to 10\.0\.0\.1"):
         await backend.connect_tcp("rebound.example", 443)
     with pytest.raises(net.AddressRefused):
         await backend.connect_tcp("192.168.1.2", 443)

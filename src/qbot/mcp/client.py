@@ -13,9 +13,10 @@ What a server answers is untrusted text: a call's result is reduced to its text 
 else is named by its type alone), and a server's error is one short line.
 """
 
+import contextlib
 import json
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -65,7 +66,9 @@ def _content_text(content: list[Any]) -> str:
         if kind == "text" and isinstance(text, str):
             parts.append(text)
         else:
-            shown = kind if isinstance(kind, str) and re.match(r"^[\x21-\x7e]{1,40}$", kind) else "?"
+            shown = (
+                kind if isinstance(kind, str) and re.match(r"^[\x21-\x7e]{1,40}$", kind) else "?"
+            )
             parts.append(f"[{shown} content, not shown]")
     return "\n\n".join(parts)
 
@@ -93,7 +96,7 @@ class Session:
         return headers
 
     @asynccontextmanager
-    async def _send(self, message: dict[str, Any]) -> AsyncIterator[httpx.Response]:
+    async def _send(self, message: dict[str, Any]) -> AsyncGenerator[httpx.Response]:
         try:
             async with self._http.stream(
                 "POST", self._url, content=json.dumps(message), headers=self._headers()
@@ -118,8 +121,7 @@ class Session:
             said = one_line(str(cast(dict[str, Any], error).get("message", "")), 200)
             raise McpFailure(
                 "server-error",
-                f"The MCP server answered {method} with an error"
-                + (f": {said}." if said else "."),
+                f"The MCP server answered {method} with an error" + (f": {said}." if said else "."),
             )
         return answer.get("result")
 
@@ -128,9 +130,11 @@ class Session:
             "initialize",
             {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": CLIENT_INFO},
         )
-        agreed: Any = cast(dict[str, Any], result).get("protocolVersion") if isinstance(
-            result, dict
-        ) else None
+        agreed: Any = (
+            cast(dict[str, Any], result).get("protocolVersion")
+            if isinstance(result, dict)
+            else None
+        )
         if not isinstance(agreed, str) or agreed not in KNOWN_VERSIONS:
             raise McpFailure(
                 "server-error", "The MCP server speaks a version of MCP that qbot doesn't."
@@ -143,19 +147,19 @@ class Session:
         if self._session_id is None:
             return
         # Ending the session is a courtesy: whatever the server says, the work is done.
-        try:
+        with contextlib.suppress(httpx.HTTPError):
             await self._http.request("DELETE", self._url, headers=self._headers())
-        except httpx.HTTPError:
-            pass
 
     async def list_tools(self) -> list[Definition]:
         tools: list[Definition] = []
         cursor: str | None = None
         for _ in range(MAX_PAGES):
-            result: Any = await self.call("tools/list", {} if cursor is None else {"cursor": cursor})
-            listed: Any = cast(dict[str, Any], result).get("tools") if isinstance(
-                result, dict
-            ) else None
+            result: Any = await self.call(
+                "tools/list", {} if cursor is None else {"cursor": cursor}
+            )
+            listed: Any = (
+                cast(dict[str, Any], result).get("tools") if isinstance(result, dict) else None
+            )
             if not isinstance(listed, list):
                 raise McpFailure(
                     "server-error", "The MCP server's tool list wasn't one an MCP server sends."
@@ -180,7 +184,8 @@ class Session:
         content: Any = answer.get("content")
         if not isinstance(content, list):
             raise McpFailure(
-                "server-error", "The MCP server's answer to the call wasn't one an MCP server sends."
+                "server-error",
+                "The MCP server's answer to the call wasn't one an MCP server sends.",
             )
         return CallResult(
             text=_content_text(cast(list[Any], content)),
@@ -196,7 +201,7 @@ async def session(
     headers: Mapping[str, str],
     *,
     seconds: float = SESSION_SECONDS,
-) -> AsyncIterator[Session]:
+) -> AsyncGenerator[Session]:
     """A session with the server at `url`, signed in with `headers`, that ends with the block.
     The whole session must finish within `seconds`."""
     opened = Session(http, url, headers)
@@ -274,7 +279,9 @@ def _answer_in_events(text: str, request_id: int, *, final: bool) -> dict[str, A
     events = text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
     complete = events if final else events[:-1]  # The last piece may still be arriving.
     for event in complete:
-        lines = [line[5:].removeprefix(" ") for line in event.split("\n") if line.startswith("data:")]
+        lines = [
+            line[5:].removeprefix(" ") for line in event.split("\n") if line.startswith("data:")
+        ]
         if lines:
             found = _answer_in(_parse("\n".join(lines)), request_id)
             if found is not None:
@@ -289,8 +296,10 @@ def _answer_in(message: Any, request_id: int) -> dict[str, Any] | None:
         if not isinstance(one, dict):
             continue
         item = cast(dict[str, Any], one)
-        if item.get("id") == request_id and "method" not in item and (
-            "result" in item or "error" in item
+        if (
+            item.get("id") == request_id
+            and "method" not in item
+            and ("result" in item or "error" in item)
         ):
             return item
     return None

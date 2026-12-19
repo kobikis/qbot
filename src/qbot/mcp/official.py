@@ -1,7 +1,8 @@
 """The short list of official MCP servers the Add form offers, each checked against its vendor's
 own docs on 2026-12-19. The Owner may paste any other address.
 
-- Google Workspace (Gmail, Calendar, Drive): developers.google.com/workspace/guides/configure-mcp-servers.
+- Google Workspace (Gmail, Calendar, Drive):
+  developers.google.com/workspace/guides/configure-mcp-servers.
   OAuth; Google offers no dynamic client registration, so the Owner makes an OAuth client in
   Google Cloud ("Personal mode onboarding" for their own account) and pastes its ID and secret.
 - Slack: docs.slack.dev/ai/slack-mcp-server. Streamable HTTP, OAuth with the Owner's Slack app's

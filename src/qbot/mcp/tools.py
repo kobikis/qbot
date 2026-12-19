@@ -58,9 +58,13 @@ _JSON_TYPES: dict[str, tuple[type, ...]] = {
 
 
 def _type_fits(value: Any, wanted: Any) -> bool:
-    names = [wanted] if isinstance(wanted, str) else cast(list[Any], wanted) if isinstance(
-        wanted, list
-    ) else []
+    names = (
+        [wanted]
+        if isinstance(wanted, str)
+        else cast(list[Any], wanted)
+        if isinstance(wanted, list)
+        else []
+    )
     if not names:
         return True
     for name in names:
@@ -82,11 +86,13 @@ def arguments_problem(tool: str, schema: dict[str, Any], arguments: Any, limit: 
     if len(canonical(given)) > limit:
         return f"{tool}'s arguments can be at most {limit:,} characters as JSON."
     properties_value: Any = schema.get("properties")
-    properties = cast(dict[str, Any], properties_value) if isinstance(properties_value, dict) else {}
+    properties = (
+        cast(dict[str, Any], properties_value) if isinstance(properties_value, dict) else {}
+    )
     required_value: Any = schema.get("required")
-    required = [r for r in cast(list[Any], required_value)] if isinstance(
-        required_value, list
-    ) else []
+    required = (
+        [r for r in cast(list[Any], required_value)] if isinstance(required_value, list) else []
+    )
     missing = [str(name) for name in required if name not in given]
     if missing:
         return f"{tool} needs {', '.join(missing[:5])}."
@@ -116,14 +122,14 @@ class McpArguments(ToolInput):
     binding: str
 
     tool_name: ClassVar[str] = ""
-    schema: ClassVar[dict[str, Any]] = {}
+    input_schema: ClassVar[dict[str, Any]] = {}
     bound_to: ClassVar[str] = ""
     limit: ClassVar[int] = ON_ARGUMENTS_LIMIT
 
     @model_validator(mode="before")
     @classmethod
     def _checked(cls, data: Any) -> Any:
-        problem = arguments_problem(cls.tool_name, cls.schema, data, cls.limit)
+        problem = arguments_problem(cls.tool_name, cls.input_schema, data, cls.limit)
         if problem is not None:
             raise ValueError(problem)
         return {"arguments": _sorted(data), "binding": cls.bound_to}
@@ -131,12 +137,10 @@ class McpArguments(ToolInput):
     @classmethod
     def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:  # pyright: ignore[reportIncompatibleMethodOverride]
         # What the agent sees: the server's own input schema.
-        return cls.schema
+        return cls.input_schema
 
 
-def input_for(
-    definition: Definition, *, binding: str, ask: bool
-) -> type[McpArguments]:
+def input_for(definition: Definition, *, binding: str, ask: bool) -> type[McpArguments]:
     return cast(
         type[McpArguments],
         type(
@@ -144,7 +148,7 @@ def input_for(
             (McpArguments,),
             {
                 "tool_name": definition.name,
-                "schema": definition.input_schema,
+                "input_schema": definition.input_schema,
                 "bound_to": binding,
                 "limit": ASK_ARGUMENTS_LIMIT if ask else ON_ARGUMENTS_LIMIT,
             },
