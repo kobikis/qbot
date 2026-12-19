@@ -66,3 +66,6 @@ files change on disk is left out until you add it again.
 
 Data lives in `~/.local/share/qbot/qbot.db` (override with `QBOT_DATA_DIR`). Secrets you paste in Settings →
 Secrets go to the Keychain under the service `qbot`, and are never shown again.
+
+Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set
+`QBOT_TIME_ZONE` to an IANA name such as `Europe/London`.
