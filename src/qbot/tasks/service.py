@@ -59,7 +59,7 @@ from qbot.gateway.usage import Usage
 from qbot.inbox import store as inbox
 from qbot.model.catalog import dollars
 from qbot.model.task import ModelUnavailable, TaskModel, dump_task_model, load_task_model
-from qbot.tasks import events
+from qbot.tasks import events, file_names
 from qbot.tasks.context import context_tokens
 from qbot.tasks.ended import task_ended
 from qbot.tasks.prompt import area_prompt_parts, system_prompt
@@ -309,6 +309,7 @@ class TaskService:
                 raise UnknownConversation(UNKNOWN_CONVERSATION)
             behind = conversations.busy(db, conversation_id)
             conversations.add_task(db, conversation_id, task_id, now)
+            file_names.record(db, task_id, [f.name for f in files or ()])
             if behind:
                 conversations.enqueue(db, task_id, text, now)
                 launch = False
