@@ -8,6 +8,8 @@ export interface Proposal {
   /** The Proposal kind's id ("fact"), from the area that owns it; `kindLabel` is its name. */
   readonly kind: string;
   readonly kindLabel: string;
+  /** The Approve button's word for the kind ("Remember" for a Fact; "Approve" for most). */
+  readonly approveLabel: string;
   readonly title: string;
   /** Exactly what would happen. */
   readonly detail: string;

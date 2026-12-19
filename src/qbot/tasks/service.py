@@ -44,6 +44,7 @@ from qbot.agent.protocol import (
     AnswerEvent,
     Decision,
     FailedEvent,
+    MessageFile,
     ModelChoice,
     PausedEvent,
     PlanEvent,
@@ -177,6 +178,8 @@ class TaskService:
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
         self._calls: dict[str, Counter[str]] = {}
+        # Each Task's message files, in memory only, until it ends (qbot.tasks.files).
+        self._files: dict[str, list[MessageFile]] = {}
         self._state: AgentState = "up"
         self._problem: str | None = None
         self._recovery: asyncio.Task[None] | None = None
@@ -222,10 +225,19 @@ class TaskService:
         for conversation_id in waiting:
             self._next(conversation_id)
 
-    def start(self, text: str, *, conversation_id: str | None = None) -> TaskView:
+    def start(
+        self,
+        text: str,
+        files: list[MessageFile] | None = None,
+        *,
+        conversation_id: str | None = None,
+    ) -> TaskView:
         """A Task for `text` (call it on the event loop), in Conversation `conversation_id`, or
         in a new one. Returns it working, or queued: behind its Conversation's Task at work, or
-        while the agent is down. Raises `UnknownConversation`."""
+        while the agent is down. Raises `UnknownConversation`. `files`, the message's
+        Attachments, go to this Task's agent only and are kept in memory only, never stored: a
+        Task resumed after qbot restarts has lost them (its Conversation still names them), and
+        so has a message that was still queued."""
         task_id = uuid.uuid4().hex
         now = timestamp(self._clock())
         with self._database.connect() as db:
@@ -240,6 +252,8 @@ class TaskService:
                 launch = False
             else:
                 launch = self._admit(db, task_id, text)
+        if files:
+            self._files[task_id] = files
         if launch:
             self._launch(task_id)
         view = self.get(task_id)
@@ -371,6 +385,7 @@ class TaskService:
         """The Task ends, and its Conversation's next message, if any, starts."""
         status = "done" if answer is not None else "failed"
         self._calls.pop(task_id, None)
+        self._files.pop(task_id, None)
         self._update(
             task_id,
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
@@ -506,6 +521,7 @@ class TaskService:
                 read_private=read_private,
                 context_tokens=context_tokens(self._model),
                 decisions=decisions,
+                files=self._files.get(task_id, []),
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)

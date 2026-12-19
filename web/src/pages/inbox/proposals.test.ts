@@ -6,6 +6,7 @@ const proposal = (id: string, kind: string, kindLabel: string, status: Proposal[
   id,
   kind,
   kindLabel,
+  approveLabel: "Approve",
   title: `Proposal ${id}`,
   detail: "",
   status,

@@ -3,6 +3,8 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from qbot.db import Database
+from qbot.settings import Settings
 from support.clients import FakeClock
 from support.fakes import MemorySecretStore
 
@@ -86,3 +88,22 @@ def test_a_secret_is_never_logged(owner: TestClient, caplog: pytest.LogCaptureFi
 def test_secrets_need_a_session(client: TestClient, secret_store: MemorySecretStore) -> None:
     assert client.put("/api/secrets/x-token", json={"value": VALUE}).status_code == 401
     assert secret_store.values == {}
+
+
+def test_a_write_elsewhere_after_the_session_check_doesnt_fail_the_request(
+    owner: TestClient, secret_store: MemorySecretStore, settings: Settings
+) -> None:
+    # A running Task saves checkpoints all the time. One landing between the session check and
+    # the route's own write must not fail the route with "database is locked".
+    saved = secret_store.write
+
+    def write_then_someone_else_writes(name: str, value: str) -> None:
+        saved(name, value)
+        with Database(settings.db_path).connect() as other:
+            other.execute("INSERT INTO secrets (name, updated_at) VALUES ('other', 'x')")
+
+    secret_store.write = write_then_someone_else_writes  # type: ignore[method-assign]
+
+    response = owner.put("/api/secrets/anthropic-api-key", json={"value": VALUE})
+
+    assert response.status_code == 200

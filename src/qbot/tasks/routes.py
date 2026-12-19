@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
+from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 
 router = APIRouter(prefix="/tasks")
@@ -33,6 +34,8 @@ class Ask(BaseModel):
     text: Annotated[str, Field(max_length=MAX_QUESTION)]
     # The Conversation it follows on from; missing, it starts a new one.
     conversation: ConversationId | None = None
+    # Attachments on the message: they reach this Task only (qbot.tasks.files).
+    files: list[SentFile] = Field(default_factory=list[SentFile], max_length=100)
 
 
 class CommandReply(BaseModel):
@@ -51,6 +54,7 @@ async def ask(
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
+    files = message_files(body.files)
     state = request.app.state
     try:
         # In a worker thread: a write waiting on SQLite's lock never holds up the event loop.
@@ -61,7 +65,7 @@ async def ask(
         response.status_code = 200
         return CommandReply(reply=command.text, open=command.open)
     try:
-        return tasks.start(text, conversation_id=body.conversation)
+        return tasks.start(text, conversation_id=body.conversation, files=files)
     except UnknownConversation as unknown:
         raise HTTPException(status_code=404, detail=str(unknown)) from None
 
