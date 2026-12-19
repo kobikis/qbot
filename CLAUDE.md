@@ -37,6 +37,8 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - Work the app does on its own clock (Schedules' runs, Watch checks) is a **timer job**: `src/qbot/<area>/timer_jobs.py` exporting `jobs = [TimerJob(...)]` (see `qbot.timer`). Tests tick it with a `FakeClock`.
 - Words the app answers itself in chat, with no model (`schedule …`, `schedules`), are **chat commands**: `src/qbot/<area>/chat_commands.py` exporting `commands` (see `qbot.chat_commands`).
 - An area's part of one Task's system prompt is `src/qbot/<area>/task_prompt.py` exporting `prompt_part(db, task_id)` (see `qbot.tasks.prompt`).
+- What an area does when a Task ends (done or failed) is `src/qbot/<area>/task_end.py` exporting `task_ended(db, now, task_id, status)` (see `qbot.tasks.ended`).
+- The Owner's Skills reach the agent through the gateway (`/skills/list`, `/skills/read`), never a mount: see `qbot.agent.skills` and the ADR-0003 amendment.
 - To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
 
 ## Rules
