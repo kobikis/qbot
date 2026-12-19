@@ -56,6 +56,14 @@ _Avoid_: Trigger, alert, subscription
 A folder of instructions qbot loads when its description fits the request. Only the Owner adds one.
 _Avoid_: Plugin, tool, prompt
 
+**Routine model**:
+The Claude model most of qbot's work runs on: every Schedule and Watch, and the Owner's requests that don't need more reasoning. Harder requests run on the **model for harder requests**. The Owner can name either for one request.
+_Avoid_: Default model, cheap model
+
+**Monthly limit**:
+The most qbot spends on Claude in a month, counted from the 1st in the Owner's time zone, on top of each Task's own budget. Once it is reached, no new Task runs on Claude until the next month or until the Owner raises it.
+_Avoid_: Quota, cap, spending cap
+
 **Memory**:
 What qbot remembers of its past Tasks and recalls in later ones. The Owner can review it and forget it.
 _Avoid_: Facts, history, context

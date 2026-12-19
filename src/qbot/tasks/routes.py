@@ -1,6 +1,7 @@
 """The Chat page's API: ask (in a Conversation, or starting one), list a Conversation's Tasks or
 the latest ones, and follow one live over SSE."""
 
+import sqlite3
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
+from qbot.conversations import store as conversations
+from qbot.model.catalog import claude_model_problem
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 
@@ -36,6 +39,9 @@ class Ask(BaseModel):
     conversation: ConversationId | None = None
     # Attachments on the message: they reach this Task only (qbot.tasks.files).
     files: list[SentFile] = Field(default_factory=list[SentFile], max_length=100)
+    # The Chat page's model picker: "auto" or a Claude model's id, remembered for the
+    # Conversation. Missing (another client), qbot picks as for "auto" and remembers nothing.
+    model: Annotated[str, Field(max_length=100)] | None = None
 
 
 class CommandReply(BaseModel):
@@ -54,6 +60,9 @@ async def ask(
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
+    picked = None if body.model in (None, "auto") else body.model
+    if picked is not None and (refused := claude_model_problem(picked)) is not None:
+        raise HTTPException(status_code=400, detail=refused)
     files = message_files(body.files)
     state = request.app.state
     try:
@@ -64,8 +73,20 @@ async def ask(
     if command is not None:
         response.status_code = 200
         return CommandReply(reply=command.text, open=command.open)
+
+    def remember(db: sqlite3.Connection, task_id: str) -> None:
+        conversation_id = conversations.of_task(db, task_id)
+        if conversation_id is not None:
+            conversations.remember_model_choice(db, conversation_id, picked)
+
     try:
-        return await tasks.start(text, conversation_id=body.conversation, files=files)
+        return await tasks.start(
+            text,
+            conversation_id=body.conversation,
+            files=files,
+            model=picked,
+            then=None if body.model is None else remember,
+        )
     except UnknownConversation as unknown:
         raise HTTPException(status_code=404, detail=str(unknown)) from None
 

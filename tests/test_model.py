@@ -1,8 +1,11 @@
 """Settings → Model: Claude (API key, model, per-Task budget) or Ollama (address, model), and the
 checks: one minimal request to Claude, Ollama's model list. Fake Anthropic and Ollama only."""
 
+import shutil
 import threading
 from collections.abc import Iterator
+from importlib.resources import files
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from qbot.db import Database
 from qbot.gateway.anthropic import AnthropicUpstream
+from qbot.model import settings as model_settings
 from qbot.settings import Settings
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -53,37 +57,63 @@ def _put(client: TestClient, **body: Any) -> Any:
     return client.put("/api/model", json=body)
 
 
-def test_the_model_starts_as_claude_sonnet_with_a_one_dollar_budget(model_owner: TestClient):
+def test_the_model_starts_as_claude_haiku_then_sonnet_with_a_dollar_a_task_and_10_a_month(
+    model_owner: TestClient,
+) -> None:
     model = model_owner.get("/api/model").json()
 
     assert model["provider"] == "anthropic"
-    assert model["claudeModel"] == "claude-sonnet-5-5"
+    assert model["routineModel"] == "claude-haiku-5-5"
+    assert model["harderModel"] == "claude-sonnet-5-5"
     assert model["taskBudgetUsd"] == 1
+    assert model["monthlyLimitUsd"] == 10
+    assert model["monthSpentUsd"] == 0
     assert model["ollamaUrl"] == "http://127.0.0.1:11434"
     assert model["ollamaModel"] is None
     assert model["keySaved"] is False
     assert model["keyCheck"] is None
     assert [m["id"] for m in model["claudeModels"]] == [
+        "claude-haiku-5-5",
         "claude-sonnet-5-5",
         "claude-opus-5-5",
-        "claude-haiku-5-5",
     ]
-    assert model["claudeModels"][0] == {
+    assert model["claudeModels"][1] == {
         "id": "claude-sonnet-5-5",
         "label": "Sonnet 5.5",
         "note": "Balanced: good answers at a moderate cost",
     }
     assert model["budgetBounds"] == {"min": 0.05, "max": 20, "default": 1}
+    assert model["monthlyLimitBounds"] == {"min": 1, "max": 500, "default": 10}
 
 
-def test_saving_claude_keeps_the_model_and_budget(model_owner: TestClient) -> None:
+def test_saving_claude_keeps_both_models_the_budget_and_the_monthly_limit(
+    model_owner: TestClient,
+) -> None:
     saved = _put(
-        model_owner, provider="anthropic", claudeModel="claude-haiku-5-5", taskBudgetUsd=2.5
+        model_owner,
+        provider="anthropic",
+        routineModel="claude-sonnet-5-5",
+        harderModel="claude-opus-5-5",
+        taskBudgetUsd=2.5,
+        monthlyLimitUsd=25.5,
     )
 
     assert saved.status_code == 200, saved.text
-    assert saved.json()["claudeModel"] == "claude-haiku-5-5"
-    assert model_owner.get("/api/model").json()["taskBudgetUsd"] == 2.5
+    model = model_owner.get("/api/model").json()
+    assert model["routineModel"] == "claude-sonnet-5-5"
+    assert model["harderModel"] == "claude-opus-5-5"
+    assert model["taskBudgetUsd"] == 2.5
+    assert model["monthlyLimitUsd"] == 25.5
+
+
+def test_saving_part_of_claude_keeps_the_rest(model_owner: TestClient) -> None:
+    _put(model_owner, provider="anthropic", harderModel="claude-opus-5-5", monthlyLimitUsd=40)
+
+    saved = _put(model_owner, provider="anthropic", taskBudgetUsd=2).json()
+
+    assert saved["routineModel"] == "claude-haiku-5-5"
+    assert saved["harderModel"] == "claude-opus-5-5"
+    assert saved["monthlyLimitUsd"] == 40
 
 
 @pytest.mark.parametrize(
@@ -92,9 +122,16 @@ def test_saving_claude_keeps_the_model_and_budget(model_owner: TestClient) -> No
         ({"taskBudgetUsd": 0.01}, "The Task budget is from $0.05 to $20."),
         ({"taskBudgetUsd": 21}, "The Task budget is from $0.05 to $20."),
         ({"taskBudgetUsd": 1.234}, "The Task budget is in whole cents, like 1 or 2.50."),
+        ({"monthlyLimitUsd": 0.5}, "The monthly limit is from $1 to $500."),
+        ({"monthlyLimitUsd": 501}, "The monthly limit is from $1 to $500."),
+        ({"monthlyLimitUsd": 10.001}, "The monthly limit is in whole cents, like 10 or 25.50."),
         (
-            {"claudeModel": "claude-3-opus"},
-            "qbot's Claude model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
+            {"routineModel": "claude-3-opus"},
+            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5.",
+        ),
+        (
+            {"harderModel": "gpt-5"},
+            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5.",
         ),
     ],
 )
@@ -105,7 +142,12 @@ def test_a_wrong_claude_setting_is_refused_in_words(
 
     assert refused.status_code == 400
     assert refused.json()["detail"] == words
-    assert model_owner.get("/api/model").json()["taskBudgetUsd"] == 1
+    model = model_owner.get("/api/model").json()
+    assert (model["taskBudgetUsd"], model["monthlyLimitUsd"]) == (1, 10)
+    assert (model["routineModel"], model["harderModel"]) == (
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+    )
 
 
 def test_saving_ollama_keeps_its_address_and_model(model_owner: TestClient) -> None:
@@ -122,7 +164,8 @@ def test_saving_ollama_keeps_its_address_and_model(model_owner: TestClient) -> N
     assert model["ollamaUrl"] == "http://localhost:11500"
     assert model["ollamaModel"] == "qwen3:8b"
     # Claude's settings stay as they were, for switching back.
-    assert model["claudeModel"] == "claude-sonnet-5-5"
+    assert model["routineModel"] == "claude-haiku-5-5"
+    assert model["harderModel"] == "claude-sonnet-5-5"
 
 
 @pytest.mark.parametrize(
@@ -398,3 +441,55 @@ def test_saving_works_while_tasks_keep_writing(model_owner: TestClient) -> None:
         writer.join(timeout=10)
 
     assert {response.status_code for response in statuses} == {200}
+
+
+ROUTING_MIGRATION = "0011_model_routing_and_monthly_limit.sql"
+
+
+def _migrated_before_routing(tmp_path: Path) -> tuple[Database, Path]:
+    bundled = Path(str(files("qbot.migrations")))
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    for sql in bundled.glob("*.sql"):
+        if sql.name != ROUTING_MIGRATION:
+            shutil.copy(sql, folder / sql.name)
+    database = Database(tmp_path / "qbot.db", folder)
+    database.migrate()
+    return database, bundled / ROUTING_MIGRATION
+
+
+def test_an_existing_claude_model_becomes_the_routine_model_with_the_new_defaults_for_the_rest(
+    tmp_path: Path,
+) -> None:
+    database, routing = _migrated_before_routing(tmp_path)
+    with database.connect() as db:
+        db.execute(
+            "INSERT INTO model_settings (id, provider, claude_model, task_budget_cents, "
+            "ollama_url, ollama_model) VALUES (1, 'anthropic', 'claude-opus-5-5', 250, "
+            "'http://127.0.0.1:11434', NULL)"
+        )
+    shutil.copy(routing, tmp_path / "migrations" / ROUTING_MIGRATION)
+
+    database.migrate()
+
+    with database.read() as db:
+        current = model_settings.load(db)
+    assert current.routine_model == "claude-opus-5-5"
+    assert current.harder_model == "claude-sonnet-5-5"
+    assert current.task_budget_cents == 250
+    assert current.monthly_limit_cents == 1000
+
+
+def test_with_no_saved_settings_the_new_defaults_hold(tmp_path: Path) -> None:
+    database, routing = _migrated_before_routing(tmp_path)
+    shutil.copy(routing, tmp_path / "migrations" / ROUTING_MIGRATION)
+
+    database.migrate()
+
+    with database.read() as db:
+        current = model_settings.load(db)
+    assert (current.routine_model, current.harder_model) == (
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+    )
+    assert current.monthly_limit_cents == 1000

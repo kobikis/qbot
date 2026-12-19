@@ -27,6 +27,12 @@ Conversation is working (or waiting for the agent) waits in `queued_tasks` ("que
 has at most one Task at work, and its messages run in the order they were sent. A Conversation
 also remembers whether any of its Tasks read something private (ADR-0004); its next Task starts
 so.
+
+**Its model** (qbot#37): each Task records where it came from (the Owner, a Schedule, a Watch)
+and the Claude model the Owner named for it (a `haiku:`/`sonnet:`/`opus:` prefix, taken off the
+text the agent sees, or the Chat page's picker) when it is asked (`qbot.tasks.origins`); its model
+is chosen from them when its first run starts (`qbot.model.task`). On Claude, each run's budget
+is the smaller of the Task's own and what is left of the month's limit (`qbot.model.monthly`).
 """
 
 import asyncio
@@ -57,13 +63,23 @@ from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.usage import Usage
 from qbot.inbox import store as inbox
+from qbot.model import monthly
+from qbot.model import settings as model_settings
 from qbot.model.catalog import dollars
-from qbot.model.task import ModelUnavailable, TaskModel, dump_task_model, load_task_model
-from qbot.tasks import events, file_names
+from qbot.model.routing import Origin, model_prefix
+from qbot.model.task import (
+    ChosenModel,
+    ModelUnavailable,
+    TaskModel,
+    dump_task_model,
+    load_task_model,
+)
+from qbot.tasks import events, file_names, origins
 from qbot.tasks.context import context_tokens
 from qbot.tasks.ended import task_ended
 from qbot.tasks.prompt import area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
+from qbot.time_zone import owner_zone
 
 log = logging.getLogger("qbot.tasks")
 
@@ -84,8 +100,10 @@ class UnknownConversation(LookupError):
 
 
 class TaskModels(Protocol):
-    async def for_task(self) -> TaskModel:
-        """The model the next Task runs on; `ModelUnavailable` (in words) if it can't run."""
+    async def for_task(
+        self, text: str, *, origin: Origin = "owner", named: str | None = None
+    ) -> ChosenModel:
+        """The model a Task for `text` runs on; `ModelUnavailable` (in words) if it can't run."""
         ...
 
 
@@ -297,6 +315,8 @@ class TaskService:
         *,
         conversation_id: str | None = None,
         then: Callable[[sqlite3.Connection, str], None] | None = None,
+        origin: Origin = "owner",
+        model: str | None = None,
     ) -> TaskView:
         """A Task for `text`, in Conversation `conversation_id`, or in a new one. Returns it
         working, or queued: behind its Conversation's Task at work, or while the agent is down.
@@ -304,7 +324,15 @@ class TaskService:
         only and are kept in memory only, never stored: a Task resumed after qbot restarts has
         lost them (its Conversation still names them), and so has a message that was still
         queued. `then(db, task_id)` writes what goes with the Task (the Schedule it is a run of,
-        say) in the same transaction, so it is there before the Task's run begins."""
+        say) in the same transaction, so it is there before the Task's run begins.
+
+        `origin` is where it came from: a Schedule's or a Watch's Task runs on the routine model.
+        The Owner's runs on the Claude model their message names (`opus: …`, taken off its text),
+        else on `model` (the Chat page's picker), else on the one the routing question picks."""
+        named = model
+        if origin == "owner":
+            prefixed, text = model_prefix(text)
+            named = prefixed or named
         task_id = uuid.uuid4().hex
         now = timestamp(self._clock())
         async with self._database.transaction() as db:
@@ -315,6 +343,7 @@ class TaskService:
             behind = conversations.busy(db, conversation_id)
             conversations.add_task(db, conversation_id, task_id, now)
             file_names.record(db, task_id, [f.name for f in files or ()])
+            origins.record(db, task_id, origin, named)
             if behind:
                 conversations.enqueue(db, task_id, text, now)
                 launch = False
@@ -616,21 +645,40 @@ class TaskService:
             # In order: the next one starts once this one's request has reached the agent.
             await handed.wait()
 
-    async def _task_model(self, task_id: str, row: Any) -> TaskModel | None:
+    async def _task_model(self, task_id: str, row: Any) -> ChosenModel | None:
         """What the Task runs on: the model Settings → Model names when its first run starts (so
         a change takes effect on the next Task), and the same one on every later run (a resume,
         or a run after the Owner's decisions). None if it can't run: the Task has ended."""
         if row["run_on"] is not None:
-            return load_task_model(row["run_on"])
+            return ChosenModel(load_task_model(row["run_on"]))
+        with self._database.read() as db:
+            origin = origins.of_task(db, task_id)
         try:
-            model = await self._models.for_task()
+            chosen = await self._models.for_task(
+                row["text"], origin=origin.origin, named=origin.named
+            )
         except ModelUnavailable as unavailable:
             await self._end(
                 task_id, answer=None, failure=str(unavailable), lines=json.loads(row["lines"])
             )
             return None
+        model = chosen.model
         await self._update(task_id, "model = ?, run_on = ?", (model.label, dump_task_model(model)))
-        return model
+        return chosen
+
+    def _budget(self, task_id: str, model: TaskModel) -> monthly.Budget | None:
+        """A run's budget on Claude: the Task's own, or what is left of the month's limit."""
+        if model.choice.provider != "anthropic" or model.budget_usd is None:
+            return None
+        with self._database.read() as db:
+            return monthly.task_budget(
+                db,
+                self._clock(),
+                owner_zone(),
+                task_id=task_id,
+                task_budget_usd=model.budget_usd,
+                limit_usd=model_settings.load(db).monthly_limit_usd,
+            )
 
     async def _run(self, task_id: str, handed: asyncio.Event) -> None:
         """One run of the agent for the Task: to its end, or back into the queue."""
@@ -646,22 +694,28 @@ class TaskService:
             )
             # The Owner's decisions on the latest pause, once all are made (else None).
             decisions: dict[str, list[Decision]] | None = inbox.decisions(db, task_id)
-        model = await self._task_model(task_id, row)
-        if model is None:
+        chosen = await self._task_model(task_id, row)
+        if chosen is None:
             return
+        model = chosen.model
+        budget = self._budget(task_id, model)
         # A Task from before Conversations is a thread of its own.
         thread_id = conversation_id or task_id
         grant = self._gateway.open(
             task_id,
             thread_id,
             model.choice,
-            budget_usd=model.budget_usd,
+            budget_usd=None if budget is None else budget.usd,
+            monthly_limit_usd=None if budget is None else budget.monthly_limit_usd,
             ollama_base=model.ollama_base,
             read_private=read_private,
         )
         # Its budget holds across its runs: a resumed run starts from what the last ones spent.
         if row["cost"] is not None:
             grant.usage.add(_usage(TaskCost.model_validate_json(row["cost"])))
+        # The routing question, asked before its first run, is part of its cost.
+        if chosen.question is not None:
+            grant.usage.add(chosen.question)
         # A resumed run goes on with what the last one did: its tool-call counts, its lines.
         grant.calls.update(self._calls.get(task_id, Counter[str]()))
         for line in json.loads(row["lines"]):
@@ -729,7 +783,12 @@ class TaskService:
         self._calls[task_id] = grant.calls
         await self._update(task_id, "cost = ?", (_cost(grant),))
         lines = list(grant.answer_lines)
-        if answer is None and grant.budget_stopped and grant.budget_usd is not None:
+        if answer is None and grant.budget_stopped and grant.monthly_limit_usd is not None:
+            failure = monthly.limit_stop(
+                grant.monthly_limit_usd, grant.usage.usd, self._clock(), owner_zone()
+            )
+            paused = None
+        elif answer is None and grant.budget_stopped and grant.budget_usd is not None:
             failure = budget_stop(grant.budget_usd, grant.usage.usd)
             paused = None
         if paused is not None:

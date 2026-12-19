@@ -458,9 +458,13 @@ class TestAWatchsCheck:
         qbot.tick(MINUTES_30)
 
         [task] = qbot.tasks()
-        assert qbot.ended(task["id"])["answer"] == (
+        ended = qbot.ended(task["id"])
+        assert ended["answer"] == (
             "Done: summarise it and tell me the amount\n\nThe mail: Gmail message id 18c2f."
         )
+        # A Watch's Task runs on the routine model, unasked (the Owner's, with no API key to ask
+        # with, would run on the model for harder requests).
+        assert ended["model"] == "Haiku 5.5"
         assert [r.text for r in qbot.model.requests] == [
             "summarise it and tell me the amount\n\nThe mail: Gmail message id 18c2f."
         ]

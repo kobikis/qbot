@@ -147,6 +147,9 @@ class TestSchedulesMadeOnTheSchedulesPage:
         task = qbot.run(timedelta(seconds=1))
         assert task["text"] == "What's on my calendar today?"
         assert task["answer"] == "Done: What's on my calendar today?"
+        # A Schedule's Task runs on the routine model, unasked (the Owner's, with no API key to
+        # ask with, would run on the model for harder requests).
+        assert task["model"] == "Haiku 5.5"
 
         qbot.run(DAY)
         qbot.run(DAY)

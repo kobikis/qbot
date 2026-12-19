@@ -42,7 +42,8 @@ A question with `THROUGH_GATEWAY` in it runs on the agent's real Claude or Ollam
 this process (tests/support/fake_anthropic.py, fake_ollama.py). Any loopback address reaches the
 fake Ollama. The Keychain stand-in reads a fake Anthropic API key when none is saved, so those
 Tasks work whatever other specs do to Settings → Secrets, and specs that expect no secrets still
-see none listed.
+see none listed. Every Owner's Task on Claude asks the fake Anthropic the routing question first
+(`qbot.model.routing`): "routine", or "harder" for a question with `fake_anthropic.HARDER` in it.
 """
 
 import os

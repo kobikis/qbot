@@ -1,6 +1,7 @@
 """Settings → Model's API: what the next Task runs on, the Anthropic API key, and the checks.
 
-- `GET /api/model`, `PUT /api/model`: Claude (model, per-Task budget) or Ollama (address, model).
+- `GET /api/model`, `PUT /api/model`: Claude (routine model, model for harder requests, per-Task
+  budget, monthly limit, and what this month has cost so far) or Ollama (address, model).
 - `PUT /api/model/key`, `DELETE /api/model/key`: the API key, into the Keychain as
   `anthropic-api-key` (listed in Settings → Secrets by name); never sent back.
 - `POST /api/model/check`: one minimal request to Claude with a pasted key, or the saved one.
@@ -11,6 +12,7 @@ Saving never checks, and checking never saves (but a check of the saved key is r
 
 import sqlite3
 from dataclasses import replace
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from qbot.db import Database
 from qbot.deps import ClockDep, DbDep, SecretStoreDep, get_database, timestamp
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, AnthropicUpstream
+from qbot.model import monthly
 from qbot.model import settings as stored
 from qbot.model.catalog import (
     ADDRESS_PROBLEM,
@@ -35,6 +38,7 @@ from qbot.model.catalog import (
 )
 from qbot.model.ollama import Ollama, OllamaUnreachable
 from qbot.secret_store import SecretError, secret_value_problem
+from qbot.time_zone import owner_zone
 
 router = APIRouter(prefix="/model")
 
@@ -78,20 +82,27 @@ class BudgetBounds(BaseModel):
 
 class ModelView(BaseModel):
     provider: Literal["anthropic", "ollama"]
-    claudeModel: str
+    routineModel: str
+    harderModel: str
     taskBudgetUsd: float
+    monthlyLimitUsd: float
+    # What the Tasks started this month cost, from the 1st in the Owner's time zone.
+    monthSpentUsd: float
     ollamaUrl: str
     ollamaModel: str | None
     keySaved: bool
     keyCheck: KeyCheckView | None
     claudeModels: list[ClaudeModelView]
     budgetBounds: BudgetBounds
+    monthlyLimitBounds: BudgetBounds
 
 
 class SaveModel(_Body):
     provider: Literal["anthropic", "ollama"]
-    claudeModel: Annotated[str, Field(max_length=100)] | None = None
+    routineModel: Annotated[str, Field(max_length=100)] | None = None
+    harderModel: Annotated[str, Field(max_length=100)] | None = None
     taskBudgetUsd: float | None = None
+    monthlyLimitUsd: float | None = None
     ollamaUrl: Annotated[str, Field(max_length=300)] | None = None
     ollamaModel: Annotated[str, Field(max_length=300)] | None = None
 
@@ -123,13 +134,16 @@ def _key_saved(db: sqlite3.Connection) -> bool:
     )
 
 
-def _view(db: sqlite3.Connection) -> ModelView:
+def _view(db: sqlite3.Connection, now: datetime) -> ModelView:
     current = stored.load(db)
     check = current.key_check
     return ModelView(
         provider=current.provider,
-        claudeModel=current.claude_model,
+        routineModel=current.routine_model,
+        harderModel=current.harder_model,
         taskBudgetUsd=current.task_budget_usd,
+        monthlyLimitUsd=current.monthly_limit_usd,
+        monthSpentUsd=round(monthly.spent_usd(db, now, owner_zone()), 6),
         ollamaUrl=current.ollama_url,
         ollamaModel=current.ollama_model,
         keySaved=_key_saved(db),
@@ -137,6 +151,9 @@ def _view(db: sqlite3.Connection) -> ModelView:
         claudeModels=[ClaudeModelView(id=m.id, label=m.label, note=m.note) for m in CLAUDE_MODELS],
         budgetBounds=BudgetBounds(
             min=BUDGET_MIN_USD, max=BUDGET_MAX_USD, default=BUDGET_DEFAULT_USD
+        ),
+        monthlyLimitBounds=BudgetBounds(
+            min=monthly.LIMIT_MIN_USD, max=monthly.LIMIT_MAX_USD, default=monthly.LIMIT_DEFAULT_USD
         ),
     )
 
@@ -170,29 +187,40 @@ def _api_key_problem(value: str) -> str | None:
 
 
 @router.get("")
-def current_model(db: DbDep) -> ModelView:
-    return _view(db)
+def current_model(db: DbDep, clock: ClockDep) -> ModelView:
+    return _view(db, clock())
 
 
 @router.put("")
-def save_model(body: SaveModel, database: DatabaseDep) -> ModelView:
+def save_model(body: SaveModel, database: DatabaseDep, clock: ClockDep) -> ModelView:
     # It reads, then writes: its transaction holds the write lock from the start, so a Task
     # writing meanwhile can't make it fail ("database is locked").
     with database.connect() as db:
-        return _saved(db, body)
+        return _saved(db, body, clock())
 
 
-def _saved(db: sqlite3.Connection, body: SaveModel) -> ModelView:
+def _saved(db: sqlite3.Connection, body: SaveModel, now: datetime) -> ModelView:
     current = stored.load(db)
     if body.provider == "anthropic":
-        claude_model = body.claudeModel if body.claudeModel is not None else current.claude_model
-        _refuse(claude_model_problem(claude_model))
+        routine = body.routineModel if body.routineModel is not None else current.routine_model
+        harder = body.harderModel if body.harderModel is not None else current.harder_model
+        _refuse(claude_model_problem(routine))
+        _refuse(claude_model_problem(harder))
         cents = current.task_budget_cents
         if body.taskBudgetUsd is not None:
             _refuse(budget_problem(body.taskBudgetUsd))
             cents = round(body.taskBudgetUsd * 100)
+        limit_cents = current.monthly_limit_cents
+        if body.monthlyLimitUsd is not None:
+            _refuse(monthly.limit_problem(body.monthlyLimitUsd))
+            limit_cents = round(body.monthlyLimitUsd * 100)
         updated = replace(
-            current, provider="anthropic", claude_model=claude_model, task_budget_cents=cents
+            current,
+            provider="anthropic",
+            routine_model=routine,
+            harder_model=harder,
+            task_budget_cents=cents,
+            monthly_limit_cents=limit_cents,
         )
     else:
         base = _base(body.ollamaUrl if body.ollamaUrl is not None else current.ollama_url)
@@ -202,7 +230,7 @@ def _saved(db: sqlite3.Connection, body: SaveModel) -> ModelView:
         _refuse(ollama_model_problem(model))
         updated = replace(current, provider="ollama", ollama_url=base, ollama_model=model)
     stored.save(db, updated)
-    return _view(db)
+    return _view(db, now)
 
 
 # These routes wait on the Keychain or the network, so they open their transaction only after
@@ -210,7 +238,7 @@ def _saved(db: sqlite3.Connection, body: SaveModel) -> ModelView:
 # few statements.
 
 
-def _listed_key(database: Database, saved_at: str | None) -> ModelView:
+def _listed_key(database: Database, saved_at: str | None, now: datetime) -> ModelView:
     """Lists the API key in Settings → Secrets (`saved_at`), or takes it off (None)."""
     with database.connect() as db:
         if saved_at is None:
@@ -222,7 +250,7 @@ def _listed_key(database: Database, saved_at: str | None) -> ModelView:
                 (ANTHROPIC_KEY_SECRET, saved_at),
             )
         stored.with_key_check(db, None)
-        return _view(db)
+        return _view(db, now)
 
 
 def _remember_check(database: Database, check: stored.KeyCheck) -> None:
@@ -240,16 +268,17 @@ async def save_key(
         await run_in_threadpool(store.write, ANTHROPIC_KEY_SECRET, value)
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    return await run_in_threadpool(_listed_key, database, timestamp(clock()))
+    now = clock()
+    return await run_in_threadpool(_listed_key, database, timestamp(now), now)
 
 
 @router.delete("/key")
-async def remove_key(database: DatabaseDep, store: SecretStoreDep) -> ModelView:
+async def remove_key(database: DatabaseDep, clock: ClockDep, store: SecretStoreDep) -> ModelView:
     try:
         await run_in_threadpool(store.delete, ANTHROPIC_KEY_SECRET)
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    return await run_in_threadpool(_listed_key, database, None)
+    return await run_in_threadpool(_listed_key, database, None, clock())
 
 
 @router.post("/check")

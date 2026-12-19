@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi.testclient import TestClient
-from httpx import AsyncBaseTransport
+from httpx import ASGITransport, AsyncBaseTransport
 
 from qbot.agent.fake_model import demo_model
 from qbot.app import create_app
@@ -20,6 +20,7 @@ from qbot.slack.socket_mode import Connect
 from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
 from qbot.telegram.api import BotApi
 from support.authenticator import SoftAuthenticator
+from support.fake_anthropic import FakeAnthropic
 from support.fake_github import FakeGitHub
 from support.fake_slack import FakeSocketMode
 from support.fake_slack import web_transport as slack_web_transport
@@ -56,15 +57,18 @@ def local_client(
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
-    otherwise, and a fake GitHub unless `github_transport` says otherwise: a test never reaches
-    Docker, a real model or GitHub."""
+    otherwise, and a fake Anthropic and a fake GitHub unless `anthropic` and `github_transport`
+    say otherwise: a test never reaches Docker, a real model or GitHub (the app's own routing
+    question to Claude included)."""
     app = create_app(
         settings,
         secret_store=secret_store if secret_store is not None else MemorySecretStore(),
         clock=clock if clock is not None else FakeClock(),
         agent_runner=agent_runner or (lambda gateway: InProcessAgentRunner(gateway, demo_model())),
         gateway_tools=gateway_tools,
-        anthropic=anthropic,
+        anthropic=anthropic
+        if anthropic is not None
+        else AnthropicUpstream(transport=ASGITransport(FakeAnthropic().app)),
         ollama_transport=ollama_transport,
         mcp_network=mcp_network,
         github_transport=github_transport

@@ -88,6 +88,32 @@ def test_once_the_budget_is_spent_claude_isnt_called_again(settings: Settings) -
     assert grant.budget_stopped is True
 
 
+def test_a_budget_set_by_the_monthly_limit_says_so_when_it_is_spent(settings: Settings) -> None:
+    def anthropic(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"usage": {"input_tokens": 30_000, "output_tokens": 0}})
+
+    gateway = make_gateway(settings, _store(), upstream=anthropic)
+    # $0.05 left of a $10 month, under the Task's own $1.
+    grant = gateway.open(
+        "task-1",
+        "thread-1",
+        ModelChoice(provider="anthropic", name="claude-sonnet-5-5"),
+        budget_usd=0.05,
+        monthly_limit_usd=10,
+    )
+    with agent_client(gateway, grant) as client:
+        first = client.post("/anthropic/v1/messages", json=_message_call())
+        refused = client.post("/anthropic/v1/messages", json=_message_call())
+
+    assert first.status_code == 200
+    assert refused.status_code == 402
+    assert refused.json() == {
+        "detail": "qbot has reached its $10 monthly limit for Claude. Stop and answer with what "
+        "you have."
+    }
+    assert grant.budget_stopped is True
+
+
 def _ollama_gateway(settings: Settings, fake: FakeOllama) -> Gateway:
     return make_gateway(settings, _store(), ollama=httpx.ASGITransport(fake.app))
 

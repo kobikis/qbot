@@ -43,7 +43,7 @@ async def _fire(ctx: TimerContext, watch: Watch, firing: Firing) -> None:
     if firing.answer is not None:
         await ctx.tasks.tell(firing.text, firing.answer, then=then)
     else:
-        await ctx.tasks.start(firing.text, then=then)
+        await ctx.tasks.start(firing.text, then=then, origin="watch")
 
 
 async def check_due(ctx: TimerContext) -> None:

@@ -7,6 +7,10 @@ the per-Task budget). It remembers every request's key, so a test can check the 
 Owner's and never passed the agent's. With no `expected_key` it takes any key, except one with
 "refused" in it (refused as Claude refuses a revoked key) or "no-credit" (an account out of
 credit). Each answer reports `usage`.
+
+It also answers the app's routing question (`qbot.model.routing`), recorded apart in
+`classifications`: "routine", or "harder" for a message with `HARDER` in it or when `verdict` says
+so; with `classifier_fails` set it answers that question with a server error.
 """
 
 import json
@@ -21,6 +25,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from qbot.model.routing import CLASSIFY_SYSTEM
+
 ANSWER = "The gateway works: this answer came from the fake model server."
 KEEP_GOING = "keep going"
 NO_CREDIT = (
@@ -28,6 +34,9 @@ NO_CREDIT = (
     "to upgrade or purchase credits."
 )
 PLAN = [{"content": "Answer through the gateway", "status": "in_progress"}]
+# A message with this in it is one the fake calls harder.
+HARDER = "[harder]"
+CLASSIFY_USAGE = {"input_tokens": 20, "output_tokens": 1}
 
 
 def _is_tool_result(block: Any) -> bool:
@@ -51,6 +60,9 @@ class FakeAnthropic:
         self.usage = usage or {"input_tokens": 10, "output_tokens": 5}
         self.keys: list[str | None] = []
         self.bodies: list[dict[str, Any]] = []
+        self.classifications: list[dict[str, Any]] = []
+        self.verdict = "routine"
+        self.classifier_fails = False
         self.app = FastAPI()
         self.app.post("/v1/messages")(self._messages)
         self.app.post("/v1/messages/count_tokens")(self._count)
@@ -83,6 +95,26 @@ class FakeAnthropic:
             return JSONResponse({"type": "error", "error": error}, status_code=400)
         return None
 
+    def _classify(self, body: dict[str, Any]) -> Response:
+        self.classifications.append(body)
+        if self.classifier_fails:
+            error = {"type": "api_error", "message": "Internal server error"}
+            return JSONResponse({"type": "error", "error": error}, status_code=500)
+        asked = _text(body["messages"][-1]["content"])
+        verdict = "harder" if HARDER in asked else self.verdict
+        return JSONResponse(
+            {
+                "id": f"msg_c{len(self.classifications)}",
+                "type": "message",
+                "role": "assistant",
+                "model": body["model"],
+                "content": [{"type": "text", "text": verdict}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": dict(CLASSIFY_USAGE),
+            }
+        )
+
     async def _messages(self, request: Request) -> Response:
         key = request.headers.get("x-api-key")
         self.keys.append(key)
@@ -90,6 +122,8 @@ class FakeAnthropic:
         if refusal is not None:
             return refusal
         body = await request.json()
+        if body.get("system") == CLASSIFY_SYSTEM:
+            return self._classify(body)
         self.bodies.append(body)
         content, stop = self._content(body)
         message = {

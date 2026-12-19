@@ -63,7 +63,9 @@ async def run_due(ctx: TimerContext) -> None:
         # Recorded with the Task, before its run begins: it calls track_value and reads its
         # prompt knowing which Schedule it is a run of.
         await ctx.tasks.start(
-            run.text, then=lambda db, task_id, run=run: service.record_ran(db, run, task_id)
+            run.text,
+            then=lambda db, task_id, run=run: service.record_ran(db, run, task_id),
+            origin="schedule",
         )
 
 
