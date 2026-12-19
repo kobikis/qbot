@@ -1,6 +1,7 @@
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { AppRoutes } from "@/routes";
+import { AgentBanner } from "./agent-banner";
 import { Sidebar } from "./sidebar";
 
 /** The frame around every page once the Owner is signed in: the sidebar, then the page. */
@@ -17,7 +18,10 @@ export function AppShell({ onSignedOut }: { onSignedOut: () => void }) {
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
       <Sidebar onSignOut={() => void signOut()} />
-      <AppRoutes />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <AgentBanner />
+        <AppRoutes />
+      </div>
     </div>
   );
 }

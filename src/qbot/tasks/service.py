@@ -1,11 +1,25 @@
 """Tasks: one request to qbot and its answer. The app starts the agent for it, reads its progress
 as it comes, keeps it in the database, and tells whoever watches (the Chat page, over SSE).
+
+**When the agent is down** (qbot#6, decision Q25b):
+- If the agent can't start (`AgentUnavailable`: Docker isn't running, the image is missing…), the
+  Task waits in the queue ("queued", with the `WAITING` words) and so does every Task asked after
+  it. The app asks the runner (`PreparedRunner.prepare`) every `retry_every` seconds until it can
+  start, then runs the queue in the order the Tasks were asked.
+- If the agent stops under a Task (its lines end with no answer and no failure: a killed or
+  crashed container), the app restarts it and the Task resumes once from its last checkpoint
+  (`TaskRequest.resume`); new Tasks queue meanwhile. If it stops again, the Task fails with
+  `STOPPED_TWICE`.
+- A Task left working when the app itself stopped resumes when it starts, and that counts as a
+  stop. Shutting the app down cleanly puts its running Tasks back in the queue instead.
+- Schedule runs and Watches that ask qbot start Tasks here, so they queue the same way.
 """
 
 import asyncio
 import json
 import logging
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -24,14 +38,18 @@ from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
 from qbot.tasks import events
 from qbot.tasks.prompt import DEFAULT_MODEL, area_prompt_parts, system_prompt
-from qbot.tasks.runner import AgentRunner, AgentUnavailable
+from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
 
 log = logging.getLogger("qbot.tasks")
 
 NO_ANSWER = "qbot's agent stopped without an answer. Ask again."
-RESTARTED = "qbot restarted before this Task finished. Ask again."
+WAITING = "qbot's agent is restarting; I'll answer as soon as it's back."
+STOPPED_TWICE = "Couldn't finish: qbot's agent stopped twice. Ask again."
+# How often the app asks whether the agent can start again, while it can't.
+RETRY_EVERY = 5.0
 
-Status = Literal["working", "done", "failed"]
+Status = Literal["queued", "working", "done", "failed"]
+AgentState = Literal["up", "restarting", "down"]
 
 
 class Step(BaseModel):
@@ -48,6 +66,7 @@ class TaskView(BaseModel):
     id: str
     text: str
     status: Status
+    notice: str | None
     startedAt: str
     endedAt: str | None
     answer: str | None
@@ -58,11 +77,28 @@ class TaskView(BaseModel):
     lines: list[str]
 
 
+class AgentStatus(BaseModel):
+    """Whether the agent can run Tasks now: the UI's banner. `problem` says why it can't, in the
+    Owner's words, while it is down; `waiting` is how many Tasks wait for it."""
+
+    state: AgentState
+    problem: str | None
+    waiting: int
+
+
+_VIEW_SQL = (
+    "SELECT t.rowid AS seq, t.*, COALESCE(r.waiting, 0) AS waiting "
+    "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id"
+)
+
+
 def _view(row: Any) -> TaskView:
+    queued = row["status"] == "working" and bool(row["waiting"])
     return TaskView(
         id=row["id"],
         text=row["text"],
-        status=row["status"],
+        status="queued" if queued else row["status"],
+        notice=WAITING if queued else None,
         startedAt=row["started_at"],
         endedAt=row["ended_at"],
         answer=row["answer"],
@@ -91,27 +127,63 @@ class TaskService:
         self._model = model or ModelChoice(provider="anthropic", name=DEFAULT_MODEL)
         self._changed: dict[str, asyncio.Event] = {}
         self._running: set[asyncio.Task[None]] = set()
+        self._calls: dict[str, Counter[str]] = {}
+        self._state: AgentState = "up"
+        self._problem: str | None = None
+        self._recovery: asyncio.Task[None] | None = None
+        self.retry_every = RETRY_EVERY
 
-    def fail_unfinished(self) -> None:
-        """At start: a Task the last run of the app left working can't finish now."""
+    def recover_unfinished(self) -> None:
+        """At start, for the Tasks the last run of the app left working: one that was running
+        counts a stop of the agent and waits to resume (or fails, if it had stopped before); one
+        that was queued stays queued. `begin` then runs them."""
         with self._database.connect() as db:
-            db.execute(
-                "UPDATE tasks SET status = 'failed', failure = ?, ended_at = ? "
-                "WHERE status = 'working'",
-                (RESTARTED, timestamp(self._clock())),
-            )
+            rows = db.execute(
+                "SELECT t.id, COALESCE(r.stops, 0) AS stops, COALESCE(r.waiting, 0) AS waiting "
+                "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id "
+                "WHERE t.status = 'working'"
+            ).fetchall()
+            for row in rows:
+                if row["waiting"]:
+                    continue
+                if row["stops"] >= 1:
+                    db.execute(
+                        "UPDATE tasks SET status = 'failed', failure = ?, ended_at = ? "
+                        "WHERE id = ?",
+                        (STOPPED_TWICE, timestamp(self._clock()), row["id"]),
+                    )
+                    continue
+                db.execute(
+                    "INSERT INTO task_agent_runs (task_id, runs, stops, waiting) "
+                    "VALUES (?, 1, 1, 1) ON CONFLICT (task_id) "
+                    "DO UPDATE SET runs = MAX(runs, 1), stops = stops + 1, waiting = 1",
+                    (row["id"],),
+                )
+            waiting = db.execute("SELECT 1 FROM task_agent_runs WHERE waiting = 1").fetchone()
+        if waiting is not None:
+            self._state = "restarting"
+
+    def begin(self) -> None:
+        """Once the app runs (on the event loop): checks the agent can start, so the banner says
+        so if it can't, and runs the Tasks that wait."""
+        self._recover(wait_first=False)
 
     def start(self, text: str) -> TaskView:
-        """Starts a Task for `text` (call it on the event loop). Returns it, working."""
+        """Starts a Task for `text` (call it on the event loop). Returns it, working, or queued
+        while the agent is down."""
         task_id = uuid.uuid4().hex
+        waits = self._state != "up"
         with self._database.connect() as db:
             db.execute(
                 "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
                 (task_id, text, timestamp(self._clock())),
             )
-        job = asyncio.get_running_loop().create_task(self._run(task_id, text))
-        self._running.add(job)
-        job.add_done_callback(self._running.discard)
+            db.execute(
+                "INSERT INTO task_agent_runs (task_id, waiting) VALUES (?, ?)",
+                (task_id, int(waits)),
+            )
+        if not waits:
+            self._launch(task_id)
         view = self.get(task_id)
         if view is None:
             raise LookupError(task_id)
@@ -119,18 +191,26 @@ class TaskService:
 
     def get(self, task_id: str) -> TaskView | None:
         with self._database.connect() as db:
-            row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
         return None if row is None else _view(row)
 
     def recent(self, limit: int = 50) -> list[TaskView]:
         """The latest Tasks, oldest first, as the chat shows them."""
         with self._database.connect() as db:
             rows = db.execute(
-                "SELECT * FROM (SELECT rowid AS seq, * FROM tasks "
-                "ORDER BY started_at DESC, seq DESC LIMIT ?) ORDER BY started_at, seq",
+                f"SELECT * FROM ({_VIEW_SQL} ORDER BY t.started_at DESC, seq DESC LIMIT ?) "  # noqa: S608
+                "ORDER BY started_at, seq",
                 (limit,),
             ).fetchall()
         return [_view(row) for row in rows]
+
+    def agent_status(self) -> AgentStatus:
+        with self._database.connect() as db:
+            waiting = db.execute(
+                "SELECT COUNT(*) FROM task_agent_runs r JOIN tasks t ON t.id = r.task_id "
+                "WHERE r.waiting = 1 AND t.status = 'working'"
+            ).fetchone()[0]
+        return AgentStatus(state=self._state, problem=self._problem, waiting=waiting)
 
     async def watch(self, task_id: str) -> AsyncIterator[TaskView]:
         """The Task now, then again each time it changes, until it ends."""
@@ -140,46 +220,129 @@ class TaskService:
             if view is None:
                 return
             yield view
-            if view.status != "working":
+            if view.status not in ("queued", "working"):
                 return
             await changed.wait()
 
     async def aclose(self) -> None:
-        for job in list(self._running):
+        jobs = [*self._running, *([self._recovery] if self._recovery is not None else [])]
+        for job in jobs:
             job.cancel()
-        await asyncio.gather(*self._running, return_exceptions=True)
+        await asyncio.gather(*jobs, return_exceptions=True)
 
-    def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
-        with self._database.connect() as db:
-            db.execute(f"UPDATE tasks SET {sql} WHERE id = ?", (*params, task_id))  # noqa: S608
+    def _notify(self, task_id: str) -> None:
         changed = self._changed.pop(task_id, None)
         if changed is not None:
             changed.set()
 
+    def _update(self, task_id: str, sql: str, params: tuple[Any, ...]) -> None:
+        with self._database.connect() as db:
+            db.execute(f"UPDATE tasks SET {sql} WHERE id = ?", (*params, task_id))  # noqa: S608
+        self._notify(task_id)
+
     def _end(self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]):
         status = "done" if answer is not None else "failed"
+        self._calls.pop(task_id, None)
         self._update(
             task_id,
             "status = ?, answer = ?, failure = ?, lines = ?, ended_at = ?",
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
 
-    async def _run(self, task_id: str, text: str) -> None:
+    def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
+        """Back in the queue: the agent couldn't start (`ran` False), stopped under it, or the
+        app is shutting down."""
+        with self._database.connect() as db:
+            db.execute("UPDATE tasks SET lines = ? WHERE id = ?", (json.dumps(lines), task_id))
+            db.execute(
+                "UPDATE task_agent_runs SET waiting = 1, runs = runs + ?, stops = stops + ? "
+                "WHERE task_id = ?",
+                (int(ran), int(stopped), task_id),
+            )
+        self._notify(task_id)
+
+    def _launch(self, task_id: str) -> None:
+        job = asyncio.get_running_loop().create_task(self._run(task_id))
+        self._running.add(job)
+        job.add_done_callback(self._running.discard)
+
+    # The agent's health: up, restarting after it stopped, or down saying why.
+
+    def _agent_stopped(self) -> None:
+        if self._state == "up":
+            self._state = "restarting"
+        self._recover(wait_first=False)
+
+    def _agent_unavailable(self, problem: str) -> None:
+        self._state, self._problem = "down", problem
+        self._recover(wait_first=True)
+
+    def _recover(self, *, wait_first: bool) -> None:
+        if self._recovery is not None and not self._recovery.done():
+            return
+        self._recovery = asyncio.get_running_loop().create_task(
+            self._recover_then_drain(wait_first)
+        )
+
+    async def _recover_then_drain(self, wait_first: bool) -> None:
+        if wait_first:
+            await asyncio.sleep(self.retry_every)
+        while True:
+            try:
+                if isinstance(self._runner, PreparedRunner):
+                    await self._runner.prepare()
+                break
+            except AgentUnavailable as unavailable:
+                self._state, self._problem = "down", str(unavailable)
+            except Exception as error:
+                log.exception("Couldn't check qbot's agent can start")
+                self._state = "down"
+                self._problem = f"qbot's agent can't start ({type(error).__name__})."
+            await asyncio.sleep(self.retry_every)
+        self._state, self._problem = "up", None
+        self._drain()
+
+    def _drain(self) -> None:
+        """Runs every waiting Task, in the order they were asked."""
+        with self._database.connect() as db:
+            rows = db.execute(
+                "SELECT t.id FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id "
+                "WHERE r.waiting = 1 AND t.status = 'working' ORDER BY t.started_at, t.rowid"
+            ).fetchall()
+            db.execute("UPDATE task_agent_runs SET waiting = 0 WHERE waiting = 1")
+        for row in rows:
+            self._launch(row["id"])
+            self._notify(row["id"])
+
+    async def _run(self, task_id: str) -> None:
+        """One run of the agent for the Task: to its end, or back into the queue."""
+        with self._database.connect() as db:
+            row = db.execute(
+                "SELECT t.text, t.steps, t.step_count, t.lines, r.runs, r.stops "
+                "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
+                (task_id,),
+            ).fetchone()
         grant = self._gateway.open(task_id, task_id, self._model)
+        # A resumed run goes on with what the last one did: its tool-call counts, its lines.
+        grant.calls.update(self._calls.get(task_id, Counter[str]()))
+        for line in json.loads(row["lines"]):
+            grant.add_answer_line(line)
         answer: str | None = None
         failure: str | None = None
-        steps: list[dict[str, str]] = []
-        step_count = 0
+        unavailable: str | None = None
+        steps: list[dict[str, str]] = json.loads(row["steps"])
+        step_count: int = row["step_count"]
         try:
             request = TaskRequest(
                 task_id=task_id,
                 thread_id=task_id,
-                text=text,
+                text=row["text"],
                 system_prompt=system_prompt(
                     self._clock(), area_prompt_parts(self._database, task_id)
                 ),
                 model=self._model,
                 key=grant.key,
+                resume=row["runs"] > 0,
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)
@@ -203,16 +366,26 @@ class TaskService:
                             failure = NO_ANSWER
                     case FailedEvent(reason=reason):
                         failure = events.one_line(reason, events.REASON_LIMIT) or NO_ANSWER
-        except AgentUnavailable as unavailable:
-            failure = str(unavailable)
+        except AgentUnavailable as error:
+            unavailable = str(error)
         except asyncio.CancelledError:
-            failure = RESTARTED
+            # The app is shutting down: the Task waits for its next start, its stop not counted.
+            self._gateway.close(grant)
+            self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
-            failure = NO_ANSWER
-        finally:
-            self._gateway.close(grant)
-            if answer is None and failure is None:
-                failure = NO_ANSWER
-            self._end(task_id, answer=answer, failure=failure, lines=list(grant.answer_lines))
+        self._gateway.close(grant)
+        self._calls[task_id] = grant.calls
+        lines = list(grant.answer_lines)
+        if answer is not None or failure is not None:
+            self._end(task_id, answer=answer, failure=failure, lines=lines)
+        elif unavailable is not None:
+            self._requeue(task_id, ran=False, stopped=False, lines=lines)
+            self._agent_unavailable(unavailable)
+        elif row["stops"] >= 1:
+            self._end(task_id, answer=None, failure=STOPPED_TWICE, lines=lines)
+        else:
+            log.warning("Task %s: qbot's agent stopped under it; it resumes once", task_id)
+            self._requeue(task_id, ran=True, stopped=True, lines=lines)
+            self._agent_stopped()

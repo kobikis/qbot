@@ -633,6 +633,15 @@ class TestTrackedValues:
         assert [s["name"] for s in deleted.json()["tracked"]] == ["fare"]
         assert again.json() == {"detail": "That schedule tracks no such value."}
 
+    def test_tracking_the_same_value_again_in_a_run_is_safe(self, qbot: Qbot) -> None:
+        # A resumed run re-runs the step it was on: the second call changes nothing.
+        qbot.create(text="track: fare = 650 $; fare = 650 $")
+
+        task = qbot.run(HOUR)
+
+        assert task["lines"] == ["Tracked: fare $650 (first value)"]
+        assert len(qbot.schedule(1)["tracked"][0]["points"]) == 1
+
 
 def test_the_owners_time_zone_is_qbot_time_zone_else_this_macs() -> None:
     assert owner_time_zone({"QBOT_TIME_ZONE": "Europe/London"}) == "Europe/London"

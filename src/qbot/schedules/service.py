@@ -397,9 +397,15 @@ def tracked(db: sqlite3.Connection, number: int) -> list[TrackedSeries]:
 NOT_A_RUN = "track_value works only in a run of one of the Owner's Schedules. Nothing was tracked."
 
 
-def track(db: sqlite3.Connection, task_id: str, name: str, unit: str, value: float) -> str:
+@dataclass(frozen=True)
+class Tracked:
+    line: str | None
+    """qbot's line for under the answer; None when this run had already tracked it."""
+
+
+def track(db: sqlite3.Connection, task_id: str, name: str, unit: str, value: float) -> Tracked:
     """A value the model tracked in a scheduled run, kept with the run's day (replacing one
-    already on that day). Returns qbot's line for under the answer."""
+    already on that day). Safe to run twice."""
     run = run_of(db, task_id)
     if run is None:
         raise TrackedRefused(NOT_A_RUN)
@@ -409,10 +415,13 @@ def track(db: sqlite3.Connection, task_id: str, name: str, unit: str, value: flo
     if not math.isfinite(value) or abs(value) > VALUE_LIMIT:
         raise TrackedRefused("A tracked value must be a plain number.")
     taken = db.execute(
-        "SELECT 1 FROM tracked_points WHERE schedule = ? AND name = ? AND task_id = ?",
+        "SELECT value FROM tracked_points WHERE schedule = ? AND name = ? AND task_id = ?",
         (run.schedule, checked_name, task_id),
     ).fetchone()
     if taken is not None:
+        # The same call again (a resumed run re-runs its last step) changes nothing.
+        if taken["value"] == value:
+            return Tracked(line=None)
         raise TrackedRefused("That name was already tracked in this run.")
     known = db.execute(
         "SELECT 1 FROM tracked_series WHERE schedule = ? AND name = ?", (run.schedule, checked_name)
@@ -446,7 +455,7 @@ def track(db: sqlite3.Connection, task_id: str, name: str, unit: str, value: flo
         (run.schedule, checked_name, run.schedule, checked_name, POINTS_KEPT),
     )
     [series] = [one for one in tracked(db, run.schedule) if one.name == checked_name]
-    return tracked_line(series, run.day)
+    return Tracked(line=tracked_line(series, run.day))
 
 
 def delete_tracked(db: sqlite3.Connection, number: int, name: str) -> Schedule:

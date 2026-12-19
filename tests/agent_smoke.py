@@ -86,7 +86,7 @@ def _ask(origin: str, text: str) -> dict[str, Any]:
         register_owner(ui, SoftAuthenticator(origin))  # pyright: ignore[reportArgumentType]
         view = ui.post("/api/tasks", json={"text": text}).json()
         deadline = time.monotonic() + 180
-        while view["status"] == "working" and time.monotonic() < deadline:
+        while view["status"] in ("working", "queued") and time.monotonic() < deadline:
             time.sleep(0.5)
             view = ui.get(f"/api/tasks/{view['id']}").json()
         return view
@@ -149,7 +149,10 @@ def main() -> None:
 
     problems: list[str] = []
     if view["status"] != "done" or view["answer"] != ANSWER:
-        problems.append(f"the Task didn't answer: {view['status']}: {view.get('failure')}")
+        problems.append(
+            f"the Task didn't answer: {view['status']}: {view.get('failure')}; "
+            f"notice: {view.get('notice')}"
+        )
     if not fake.keys or any(key != OWNER_KEY for key in fake.keys):
         problems.append(
             "the model server didn't get the Owner's key from the gateway on every call"

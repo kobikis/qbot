@@ -18,11 +18,13 @@ class TrackValue(ToolInput):
 
 def _track(ctx: ToolContext, args: TrackValue) -> ToolResult:
     try:
-        line = service.track(ctx.db, ctx.task_id, args.name, args.unit, args.number)
+        tracked = service.track(ctx.db, ctx.task_id, args.name, args.unit, args.number)
     except TrackedRefused as refused:
         return ToolResult(text=f"Not tracked: {refused}")
-    ctx.add_answer_line(line)
-    return ToolResult(text=f"Tracked. qbot shows the Owner: {line}")
+    if tracked.line is None:
+        return ToolResult(text="Already tracked in this run.")
+    ctx.add_answer_line(tracked.line)
+    return ToolResult(text=f"Tracked. qbot shows the Owner: {tracked.line}")
 
 
 tools = [

@@ -22,3 +22,5 @@ The agent reaches this data only through typed gateway calls:
   - approvals;
   - Watch checks and tell-me notices.
 - Tasks queue until the agent is back, and a Task in flight resumes once.
+  - A resumed Task re-runs the step that was under way from its start, so every gateway tool must be safe to run twice.
+  - If it stops a second time, it fails and the Owner asks again.
