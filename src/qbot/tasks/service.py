@@ -2,8 +2,9 @@
 as it comes, keeps it in the database, and tells whoever watches (the Chat page, over SSE).
 
 A run that pauses for the Owner (a tool marked for approval, `qbot.inbox`) leaves its Task
-**waiting**: its Proposals are in the Inbox, and `resume` starts the next run once they are all
-decided. A waiting Task survives a restart: its thread is checkpointed in the app's database.
+**waiting**: its Proposals are in the Inbox, and `after_decision` starts the next run once they
+are all decided. A waiting Task survives a restart: its thread is checkpointed in the app's
+database.
 """
 
 import asyncio
@@ -125,7 +126,7 @@ class TaskService:
             raise LookupError(task_id)
         return view
 
-    def resume(self, task_id: str) -> bool:
+    def after_decision(self, task_id: str) -> bool:
         """Continues a waiting Task once none of its Proposals waits (call it on the event loop,
         after the decision is committed). False if it isn't ready, or not waiting."""
         with self._database.connect() as db:
@@ -147,9 +148,9 @@ class TaskService:
         return True
 
     def _spawn(
-        self, task_id: str, text: str, resume: dict[str, list[Decision]] | None = None
+        self, task_id: str, text: str, decisions: dict[str, list[Decision]] | None = None
     ) -> None:
-        job = asyncio.get_running_loop().create_task(self._run(task_id, text, resume))
+        job = asyncio.get_running_loop().create_task(self._run(task_id, text, decisions))
         self._running.add(job)
         job.add_done_callback(self._running.discard)
 
@@ -222,7 +223,7 @@ class TaskService:
         return waiting > 0
 
     async def _run(
-        self, task_id: str, text: str, resume: dict[str, list[Decision]] | None = None
+        self, task_id: str, text: str, decisions: dict[str, list[Decision]] | None = None
     ) -> None:
         thread_id = task_id
         grant = self._gateway.open(task_id, thread_id, self._model)
@@ -232,7 +233,7 @@ class TaskService:
         steps: list[dict[str, str]] = []
         step_count = 0
         earlier_lines: list[str] = []
-        if resume is not None:
+        if decisions is not None:
             before = self.get(task_id)
             if before is not None:
                 steps = [step.model_dump() for step in before.steps]
@@ -246,7 +247,7 @@ class TaskService:
                 system_prompt=system_prompt(self._clock()),
                 model=self._model,
                 key=grant.key,
-                resume=resume,
+                decisions=decisions,
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)
@@ -291,13 +292,13 @@ class TaskService:
             except inbox.MalformedPause as malformed:
                 failure = str(malformed)
             else:
-                self._spawn(task_id, text, self._resume_now(task_id))
+                self._spawn(task_id, text, self._decided(task_id))
                 return
         if answer is None and failure is None:
             failure = NO_ANSWER
         self._end(task_id, answer=answer, failure=failure, lines=lines)
 
-    def _resume_now(self, task_id: str) -> dict[str, list[Decision]]:
+    def _decided(self, task_id: str) -> dict[str, list[Decision]]:
         with self._database.connect() as db:
             decisions = inbox.decisions(db, task_id)
         if decisions is None:

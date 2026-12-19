@@ -44,7 +44,7 @@ class Decision(_Strict):
 class TaskRequest(_Strict):
     """One Task, as the agent receives it on stdin.
 
-    With `resume`, the Task's thread is paused for the Owner (a `paused` event) and this run
+    With `decisions`, the Task's thread is paused for the Owner (a `paused` event) and this run
     continues it: for each interrupt id, the decisions on its tool calls, in their order.
     `text` is then the Task's question, already in the thread.
     """
@@ -55,7 +55,7 @@ class TaskRequest(_Strict):
     system_prompt: str
     model: ModelChoice
     key: str = Field(repr=False)
-    resume: dict[str, list[Decision]] | None = None
+    decisions: dict[str, list[Decision]] | None = None
 
 
 class StepEvent(_Strict):
@@ -105,7 +105,8 @@ class PausedInterrupt(_Strict):
 
 class PausedEvent(_Strict):
     """The run stopped before tool calls marked for approval (`interrupt_on`). The last event of
-    a run that paused; the app resumes the thread once the Owner decides (`TaskRequest.resume`)."""
+    a run that paused; the app resumes the thread once the Owner decides
+    (`TaskRequest.decisions`)."""
 
     type: Literal["paused"] = "paused"
     interrupts: list[PausedInterrupt]

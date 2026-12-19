@@ -314,7 +314,7 @@ def test_an_approved_call_runs_once_and_only_as_approved(
 
     assert [other.status_code, first.status_code, second.status_code] == [403, 200, 403]
     assert SENT == ["Dana: Running late."]
-    assert runner.requests[1].resume == {"interrupt-1": [Decision(type="approve")]}
+    assert runner.requests[1].decisions == {"interrupt-1": [Decision(type="approve")]}
 
 
 def test_a_pause_with_two_calls_resumes_once_both_are_decided(
@@ -374,7 +374,7 @@ def test_calls_the_owner_cant_decide_are_refused_before_the_inbox(
     _decide(client, proposal["id"], "approve")
     _until(client, task["id"], "done")
 
-    assert runner.requests[1].resume == {
+    assert runner.requests[1].decisions == {
         "interrupt-1": [
             Decision(
                 type="reject",
@@ -404,7 +404,7 @@ def test_a_pause_with_nothing_for_the_owner_resumes_at_once(
 
     assert done["answer"] == "Done."
     assert _inbox(client) == []
-    assert runner.requests[1].resume is not None
+    assert runner.requests[1].decisions is not None
 
 
 @pytest.mark.parametrize(
@@ -422,8 +422,8 @@ def test_one_task_proposes_at_most_five_things(runs_app: tuple[TestClient, RunsR
         _decide(client, proposal["id"], "reject")
     _until(client, task["id"], "done")
 
-    assert runner.requests[1].resume is not None
-    sixth = runner.requests[1].resume["interrupt-1"][5]
+    assert runner.requests[1].decisions is not None
+    sixth = runner.requests[1].decisions["interrupt-1"][5]
     assert sixth.message == (
         "This Task has already proposed 5 things, the most one Task may. Answer with what you have."
     )

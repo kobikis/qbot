@@ -8,7 +8,7 @@ then the answer, or why it failed.
 **Approvals** (ADR-0003): a gateway tool marked for approval is in `interrupt_on`, so deepagents'
 own HumanInTheLoopMiddleware pauses the run before each call to it, with the thread checkpointed
 through the gateway. The run then reports `paused` (the calls, as the model made them) and ends.
-Once the Owner decides, the app starts a run with `TaskRequest.resume`, which continues the
+Once the Owner decides, the app starts a run with `TaskRequest.decisions`, which continues the
 thread with the decisions: an approved call runs (the gateway checks it was approved), a rejected
 one becomes a refusal the model reads.
 """
@@ -112,12 +112,12 @@ def _interrupt_on(names: list[str]) -> dict[str, bool | InterruptOnConfig] | Non
 
 
 def _input(request: TaskRequest) -> Any:
-    if request.resume is None:
+    if request.decisions is None:
         return {"messages": [{"role": "user", "content": request.text}]}
     return Command(
         resume={
             interrupt_id: {"decisions": [d.model_dump(exclude_none=True) for d in decisions]}
-            for interrupt_id, decisions in request.resume.items()
+            for interrupt_id, decisions in request.decisions.items()
         }
     )
 
