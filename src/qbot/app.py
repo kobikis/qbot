@@ -16,6 +16,7 @@ from qbot.deps import Clock, utc_now
 from qbot.gateway import Gateway, gateway_port
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.mcp.service import MCP_SIGNED_IN_PATH, McpConnections, McpNetwork
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
 from qbot.routing import include_area_routers
@@ -45,6 +46,7 @@ def create_app(
     anthropic: AnthropicUpstream | None = None,
     ollama_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
+    mcp_network: McpNetwork | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -55,6 +57,9 @@ def create_app(
     `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
     is the gateway's ASGI app, which `python -m qbot` serves on its own port (`qbot.serve`).
+
+    `mcp_network` is how MCP connections reach their servers (`qbot.mcp`): the real network
+    (public HTTPS only) by default; tests pass a fake MCP server's transport.
 
     While the app serves, `app.state.timer` ticks every `timer_seconds` (`QBOT_TIMER_SECONDS`, 10)
     and runs every area's timer jobs (`qbot.timer`).
@@ -73,6 +78,15 @@ def create_app(
         anthropic=anthropic,
         ollama=ollama,
     )
+    mcp = McpConnections(
+        database=database,
+        secret_store=store,
+        clock=now,
+        redirect_uri=f"{settings.origin}{MCP_SIGNED_IN_PATH}",
+        network=mcp_network,
+    )
+    # The On and Ask tools of the Owner's MCP connections, as they are at each call.
+    gateway.tools.add_source(mcp.gateway_tools)
     runner = (
         agent_runner(gateway)
         if agent_runner is not None
@@ -95,6 +109,7 @@ def create_app(
         await timer.stop()
         await tasks.aclose()
         await ollama.aclose()
+        await mcp.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.settings = settings
@@ -104,6 +119,7 @@ def create_app(
     app.state.gateway = gateway
     app.state.tasks = tasks
     app.state.ollama = ollama
+    app.state.mcp = mcp
     timer = Timer(
         discover_jobs(),
         TimerContext(database=database, clock=now, tasks=tasks, state=app.state),

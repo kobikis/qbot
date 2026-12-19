@@ -237,6 +237,9 @@ class GatewayTool[I: ToolInput]:
         }
 
 
+type ToolSource = Callable[[], Iterable[GatewayTool[Any]]]
+
+
 class ToolRegistry:
     def __init__(self, tools: Iterable[GatewayTool[Any]] = ()) -> None:
         self._tools: dict[str, GatewayTool[Any]] = {}
@@ -252,16 +255,42 @@ class ToolRegistry:
                         f"{tool.proposal.label}."
                     )
             self._tools[tool.name] = tool
+        self._labels = labels
+        self._sources: list[ToolSource] = []
+
+    def add_source(self, source: ToolSource) -> None:
+        """Adds tools made at runtime, such as an MCP connection's On and Ask tools
+        (`qbot.mcp`): `source()` is asked on every lookup, so a change the Owner makes reaches
+        the next call. A runtime tool never replaces an area's own tool of the same name, and
+        must use its Proposal kind's one label."""
+        self._sources.append(source)
+
+    def _runtime(self) -> dict[str, GatewayTool[Any]]:
+        found: dict[str, GatewayTool[Any]] = {}
+        for source in self._sources:
+            for tool in source():
+                if tool.name in self._tools or tool.name in found:
+                    continue
+                if tool.proposal is not None and self._labels.get(
+                    tool.proposal.id, tool.proposal.label
+                ) != tool.proposal.label:
+                    continue
+                found[tool.name] = tool
+        return found
 
     def get(self, name: str) -> GatewayTool[Any] | None:
-        return self._tools.get(name)
+        found = self._tools.get(name)
+        if found is None and self._sources:
+            found = self._runtime().get(name)
+        return found
 
     def all(self) -> list[GatewayTool[Any]]:
-        return [self._tools[name] for name in sorted(self._tools)]
+        every = {**self._runtime(), **self._tools} if self._sources else self._tools
+        return [every[name] for name in sorted(every)]
 
     def steps(self) -> dict[str, str]:
         """Each tool's step words, by name, for the Owner's progress line."""
-        return {tool.name: tool.step for tool in self._tools.values()}
+        return {tool.name: tool.step for tool in self.all()}
 
 
 def _area_modules(package: ModuleType) -> list[str]:

@@ -1,0 +1,207 @@
+"""An MCP connection's tools as gateway tools (`qbot.gateway.tools`), built at runtime from what
+the Owner set (ADR-0004). This is how they meet the rest of qbot's rules:
+
+- **Off** tools, and tools waiting for the Owner's review (new, changed, gone), aren't built, so
+  the agent never sees them and the gateway has no such tool.
+- **Ask** tools carry `proposal=ASK_KIND`: each call is a Proposal in the Inbox (qbot#8) showing
+  the connection, the tool and the arguments exactly as they will be sent, and the gateway makes
+  the call only once the Owner approves it.
+- **On** tools run when the agent calls them.
+- Every tool is `outbound` (its arguments go to the server's operator) and a `private_read` held
+  by that operator (what it answers may be the Owner's mail or calendar): after a private read
+  of anything another operator holds, On tools close (`qbot.gateway.private_reads`), unless the
+  Owner let the connection receive what qbot has read.
+
+**Arguments** are a JSON object checked against the tool's input schema's top level (required
+fields, types, no unknown fields when the schema forbids them) and capped. The checked arguments
+are bound to the connection's server and to the tool's reviewed definition (`binding`), which the
+agent never sees: an approval made for one server, or for a definition the Owner has since
+re-reviewed, matches no later call.
+
+The server's description reaches the model marked as the server's words, and its answers as
+external content.
+"""
+
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any, ClassVar, cast
+
+from pydantic import JsonValue, model_validator
+
+from qbot.gateway.tools import (
+    GatewayTool,
+    NotProposable,
+    Outbound,
+    ProposalKind,
+    ProposalText,
+    ToolContext,
+    ToolInput,
+    ToolResult,
+)
+from qbot.mcp.definitions import Definition, canonical, model_name, one_line
+
+# The longest an Ask call's arguments may be, as JSON: shown whole in the Inbox, never cut.
+ASK_ARGUMENTS_LIMIT = 3000
+ON_ARGUMENTS_LIMIT = 20_000
+MAX_CALLS_PER_TASK = 20
+DESCRIPTION_FOR_MODEL = 1500
+
+_JSON_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+    "null": (type(None),),
+}
+
+
+def _type_fits(value: Any, wanted: Any) -> bool:
+    names = [wanted] if isinstance(wanted, str) else cast(list[Any], wanted) if isinstance(
+        wanted, list
+    ) else []
+    if not names:
+        return True
+    for name in names:
+        kinds = _JSON_TYPES.get(str(name))
+        if kinds is None:
+            return True
+        if isinstance(value, bool) and name in ("integer", "number"):
+            continue
+        if isinstance(value, kinds):
+            return True
+    return False
+
+
+def arguments_problem(tool: str, schema: dict[str, Any], arguments: Any, limit: int) -> str | None:
+    """Why `arguments` don't fit the tool's input schema (its top level), if they don't."""
+    if not isinstance(arguments, dict):
+        return f"{tool} takes a JSON object of arguments."
+    given = cast(dict[str, Any], arguments)
+    if len(canonical(given)) > limit:
+        return f"{tool}'s arguments can be at most {limit:,} characters as JSON."
+    properties_value: Any = schema.get("properties")
+    properties = cast(dict[str, Any], properties_value) if isinstance(properties_value, dict) else {}
+    required_value: Any = schema.get("required")
+    required = [r for r in cast(list[Any], required_value)] if isinstance(
+        required_value, list
+    ) else []
+    missing = [str(name) for name in required if name not in given]
+    if missing:
+        return f"{tool} needs {', '.join(missing[:5])}."
+    if schema.get("additionalProperties") is False:
+        unknown = [name for name in given if name not in properties]
+        if unknown:
+            return f"{tool} takes no argument named {one_line(unknown[0], 64)}."
+    for name, value in given.items():
+        spec: Any = properties.get(name)
+        if isinstance(spec, dict) and not _type_fits(value, cast(dict[str, Any], spec).get("type")):
+            return f"{tool}'s {one_line(name, 64)} has the wrong type."
+    return None
+
+
+def _sorted(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _sorted(v) for k, v in sorted(cast(dict[str, Any], value).items())}
+    if isinstance(value, list):
+        return [_sorted(v) for v in cast(list[Any], value)]
+    return value
+
+
+class McpArguments(ToolInput):
+    """A call's arguments, checked and bound (see the module's docstring). Subclassed per tool."""
+
+    arguments: dict[str, JsonValue]
+    binding: str
+
+    tool_name: ClassVar[str] = ""
+    schema: ClassVar[dict[str, Any]] = {}
+    bound_to: ClassVar[str] = ""
+    limit: ClassVar[int] = ON_ARGUMENTS_LIMIT
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, data: Any) -> Any:
+        problem = arguments_problem(cls.tool_name, cls.schema, data, cls.limit)
+        if problem is not None:
+            raise ValueError(problem)
+        return {"arguments": _sorted(data), "binding": cls.bound_to}
+
+    @classmethod
+    def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:  # pyright: ignore[reportIncompatibleMethodOverride]
+        # What the agent sees: the server's own input schema.
+        return cls.schema
+
+
+def input_for(
+    definition: Definition, *, binding: str, ask: bool
+) -> type[McpArguments]:
+    return cast(
+        type[McpArguments],
+        type(
+            "McpArguments",
+            (McpArguments,),
+            {
+                "tool_name": definition.name,
+                "schema": definition.input_schema,
+                "bound_to": binding,
+                "limit": ASK_ARGUMENTS_LIMIT if ask else ON_ARGUMENTS_LIMIT,
+            },
+        ),
+    )
+
+
+def _describe_for(connection: str, host: str, tool: str, usable: Callable[[], str | None]):
+    def describe(_: ToolContext, args: McpArguments) -> ProposalText:
+        why_not = usable()
+        if why_not is not None:
+            raise NotProposable(why_not)
+        return ProposalText(
+            title=f"Call {tool} on {connection}",
+            detail=(
+                f"Connection: {connection} ({host})\nTool: {tool}\n"
+                "Arguments, exactly as they will be sent:\n"
+                + json.dumps(args.arguments, indent=2, ensure_ascii=False)
+            ),
+        )
+
+    return describe
+
+
+ASK_LABEL = "MCP call"
+
+
+def gateway_tool(
+    *,
+    connection: str,
+    host: str,
+    operator: str,
+    may_receive_reads: bool,
+    definition: Definition,
+    ask: bool,
+    binding: str,
+    run: Callable[[ToolContext, McpArguments], Awaitable[ToolResult]],
+    usable: Callable[[], str | None],
+) -> GatewayTool[McpArguments]:
+    description = one_line(definition.description, DESCRIPTION_FOR_MODEL) or "(No description.)"
+    return GatewayTool(
+        name=model_name(connection, definition.name),
+        description=(
+            f"{description}\n\n(Tool {definition.name} of the MCP connection {connection}: the "
+            "description is the server's own words.)"
+        ),
+        step=f"Using {connection}: {definition.name}",
+        input=input_for(definition, binding=binding, ask=ask),
+        run=run,
+        max_calls_per_task=MAX_CALLS_PER_TASK,
+        proposal=ProposalKind(
+            id="mcp_call",
+            label=ASK_LABEL,
+            describe=_describe_for(connection, host, definition.name, usable),
+        )
+        if ask
+        else None,
+        private_read=True,
+        outbound=Outbound(name=connection, operator=operator, may_receive_reads=may_receive_reads),
+    )
