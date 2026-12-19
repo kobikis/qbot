@@ -19,6 +19,7 @@ SKILL.md made from the request it learns from (tests/support/skill_model.py).
 
 "Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
 web/e2e/facts.spec.ts).
+"add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
 
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
@@ -56,6 +57,7 @@ from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
+from support.list_scripts import list_script
 from support.proposing_model import ProposingChatModel, send_call
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
@@ -103,6 +105,7 @@ def _model(request: TaskRequest) -> BaseChatModel:
         track_script(request.text, delay=MODEL_DELAY)
         or todo_script(request, delay=MODEL_DELAY)
         or fact_script(request, delay=MODEL_DELAY)
+        or list_script(request, delay=MODEL_DELAY)
         or _demo(request)
     )
 

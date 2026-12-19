@@ -14,6 +14,8 @@ The agent reaches this data only through typed gateway calls:
 
 **Why:** a hijacked agent must not be able to edit Facts, Schedules or Skills, or silently change a stored phone number. In software-factory the Assistant's notes and memory lived in its zone, a folder mounted into the container. Here the container mounts nothing, so its worst case is a wrong answer or a rejected Proposal. Keeping the checkpointer's state in the app also means a dead or rebuilt container never loses a Conversation or a pending approval.
 
+**Lists (qbot#10).** The agent adds List items itself (`add_list_items`: 20 a call, 5 calls a Task, and every List limit), each tagged as the agent's with its Task, and never changes a value: a changed value is a Proposal (`change_list_value`, "Change bub from 1234 to 0521112233 in phones?"). It has no tool to tick, remove or delete. An item it added may carry words from mail or a web page, so a Task that reads a List holding one is marked as having read external content (`task_external_reads`); words the Owner edits become theirs.
+
 ## Consequences
 - Every agent step makes one local call to save its state, which costs a few milliseconds.
 - Everything that needs no model works while the agent is down:

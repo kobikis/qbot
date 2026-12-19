@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from qbot.db import Database
 from qbot.deps import ClockDep, SettingsDep, get_database
+from qbot.lists.items import ListItem, PlainItem
 from qbot.notes.files import MAX_BYTES, plain_name, type_problem
 from qbot.notes.store import Attachment, Note, NoteError, Notes
 
@@ -41,6 +42,25 @@ class AttachmentView(BaseModel):
     caption: str
 
 
+class ListItemView(BaseModel):
+    """A List's plain item. `addedByQbot`: the agent added it in a Task (its words may come
+    from mail or a web page), until the Owner edits it."""
+
+    id: str
+    text: str
+    done: bool
+    addedByQbot: bool
+
+
+class ListEntryView(BaseModel):
+    """A List's `key: value` entry."""
+
+    id: str
+    key: str
+    value: str
+    addedByQbot: bool
+
+
 class NoteView(BaseModel):
     id: str
     title: str
@@ -48,6 +68,8 @@ class NoteView(BaseModel):
     createdAt: str
     updatedAt: str
     attachments: list[AttachmentView]
+    items: list[ListItemView | ListEntryView] | None
+    """A List's items, in their order (qbot#10); null for a Note that isn't a List."""
 
 
 class NotePage(BaseModel):
@@ -66,6 +88,13 @@ def _attachment_view(attachment: Attachment) -> AttachmentView:
     )
 
 
+def _item_view(item: ListItem) -> ListItemView | ListEntryView:
+    by_qbot = item.by == "agent"
+    if isinstance(item, PlainItem):
+        return ListItemView(id=item.id, text=item.text, done=item.done, addedByQbot=by_qbot)
+    return ListEntryView(id=item.id, key=item.key, value=item.value, addedByQbot=by_qbot)
+
+
 def note_view(note: Note) -> NoteView:
     return NoteView(
         id=note.id,
@@ -74,6 +103,7 @@ def note_view(note: Note) -> NoteView:
         createdAt=note.created_at,
         updatedAt=note.updated_at,
         attachments=[_attachment_view(a) for a in note.attachments],
+        items=None if note.items is None else [_item_view(i) for i in note.items],
     )
 
 
