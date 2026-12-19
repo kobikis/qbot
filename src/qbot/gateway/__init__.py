@@ -5,7 +5,9 @@ It serves, to a caller with a running Task's key:
 - `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
 - `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
-  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`).
+  for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`);
+- `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
+  every run (`qbot.facts.prompt`).
 It refuses everything else: other paths, callers without a key, other host names, browsers.
 
 `Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
@@ -29,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.facts.prompt import facts_prompt
 from qbot.gateway import checkpoints
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
@@ -162,6 +165,7 @@ class Gateway:
         app.post("/checkpoints/writes")(self._checkpoint_writes)
         app.post("/tools/list")(self._tools_list)
         app.post("/tools/call")(self._tools_call)
+        app.post("/facts")(self._facts)
         return app
 
     async def _guard(
@@ -229,6 +233,13 @@ class Gateway:
         with self.database.connect() as db:
             checkpoints.put_writes(db, request.state.grant.thread_id, body)
         return {}
+
+    # --- The Owner's Facts: not a private read (ADR-0004), they are the Owner's own words ---
+
+    async def _facts(self, request: Request) -> dict[str, str]:
+        await _parsed(request, _Empty, limit=1024)
+        with self.database.connect() as db:
+            return {"prompt": facts_prompt(db)}
 
     # --- qbot's tools ---
 
