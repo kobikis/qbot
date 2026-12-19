@@ -22,3 +22,11 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 - The private-read middleware (ADR-0004) is added to every Subagent, and deepagents' default general-purpose Subagent is replaced, because Subagents don't inherit the main agent's middleware.
 
 Why: deepagents saves writing a loop, planning, Subagents and approvals, but it treats prompt injection as out of scope and is 0.x beta with frequent releases. The research is in `docs/design/2026-12-19-split/deepagents.md`.
+
+## Amendment (qbot#8): how an approval is enforced
+
+`interrupt_on` pauses the agent; it doesn't by itself stop an untrusted agent. So:
+- a gateway tool marked for approval (`GatewayTool.proposal`) is listed to the agent with `approval: true`, and the agent puts it in `interrupt_on` with only `approve` and `reject` (no edits, no answering for the tool). deepagents' own HumanInTheLoopMiddleware pauses before each call, in batched mode;
+- the agent reports the paused calls; the app checks each against the tool's strict input and words it with the tool's `describe` as a Proposal in the Inbox. A call it can't put to the Owner (no such tool, bad arguments, more than 5 Proposals in one Task) is rejected with words for the model and never shown;
+- Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
+- **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once.** An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.

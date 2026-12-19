@@ -11,6 +11,9 @@ test("while qbot's agent is down a question waits, the banner says why, then it 
 
   const task = page.getByRole("listitem", { name: question });
   await expect(task.getByTestId("task-status")).toHaveText(/^Waiting \(\d+s\)$/);
+  // The question started a Conversation, which the chat's address now opens.
+  await expect(page).toHaveURL(/\?chat=/);
+  const conversation = page.url();
   await expect(task.getByTestId("task-notice")).toHaveText("qbot's agent is restarting; I'll answer as soon as it's back.");
 
   // A page that needs no model still works, and the banner says what's wrong.
@@ -20,7 +23,7 @@ test("while qbot's agent is down a question waits, the banner says why, then it 
   await expect(banner).toContainText("1 Task waits until it's back.");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 
-  await page.goto("/chat");
+  await page.goto(conversation);
   const again = page.getByRole("listitem", { name: question });
   await expect(again.getByTestId("task-status")).toHaveText(/^Done in \d+s$/, { timeout: 20_000 });
   await expect(again.getByTestId("task-answer")).toContainText("A scripted answer");

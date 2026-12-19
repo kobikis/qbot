@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 
 // Conversations, on the in-process fake model (tests/e2e_app.py), whose answer to a follow-up
-// names the earlier turns that reached it.
+// names the earlier turns that reached it. "(slow)" makes the first one take a few seconds.
 test("a follow-up reaches the model with the earlier turn; New chat starts another; a past conversation reopens", async ({ page }) => {
   const run = `${test.info().workerIndex}-${Date.now()}`;
-  const first = `Which questionnaire? ${run}`;
+  const first = `Which questionnaire? (slow) ${run}`;
   const followUp = `The audit one ${run}`;
   await page.goto("/chat");
   const ask = page.getByRole("textbox", { name: "Ask qbot" });
@@ -23,7 +23,7 @@ test("a follow-up reaches the model with the earlier turn; New chat starts anoth
   await expect(queued.getByTestId("task-status")).toHaveText(/^Waiting \(\d+s\)$/);
   await expect(queued.getByTestId("task-notice")).toHaveText("Queued: I'll take this once I've answered the last one.");
 
-  await expect(page.getByRole("listitem", { name: first }).getByTestId("task-status")).toHaveText(/^Done in \d+s$/, { timeout: 15_000 });
+  await expect(page.getByRole("listitem", { name: first }).getByTestId("task-status")).toHaveText(/^Done in \d+s$/, { timeout: 20_000 });
   const answer = queued.getByTestId("task-answer");
   await expect(answer).toContainText(`You asked: ${followUp}`, { timeout: 15_000 });
   await expect(answer).toContainText(`Earlier in this conversation (1 turn): ${first}`);

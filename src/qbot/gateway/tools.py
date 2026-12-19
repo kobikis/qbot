@@ -38,6 +38,22 @@ arguments after it already ran (qbot#6). Make a write idempotent, or check for w
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
 call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
 that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
+
+**A tool that needs the Owner's approval** (a Proposal kind: a Fact, a List value change, a
+Skill…) also gets `proposal=ProposalKind(id=, label=, describe=)`:
+
+    def _describe(ctx: ToolContext, args: ProposeFact) -> ProposalText:
+        return ProposalText(title="Remember a Fact", detail=args.text)   # exactly what would happen
+
+    GatewayTool(name="propose_fact", ..., run=_add_fact,
+                proposal=ProposalKind(id="fact", label="Fact", describe=_describe))
+
+The agent then pauses before each call to it (deepagents' `interrupt_on`, ADR-0003), the app puts
+a Proposal in the Inbox with `describe`'s words (plain text), and `run` runs only when the Owner
+approves, once: the gateway refuses any call to it that doesn't match an approved Proposal of
+the same thread, so an agent that skips the pause gets nowhere. `describe` may raise
+`NotProposable(reason)` (no such List, say): the model is told why and nothing reaches the Inbox.
+Tools may share a kind (one label per kind id). See `qbot.inbox`.
 """
 
 import importlib
@@ -51,7 +67,7 @@ from importlib.util import find_spec
 from types import ModuleType
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from qbot.deps import Clock
 
@@ -59,6 +75,15 @@ TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 MAX_CALLS_LIMIT = 100
 DEFAULT_MAX_RESULT_CHARS = 20_000
 MAX_DESCRIPTION = 2000
+
+
+def validation_words(error: ValidationError) -> str:
+    """What was wrong, by field, never repeating the value sent."""
+    parts = [
+        f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg']}"
+        for e in error.errors(include_input=False, include_url=False)[:5]
+    ]
+    return "Those arguments don't fit: " + "; ".join(parts) + "."
 
 
 class ToolInput(BaseModel):
@@ -93,6 +118,38 @@ class ToolContext:
 type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
 
 
+@dataclass(frozen=True)
+class ProposalText:
+    """What the Owner sees in the Inbox: a one-line title and exactly what would happen, as plain
+    text (the app cuts both: 120 characters for the title, 4000 for the detail)."""
+
+    title: str
+    detail: str
+
+
+class NotProposable(Exception):
+    """`describe` can't put this call to the Owner. The reason goes to the model, in words."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+type ProposalDescribe[I] = Callable[[ToolContext, I], ProposalText]
+
+PROPOSAL_KIND_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+@dataclass(frozen=True)
+class ProposalKind[I: ToolInput]:
+    """Marks a gateway tool for approval. `id` names the kind (the Inbox filters by it), `label`
+    is its name in the Inbox ("Fact"), `describe` words one call for the Owner."""
+
+    id: str
+    label: str
+    describe: ProposalDescribe[I]
+
+
 class ToolDefinitionError(Exception):
     """A gateway tool is defined unsafely. qbot doesn't start."""
 
@@ -106,6 +163,7 @@ class GatewayTool[I: ToolInput]:
     run: ToolRun[I]
     max_calls_per_task: int
     max_result_chars: int = DEFAULT_MAX_RESULT_CHARS
+    proposal: ProposalKind[I] | None = None
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -120,19 +178,39 @@ class GatewayTool[I: ToolInput]:
             raise ToolDefinitionError(f"{self.name}: max_calls_per_task is 1 to {MAX_CALLS_LIMIT}.")
         if not 1 <= len(self.description) <= MAX_DESCRIPTION or not self.step.strip():
             raise ToolDefinitionError(f"{self.name}: it needs a description and a step.")
+        if self.proposal is not None and (
+            not PROPOSAL_KIND_ID.match(self.proposal.id) or not self.proposal.label.strip()
+        ):
+            raise ToolDefinitionError(
+                f"{self.name}: its proposal kind needs a snake_case id and a label."
+            )
         object.__setattr__(self, "parameters", self.input.model_json_schema())
 
     def spec(self) -> dict[str, Any]:
-        """How the agent sees it (`/tools/list`)."""
-        return {"name": self.name, "description": self.description, "parameters": self.parameters}
+        """How the agent sees it (`/tools/list`). `approval` tells the agent to pause before each
+        call (`interrupt_on`); the gateway enforces it whatever the agent does."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.parameters,
+            "approval": self.proposal is not None,
+        }
 
 
 class ToolRegistry:
     def __init__(self, tools: Iterable[GatewayTool[Any]] = ()) -> None:
         self._tools: dict[str, GatewayTool[Any]] = {}
+        labels: dict[str, str] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ToolDefinitionError(f"Two gateway tools are named {tool.name}.")
+            if tool.proposal is not None:
+                label = labels.setdefault(tool.proposal.id, tool.proposal.label)
+                if label != tool.proposal.label:
+                    raise ToolDefinitionError(
+                        f"Proposal kind {tool.proposal.id} has two labels: {label}, "
+                        f"{tool.proposal.label}."
+                    )
             self._tools[tool.name] = tool
 
     def get(self, name: str) -> GatewayTool[Any] | None:

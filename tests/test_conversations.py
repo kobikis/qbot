@@ -14,9 +14,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import BaseMessage, HumanMessage
 
+import support.approval_area
 from qbot.agent.protocol import TaskRequest
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
+from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
 from qbot.tasks.prompt import system_prompt
 from qbot.tasks.runner import InProcessAgentRunner
@@ -55,7 +57,7 @@ def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] not in {"working", "queued"}:
+        if view["status"] not in {"working", "queued", "waiting"}:
             return view
         time.sleep(0.02)
     raise AssertionError("The Task didn't end.")
@@ -363,3 +365,56 @@ def test_while_the_agent_is_down_a_follow_up_waits_behind_its_conversations_task
         "Answer to And the hotel",
     ]
     assert any("Answer to Find my flight" in m.text for m in script.seen[-1])
+
+
+class _AsksFirst:
+    """An agent that, asked to "Tell Dana…", first proposes sending her a message (its Task waits
+    for the Owner), and answers once decided; it answers anything else at once."""
+
+    def __init__(self) -> None:
+        self.requests: list[TaskRequest] = []
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        self.requests.append(request)
+        if request.text.startswith("Tell Dana") and request.decisions is None:
+            call = {"tool": "send_message", "arguments": {"to": "Dana", "text": "Running late."}}
+            yield json.dumps(
+                {"type": "paused", "interrupts": [{"id": "interrupt-1", "actions": [call]}]}
+            )
+            return
+        yield json.dumps({"type": "answer", "text": f"Answer to {request.text}"})
+
+
+def test_a_follow_up_waits_while_its_conversations_task_waits_for_the_owner(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    # The rule for a Proposal still waiting in a Conversation's thread: no new Task starts in
+    # that thread until the Owner decides it and its Task ends; the follow-up queues behind it.
+    agent = _AsksFirst()
+    with local_client(
+        settings, agent_runner=lambda _: agent, gateway_tools=discover_tools(support.approval_area)
+    ) as client:
+        register_owner(client, authenticator)
+        first = _ask(client, "Tell Dana I'm running late")
+        _wait_until(lambda: client.get(f"/api/tasks/{first['id']}").json()["status"] == "waiting")
+
+        follow_up = _ask(client, "And Sam too", first["conversationId"])
+        assert (follow_up["status"], follow_up["notice"]) == ("queued", QUEUED)
+        assert [r.text for r in agent.requests] == ["Tell Dana I'm running late"]
+
+        [proposal] = client.get("/api/inbox").json()["proposals"]
+        # The Inbox links a Proposal to its Task's Conversation.
+        assert proposal["conversationId"] == first["conversationId"]
+        assert client.post(f"/api/inbox/{proposal['id']}/approve").status_code == 200
+        done = [_ended(client, task["id"]) for task in (first, follow_up)]
+
+    assert [task["answer"] for task in done] == [
+        "Answer to Tell Dana I'm running late",
+        "Answer to And Sam too",
+    ]
+    assert [(r.text, r.decisions is not None) for r in agent.requests] == [
+        ("Tell Dana I'm running late", False),
+        ("Tell Dana I'm running late", True),
+        ("And Sam too", False),
+    ]
+    assert len({r.thread_id for r in agent.requests}) == 1

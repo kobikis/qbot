@@ -33,10 +33,22 @@ class ModelChoice(_Strict):
     name: str
 
 
+class Decision(_Strict):
+    """The Owner's answer to one paused tool call (deepagents' HITL decision). A reject carries
+    the words the model gets in place of the tool's result."""
+
+    type: Literal["approve", "reject"]
+    message: str | None = None
+
+
 class TaskRequest(_Strict):
-    """One Task, as the agent receives it on stdin. `resume` is set when the agent ran this Task
-    before and stopped under it: it carries on from the thread's last checkpoint instead of
-    asking `text` again."""
+    """One Task, as the agent receives it on stdin.
+
+    `resume` is set when the agent ran this Task before and stopped under it: it carries on from
+    the thread's last checkpoint instead of asking `text` again. With `decisions`, the Task's
+    thread is paused for the Owner (a `paused` event) and this run continues it: for each
+    interrupt id, the decisions on its tool calls, in their order.
+    """
 
     task_id: str
     thread_id: str
@@ -44,6 +56,7 @@ class TaskRequest(_Strict):
     system_prompt: str
     model: ModelChoice
     key: str = Field(repr=False)
+    decisions: dict[str, list[Decision]] | None = None
     resume: bool = False
     # Whether an earlier Task of the Conversation read something private (ADR-0004): the
     # Task starts as having read it.
@@ -86,6 +99,27 @@ class FailedEvent(_Strict):
     reason: str
 
 
+class PausedAction(_Strict):
+    """A tool call waiting for the Owner, as the model made it."""
+
+    tool: str
+    arguments: dict[str, object]
+
+
+class PausedInterrupt(_Strict):
+    id: str
+    actions: list[PausedAction]
+
+
+class PausedEvent(_Strict):
+    """The run stopped before tool calls marked for approval (`interrupt_on`). The last event of
+    a run that paused; the app resumes the thread once the Owner decides
+    (`TaskRequest.decisions`)."""
+
+    type: Literal["paused"] = "paused"
+    interrupts: list[PausedInterrupt]
+
+
 AgentEvent = Annotated[
-    StepEvent | PlanEvent | AnswerEvent | FailedEvent, Field(discriminator="type")
+    StepEvent | PlanEvent | AnswerEvent | FailedEvent | PausedEvent, Field(discriminator="type")
 ]

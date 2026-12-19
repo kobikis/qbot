@@ -17,6 +17,12 @@ export interface Conversations {
   readonly conversations: readonly ConversationSummary[];
 }
 
+/** Where a Conversation opens in the Chat page; without one (a Task from before Conversations),
+ * a new chat. */
+export function chatHref(conversationId: string | null): string {
+  return conversationId === null ? "/chat" : `/chat?chat=${encodeURIComponent(conversationId)}`;
+}
+
 /** The API path of the open Conversation's Tasks. */
 export function tasksPath(open: string): string {
   return `/api/tasks?conversation=${encodeURIComponent(open)}`;
