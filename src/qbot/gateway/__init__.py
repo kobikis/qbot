@@ -286,7 +286,6 @@ class Gateway:
         ]
         return {"content": content}
 
-
     # --- The Owner's Skills ---
 
     def _skills_root(self) -> Path:
