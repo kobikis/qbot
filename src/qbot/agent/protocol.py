@@ -78,6 +78,9 @@ class TaskRequest(_Strict):
     # Whether an earlier Task of the Conversation read something private (ADR-0004): the
     # Task starts as having read it.
     read_private: bool = False
+    # The model's context, in tokens, as deepagents' summarisation should count it. Missing,
+    # the model's own profile (or deepagents' fallback) decides.
+    context_tokens: Annotated[int, Field(ge=1_000, le=10_000_000)] | None = None
 
 
 class StepEvent(_Strict):

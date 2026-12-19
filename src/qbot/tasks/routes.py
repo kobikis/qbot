@@ -1,16 +1,17 @@
-"""The Chat page's API: ask, list the latest Tasks, and follow one live over SSE."""
+"""The Chat page's API: ask (in a Conversation, or starting one), list a Conversation's Tasks or
+the latest ones, and follow one live over SSE."""
 
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.tasks.files import SentFile, message_files
-from qbot.tasks.service import TaskService, TaskView
+from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 
 router = APIRouter(prefix="/tasks")
 
@@ -26,8 +27,13 @@ def get_tasks(request: Request) -> TaskService:
 TasksDep = Annotated[TaskService, Depends(get_tasks)]
 
 
+ConversationId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
 class Ask(BaseModel):
     text: Annotated[str, Field(max_length=MAX_QUESTION)]
+    # The Conversation it follows on from; missing, it starts a new one.
+    conversation: ConversationId | None = None
     # Attachments on the message: they reach this Task only (qbot.tasks.files).
     files: list[SentFile] = Field(default_factory=list[SentFile], max_length=100)
 
@@ -43,6 +49,8 @@ class CommandReply(BaseModel):
 async def ask(
     body: Ask, tasks: TasksDep, request: Request, response: Response
 ) -> TaskView | CommandReply:
+    """Answers a chat command itself (200, no Task); otherwise starts a Task, in the named
+    Conversation or a new one, or queues it behind the Conversation's Task at work."""
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
@@ -56,12 +64,27 @@ async def ask(
     if command is not None:
         response.status_code = 200
         return CommandReply(reply=command.text, open=command.open)
-    return tasks.start(text, files=files)
+    try:
+        return tasks.start(text, conversation_id=body.conversation, files=files)
+    except UnknownConversation as unknown:
+        raise HTTPException(status_code=404, detail=str(unknown)) from None
 
 
 @router.get("")
-def latest(tasks: TasksDep) -> list[TaskView]:
-    return tasks.recent()
+def latest(
+    tasks: TasksDep,
+    conversation: Annotated[
+        str | None, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    ] = None,
+) -> list[TaskView]:
+    """The latest Tasks, oldest first; with `conversation`, that Conversation's, waiting ones
+    too, in the order they were sent."""
+    if conversation is None:
+        return tasks.recent()
+    try:
+        return tasks.conversation(conversation)
+    except UnknownConversation as unknown:
+        raise HTTPException(status_code=404, detail=str(unknown)) from None
 
 
 def existing_task(task_id: str, tasks: TasksDep) -> TaskView:

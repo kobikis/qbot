@@ -18,6 +18,8 @@ export interface Proposal {
   readonly decidedAt: string | null;
   readonly taskId: string;
   readonly taskText: string;
+  /** Its Task's Conversation, which the link opens; null for a Task from before Conversations. */
+  readonly conversationId: string | null;
 }
 
 /** The filter that shows every kind. */

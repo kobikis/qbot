@@ -48,9 +48,9 @@ test("`list …` in the web chat makes a List and a key–value List, with no Ta
   await expect(toast(page, `Deleted phones-${run}.`)).toBeVisible();
   await expect(page.getByRole("article", { name: `phones-${run}` })).toHaveCount(0);
 
-  // None of it reached the model.
-  await page.goto("/chat");
-  await expect(page.getByRole("listitem").filter({ hasText: run })).toHaveCount(0);
+  // None of it reached the model: no Conversation was started.
+  const past = (await (await page.request.get("/api/conversations")).json()) as { conversations: { title: string }[] };
+  expect(past.conversations.filter((c) => c.title.includes(run))).toEqual([]);
 });
 
 test("the Owner makes a List on the Notes page, adds items and an entry, ticks one, edits a value, clears done and finds it by a key", async ({ page }) => {
@@ -126,9 +126,10 @@ test("qbot adds items to Lists, says so under its answer, and a changed value wa
   await expect(waiting.getByText("List value", { exact: true })).toBeVisible();
   await expect(waiting.getByText(`Change bub from 1234 to 0521112233 in ${phones}?`)).toBeVisible();
   await waiting.getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: phones }).getByRole("status")).toHaveText(/^Approved /);
+  const approved = page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: phones });
+  await expect(approved.getByRole("status")).toHaveText(/^Approved /);
 
-  await page.goto("/chat");
+  await approved.getByRole("link", { name: change }).click();
   const decided = page.getByRole("listitem", { name: change });
   await expect(decided.getByTestId("task-status")).toHaveText(/^Done in /, { timeout: 15_000 });
   await expect(decided.getByRole("list", { name: "What qbot did" })).toHaveText(`Changed bub from 1234 to 0521112233 in ${phones}.`);

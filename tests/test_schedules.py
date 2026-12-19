@@ -162,8 +162,10 @@ class TestSchedulesMadeOnTheSchedulesPage:
 
         [one, two] = qbot.model.requests
         assert (one.task_id, two.task_id) == (first["id"], second["id"])
-        assert one.thread_id == one.task_id
-        assert two.thread_id == two.task_id
+        # Each run starts a Conversation of its own (#7), whose id is its thread.
+        assert one.thread_id == first["conversationId"]
+        assert two.thread_id == second["conversationId"]
+        assert one.thread_id != two.thread_id
 
     def test_run_weekly_on_the_given_days_and_monthly_on_a_date(self, qbot: Qbot) -> None:
         weekly = qbot.create(rule={"kind": "weekly", "days": ["sat", "mon"], "time": "08:00"})

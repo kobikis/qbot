@@ -105,7 +105,8 @@ test("qbot proposes a Fact; Remember in the Inbox keeps it", async ({ page }) =>
   const decided = page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: words });
   await expect(decided.getByRole("status")).toHaveText(/^Approved /);
 
-  await page.goto("/chat");
+  // The link opens the Task's Conversation in the chat.
+  await decided.getByRole("link", { name: question }).click();
   await expect(task.getByTestId("task-status")).toHaveText(/^Done in /, { timeout: 15_000 });
   await expect(task.getByTestId("task-answer")).toHaveText("Approved: Remembered as fact 1.");
   await expect(task.getByRole("list", { name: "What qbot did" })).toHaveText(`Remembered fact 1: ${words}`);

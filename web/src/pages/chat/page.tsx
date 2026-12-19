@@ -1,6 +1,6 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, MessageSquarePlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { conversationDetail, tasksPath, type Conversations } from "./conversations";
 import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
 import { inProgress, statusLine } from "./progress";
@@ -15,7 +16,7 @@ import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./sk
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
-/** Follows a working Task over SSE until it ends, calling `onTask` with each new view of it. */
+/** Follows a working or waiting Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
   const source = new EventSource(`/api/tasks/${encodeURIComponent(id)}/events`);
   source.addEventListener("task", (event) => {
@@ -43,7 +44,10 @@ function useNow(on: boolean): number {
 }
 
 export default function ChatPage() {
+  const [params, setParams] = useSearchParams();
+  const open = params.get("chat") ?? undefined;
   const [tasks, setTasks] = useState<readonly Task[]>();
+  const [past, setPast] = useState<Conversations>();
   const [loadError, setLoadError] = useState<string>();
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -57,17 +61,32 @@ export default function ChatPage() {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
   }, []);
 
+  const loadPast = useCallback(() => {
+    api<Conversations>("/api/conversations").then(setPast, () => undefined);
+  }, []);
+
+  useEffect(loadPast, [loadPast]);
+
+  // The open Conversation's Tasks; none open is a new chat, empty until its first message.
   useEffect(() => {
-    api<Task[]>("/api/tasks").then(
-      (loaded) => setTasks(loaded),
-      (caught: unknown) => setLoadError(problem(caught)),
-    );
+    let current = true;
+    setLoadError(undefined);
+    if (open === undefined) {
+      setTasks([]);
+    } else {
+      setTasks((shown) => (shown?.length !== 0 && shown?.every((task) => task.conversationId === open) ? shown : undefined));
+      api<Task[]>(tasksPath(open)).then(
+        (loaded) => current && setTasks(loaded),
+        (caught: unknown) => current && setLoadError(problem(caught)),
+      );
+    }
     const streams = followed.current;
     return () => {
+      current = false;
       for (const stop of streams.values()) stop();
       streams.clear();
     };
-  }, []);
+  }, [open]);
 
   // Follow each working or waiting Task once; a Task that ended needs no stream.
   useEffect(() => {
@@ -84,6 +103,9 @@ export default function ChatPage() {
   const working = (tasks ?? []).some(inProgress);
   const now = useNow(working);
 
+  function openChat(id: string | undefined) {
+    setParams(id === undefined ? {} : { chat: id });
+  }
   // Save as skill and the Skill offers under answers: read again whenever another Task ends.
   const [skillChat, setSkillChat] = useState<SkillChat>();
   const loaded = tasks !== undefined;
@@ -95,13 +117,21 @@ export default function ChatPage() {
     if (loaded) loadSkillChat();
   }, [loaded, ended, loadSkillChat]);
 
+  // A Task just started: shown in the open chat, or, from another Conversation (a Skill's
+  // drafting Task is one of its own), opened in its own.
   const started = useCallback(
     (task: Task) => {
-      setTasks((current) => [...(current ?? []), task]);
+      if (open !== undefined && task.conversationId !== null && task.conversationId !== open) {
+        setParams({ chat: task.conversationId });
+      } else {
+        setTasks((current) => [...(current ?? []), task]);
+        if (open === undefined && task.conversationId !== null) setParams({ chat: task.conversationId });
+      }
       loadSkillChat();
+      loadPast();
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     },
-    [loadSkillChat],
+    [open, setParams, loadSkillChat, loadPast],
   );
 
   async function ask(event?: FormEvent) {
@@ -110,7 +140,7 @@ export default function ChatPage() {
     setSending(true);
     setError(undefined);
     try {
-      const body = files.length > 0 ? { text, files: await sentFiles(files) } : { text };
+      const body = files.length > 0 ? { text, conversation: open, files: await sentFiles(files) } : { text, conversation: open };
       const sent = await api<Task | CommandReply>("/api/tasks", { body });
       setText("");
       setFiles([]);
@@ -120,8 +150,7 @@ export default function ChatPage() {
         if (sent.open !== null) void navigate(sent.open);
         return;
       }
-      setTasks((current) => [...(current ?? []), sent]);
-      requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+      started(sent);
     } catch (caught) {
       setError(problem(caught));
     } finally {
@@ -137,8 +166,18 @@ export default function ChatPage() {
   }
 
   return (
-    <Page title="Chat" summary="Ask qbot something">
+    <Page
+      title="Chat"
+      summary="Ask qbot something"
+      actions={
+        <Button variant="outline" size="sm" onClick={() => openChat(undefined)} disabled={open === undefined}>
+          <MessageSquarePlus aria-hidden />
+          New chat
+        </Button>
+      }
+    >
       <section aria-label="Chat" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
+        {past !== undefined && past.count > 0 && <PastConversations past={past} open={open} onOpen={openChat} />}
         <div className="flex-1">
           {loadError !== undefined && (
             <p role="alert" className="m-0 text-sm text-failed">
@@ -148,7 +187,7 @@ export default function ChatPage() {
           {tasks !== undefined &&
             (tasks.length === 0 ? (
               <p className="m-0 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-                No Tasks yet. Ask qbot something below.
+                A new chat. Ask qbot something below; a follow-up sees the earlier turns.
               </p>
             ) : (
               <ol aria-label="Tasks" className="m-0 flex list-none flex-col gap-3 p-0">
@@ -191,6 +230,34 @@ export default function ChatPage() {
         <div ref={end} aria-hidden />
       </section>
     </Page>
+  );
+}
+
+/** "Past conversations (n)": folded, it opens to the latest active ones; each opens its chat. */
+function PastConversations({ past, open, onOpen }: { past: Conversations; open: string | undefined; onOpen: (id: string) => void }) {
+  const fold = useRef<HTMLDetailsElement>(null);
+  return (
+    <details ref={fold} className="mb-4 text-sm">
+      <summary className="cursor-pointer py-1 text-muted-foreground select-none">Past conversations ({past.count})</summary>
+      <ul aria-label="Past conversations" className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
+        {past.conversations.map((conversation) => (
+          <li key={conversation.id}>
+            <button
+              type="button"
+              aria-current={conversation.id === open ? "true" : undefined}
+              onClick={() => {
+                if (fold.current !== null) fold.current.open = false;
+                onOpen(conversation.id);
+              }}
+              className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent aria-[current=true]:bg-accent"
+            >
+              <span className="truncate">{conversation.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

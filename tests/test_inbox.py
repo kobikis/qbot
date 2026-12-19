@@ -310,7 +310,8 @@ def test_an_approved_call_runs_once_and_only_as_approved(
     _until(client, task["id"], "done")  # its resumed run answered without calling it
 
     gateway = _app(client).state.gateway
-    with agent_client(gateway, gateway.open("later", task["id"], MODEL)) as agent:
+    # A later Task on the same thread (its Conversation's): the approval still runs only once.
+    with agent_client(gateway, gateway.open("later", task["conversationId"], MODEL)) as agent:
         other = _call(agent, text="Not coming at all.")
         first = _call(agent)
         second = _call(agent)

@@ -3,6 +3,8 @@
 It decides from the conversation, not from a script position, so it behaves the same when the
 paused thread resumes in a new run (as after Approve, or after a restart): with no tool result
 yet it makes `calls`; once a tool result is back it answers "Approved: …" or "Rejected: …".
+Only this turn counts (the messages after the Owner's last one): a Conversation's thread also
+holds its earlier Tasks' tool results.
 """
 
 from collections.abc import Sequence
@@ -10,7 +12,7 @@ from typing import Any, override
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 
@@ -39,7 +41,8 @@ class ProposingChatModel(BaseChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        results = [m for m in messages if isinstance(m, ToolMessage)]
+        asked = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+        results = [m for m in messages[asked + 1 :] if isinstance(m, ToolMessage)]
         if not results:
             message = AIMessage(content="", tool_calls=self.calls)  # pyright: ignore[reportArgumentType]
         else:

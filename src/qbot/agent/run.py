@@ -121,6 +121,14 @@ def answer_text(message: AIMessage) -> str:
     return "".join(parts).strip()
 
 
+def fit_context(model: BaseChatModel, context_tokens: int | None) -> None:
+    """Tells deepagents the model's context, as the app counts it (`TaskRequest.context_tokens`).
+    Its summarisation then works from it: once a call would pass 85% of it, the older turns of
+    the Conversation are summarised, keeping the latest 10% as they were."""
+    if context_tokens is not None:
+        model.profile = {**(model.profile or {}), "max_input_tokens": context_tokens}
+
+
 def _plan(todos: Any) -> PlanEvent | None:
     if not isinstance(todos, list):
         return None
@@ -192,6 +200,7 @@ async def run_task(
     request: TaskRequest, *, gateway: GatewayClient, model: BaseChatModel, emit: Emit
 ) -> None:
     try:
+        fit_context(model, request.context_tokens)
         found = await gateway_tools(gateway)
         skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
         backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})

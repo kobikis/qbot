@@ -101,6 +101,25 @@ def test_the_app_migrates_its_database_on_start(tmp_path: Path) -> None:
     assert len(applied) == len(set(applied))
 
 
+def test_a_read_then_a_write_waits_for_another_writer_instead_of_failing(tmp_path: Path) -> None:
+    # A request checks the session, then writes, while a running Task commits in between: the
+    # request must wait its turn, not fail with "database is locked".
+    database = Database(tmp_path / "qbot.db", migrations=_migrations(tmp_path / "m", {}))
+    database.migrate()
+    with database.connect() as db:
+        db.execute("CREATE TABLE counter (n INTEGER)")
+        db.execute("INSERT INTO counter VALUES (0)")
+
+    with database.connect() as db:
+        db.execute("SELECT n FROM counter").fetchone()
+        with database.connect() as task:
+            task.execute("UPDATE counter SET n = n + 1")
+        db.execute("UPDATE counter SET n = n + 10")
+
+    with database.connect() as db:
+        assert db.execute("SELECT n FROM counter").fetchone()[0] == 11
+
+
 def test_a_write_transaction_holds_the_write_lock_from_its_start(tmp_path: Path) -> None:
     # So a read and then a write in it can't fail because someone else wrote in between.
     database = Database(tmp_path / "qbot.db", migrations=tmp_path / "none")

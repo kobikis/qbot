@@ -19,11 +19,20 @@ as it comes, keeps it in the database, and tells whoever watches (the Chat page,
 `after_decision` starts (or queues) the next run once they are all decided, with the decisions
 (`TaskRequest.decisions`). A waiting Task survives a restart: its thread is checkpointed in the
 app's database, and `recover_unfinished` leaves it alone.
+
+**Conversations** (qbot#7): every Task belongs to one (`qbot.conversations`), whose id is the
+agent's thread, so a follow-up sees the earlier turns. A message sent while a Task of its
+Conversation is working (or waiting for the agent) waits in `queued_tasks` ("queued", with the
+`QUEUED` words) and becomes a Task, with the same id, once that Task has ended: so a Conversation
+has at most one Task at work, and its messages run in the order they were sent. A Conversation
+also remembers whether any of its Tasks read something private (ADR-0004); its next Task starts
+so.
 """
 
 import asyncio
 import json
 import logging
+import sqlite3
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -41,6 +50,7 @@ from qbot.agent.protocol import (
     StepEvent,
     TaskRequest,
 )
+from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway import Gateway
@@ -50,6 +60,7 @@ from qbot.inbox import store as inbox
 from qbot.model.catalog import dollars
 from qbot.model.task import ModelUnavailable, TaskModel, dump_task_model, load_task_model
 from qbot.tasks import events
+from qbot.tasks.context import context_tokens
 from qbot.tasks.ended import task_ended
 from qbot.tasks.prompt import area_prompt_parts, system_prompt
 from qbot.tasks.runner import AgentRunner, AgentUnavailable, PreparedRunner
@@ -59,11 +70,17 @@ log = logging.getLogger("qbot.tasks")
 NO_ANSWER = "qbot's agent stopped without an answer. Ask again."
 WAITING = "qbot's agent is restarting; I'll answer as soon as it's back."
 STOPPED_TWICE = "Couldn't finish: qbot's agent stopped twice. Ask again."
+QUEUED = "Queued: I'll take this once I've answered the last one."
+UNKNOWN_CONVERSATION = "That conversation isn't there any more: start a new chat."
 # How often the app asks whether the agent can start again, while it can't.
 RETRY_EVERY = 5.0
 
 Status = Literal["queued", "working", "waiting", "done", "failed"]
 AgentState = Literal["up", "restarting", "down"]
+
+
+class UnknownConversation(LookupError):
+    """The message names a Conversation qbot doesn't have."""
 
 
 class TaskModels(Protocol):
@@ -103,6 +120,7 @@ class TaskCost(BaseModel):
 
 class TaskView(BaseModel):
     id: str
+    conversationId: str | None
     text: str
     status: Status
     notice: str | None
@@ -129,8 +147,9 @@ class AgentStatus(BaseModel):
 
 
 _VIEW_SQL = (
-    "SELECT t.rowid AS seq, t.*, COALESCE(r.waiting, 0) AS waiting "
-    "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id"
+    "SELECT t.rowid AS seq, t.*, COALESCE(r.waiting, 0) AS waiting, c.conversation_id "
+    "FROM tasks t LEFT JOIN task_agent_runs r ON r.task_id = t.id "
+    "LEFT JOIN conversation_tasks c ON c.task_id = t.id"
 )
 
 
@@ -139,6 +158,7 @@ def _view(row: Any) -> TaskView:
     queued = row["status"] == "working" and not paused and bool(row["waiting"])
     return TaskView(
         id=row["id"],
+        conversationId=row["conversation_id"],
         text=row["text"],
         status="waiting" if paused else "queued" if queued else row["status"],
         notice=WAITING if queued else None,
@@ -152,6 +172,27 @@ def _view(row: Any) -> TaskView:
         lines=json.loads(row["lines"]),
         model=row["model"],
         cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
+    )
+
+
+def _queued_view(queued: conversations.Queued) -> TaskView:
+    """A message waiting for its Conversation's Task: a Task not started, sent at `startedAt`."""
+    return TaskView(
+        id=queued.id,
+        conversationId=queued.conversation_id,
+        text=queued.text,
+        status="queued",
+        notice=QUEUED,
+        startedAt=queued.queued_at,
+        endedAt=None,
+        answer=None,
+        failure=None,
+        steps=[],
+        stepCount=0,
+        plan=[],
+        lines=[],
+        model=None,
+        cost=None,
     )
 
 
@@ -202,6 +243,7 @@ class TaskService:
         self._problem: str | None = None
         self._recovery: asyncio.Task[None] | None = None
         self.retry_every = RETRY_EVERY
+        self._closing = False
 
     def recover_unfinished(self) -> None:
         """At start, for the Tasks the last run of the app left working: one that was running
@@ -237,31 +279,69 @@ class TaskService:
         """Once the app runs (on the event loop): checks the agent can start, so the banner says
         so if it can't, and runs the Tasks that wait."""
         self._recover(wait_first=False)
-
-    def start(self, text: str, files: list[MessageFile] | None = None) -> TaskView:
-        """Starts a Task for `text` (call it on the event loop). Returns it, working, or queued
-        while the agent is down. `files`, the message's Attachments, go to this Task's agent only
-        and are kept in memory only, never stored: a Task resumed after qbot restarts has lost
-        them (its Conversation still names them)."""
-        task_id = uuid.uuid4().hex
-        waits = self._state != "up"
         with self._database.connect() as db:
-            db.execute(
-                "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
-                (task_id, text, timestamp(self._clock())),
-            )
-            db.execute(
-                "INSERT INTO task_agent_runs (task_id, waiting) VALUES (?, ?)",
-                (task_id, int(waits)),
-            )
+            waiting = conversations.waiting(db)
+        for conversation_id in waiting:
+            self._next(conversation_id)
+
+    def start(
+        self,
+        text: str,
+        files: list[MessageFile] | None = None,
+        *,
+        conversation_id: str | None = None,
+    ) -> TaskView:
+        """A Task for `text` (call it on the event loop), in Conversation `conversation_id`, or
+        in a new one. Returns it working, or queued: behind its Conversation's Task at work, or
+        while the agent is down. Raises `UnknownConversation`. `files`, the message's
+        Attachments, go to this Task's agent only and are kept in memory only, never stored: a
+        Task resumed after qbot restarts has lost them (its Conversation still names them), and
+        so has a message that was still queued."""
+        task_id = uuid.uuid4().hex
+        now = timestamp(self._clock())
+        with self._database.connect() as db:
+            if conversation_id is None:
+                conversation_id = conversations.create(db, text, now)
+            elif not conversations.exists(db, conversation_id):
+                raise UnknownConversation(UNKNOWN_CONVERSATION)
+            behind = conversations.busy(db, conversation_id)
+            conversations.add_task(db, conversation_id, task_id, now)
+            if behind:
+                conversations.enqueue(db, task_id, text, now)
+                launch = False
+            else:
+                launch = self._admit(db, task_id, text)
         if files:
             self._files[task_id] = files
-        if not waits:
+        if launch:
             self._launch(task_id)
         view = self.get(task_id)
         if view is None:
             raise LookupError(task_id)
         return view
+
+    def _admit(self, db: sqlite3.Connection, task_id: str, text: str) -> bool:
+        """The Task starts now (True), or waits while the agent is down."""
+        waits = self._state != "up"
+        db.execute(
+            "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
+            (task_id, text, timestamp(self._clock())),
+        )
+        db.execute(
+            "INSERT INTO task_agent_runs (task_id, waiting) VALUES (?, ?)", (task_id, int(waits))
+        )
+        return not waits
+
+    def _next(self, conversation_id: str) -> None:
+        """The Conversation's oldest waiting message becomes its Task, if there is one."""
+        with self._database.connect() as db:
+            queued = conversations.take_next(db, conversation_id)
+            launch = queued is not None and self._admit(db, queued.id, queued.text)
+        if queued is None:
+            return
+        if launch:
+            self._launch(queued.id)
+        self._notify(queued.id)
 
     def after_decision(self, task_id: str) -> bool:
         """Continues a waiting Task once none of its Proposals waits (call it on the event loop,
@@ -291,7 +371,27 @@ class TaskService:
     def get(self, task_id: str) -> TaskView | None:
         with self._database.connect() as db:
             row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
-        return None if row is None else _view(row)
+            queued = None if row is not None else conversations.queued(db, task_id)
+        if row is not None:
+            return _view(row)
+        return None if queued is None else _queued_view(queued)
+
+    def conversation(self, conversation_id: str, limit: int = 100) -> list[TaskView]:
+        """A Conversation's latest Tasks, waiting ones too, in the order they were sent.
+        Raises `UnknownConversation`."""
+        with self._database.connect() as db:
+            if not conversations.exists(db, conversation_id):
+                raise UnknownConversation(UNKNOWN_CONVERSATION)
+            ids = [
+                row["task_id"]
+                for row in db.execute(
+                    "SELECT task_id FROM conversation_tasks WHERE conversation_id = ? "
+                    "ORDER BY rowid DESC LIMIT ?",
+                    (conversation_id, limit),
+                ).fetchall()
+            ]
+        views = [self.get(task_id) for task_id in reversed(ids)]
+        return [view for view in views if view is not None]
 
     def recent(self, limit: int = 50) -> list[TaskView]:
         """The latest Tasks, oldest first, as the chat shows them."""
@@ -324,6 +424,7 @@ class TaskService:
             await changed.wait()
 
     async def aclose(self) -> None:
+        self._closing = True
         jobs = [*self._running, *([self._recovery] if self._recovery is not None else [])]
         for job in jobs:
             job.cancel()
@@ -340,6 +441,7 @@ class TaskService:
         self._notify(task_id)
 
     def _end(self, task_id: str, *, answer: str | None, failure: str | None, lines: list[str]):
+        """The Task ends, and its Conversation's next message, if any, starts."""
         status = "done" if answer is not None else "failed"
         self._calls.pop(task_id, None)
         self._files.pop(task_id, None)
@@ -349,6 +451,10 @@ class TaskService:
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
         task_ended(self._database, self._clock(), task_id, status)
+        with self._database.connect() as db:
+            conversation_id = conversations.of_task(db, task_id)
+        if conversation_id is not None and not self._closing:
+            self._next(conversation_id)
 
     def _requeue(self, task_id: str, *, ran: bool, stopped: bool, lines: list[str]) -> None:
         """Back in the queue: the agent couldn't start (`ran` False), stopped under it, or the
@@ -362,14 +468,14 @@ class TaskService:
             )
         self._notify(task_id)
 
-    def _pause(self, task_id: str, paused: PausedEvent, lines: list[str]) -> bool:
+    def _pause(self, task_id: str, thread_id: str, paused: PausedEvent, lines: list[str]) -> bool:
         """Puts the run's paused calls in the Inbox. True if any waits for the Owner (the Task
         waits), False if the app refused them all (the thread goes on at once)."""
         with self._database.connect() as db:
             waiting = inbox.open_pause(
                 db,
                 task_id=task_id,
-                thread_id=task_id,
+                thread_id=thread_id,
                 paused=paused,
                 tools=self._gateway.tools,
                 clock=self._clock,
@@ -458,17 +564,24 @@ class TaskService:
                 "FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id WHERE t.id = ?",
                 (task_id,),
             ).fetchone()
+            conversation_id = conversations.of_task(db, task_id)
+            read_private = conversation_id is not None and conversations.read_private(
+                db, conversation_id
+            )
             # The Owner's decisions on the latest pause, once all are made (else None).
             decisions: dict[str, list[Decision]] | None = inbox.decisions(db, task_id)
         model = await self._task_model(task_id, row)
         if model is None:
             return
+        # A Task from before Conversations is a thread of its own.
+        thread_id = conversation_id or task_id
         grant = self._gateway.open(
             task_id,
-            task_id,
+            thread_id,
             model.choice,
             budget_usd=model.budget_usd,
             ollama_base=model.ollama_base,
+            read_private=read_private,
         )
         # Its budget holds across its runs: a resumed run starts from what the last ones spent.
         if row["cost"] is not None:
@@ -486,7 +599,7 @@ class TaskService:
         try:
             request = TaskRequest(
                 task_id=task_id,
-                thread_id=task_id,
+                thread_id=thread_id,
                 text=row["text"],
                 system_prompt=system_prompt(
                     self._clock(), area_prompt_parts(self._database, task_id)
@@ -494,6 +607,8 @@ class TaskService:
                 model=model.choice,
                 key=grant.key,
                 resume=row["runs"] > 0,
+                read_private=read_private,
+                context_tokens=context_tokens(model.choice),
                 decisions=decisions,
                 files=self._files.get(task_id, []),
             )
@@ -526,12 +641,14 @@ class TaskService:
         except asyncio.CancelledError:
             # The app is shutting down: the Task waits for its next start, its stop not counted.
             self._gateway.close(grant)
+            self._keep_private_read(conversation_id, grant.read_private)
             self._update(task_id, "cost = ?", (_cost(grant),))
             self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
         self._gateway.close(grant)
+        self._keep_private_read(conversation_id, grant.read_private)
         self._calls[task_id] = grant.calls
         self._update(task_id, "cost = ?", (_cost(grant),))
         lines = list(grant.answer_lines)
@@ -540,7 +657,7 @@ class TaskService:
             paused = None
         if paused is not None:
             try:
-                if not self._pause(task_id, paused, lines):
+                if not self._pause(task_id, thread_id, paused, lines):
                     self._launch(task_id)  # Nothing for the Owner: go on with the refusals.
                 return
             except inbox.MalformedPause as malformed:
@@ -556,3 +673,9 @@ class TaskService:
             log.warning("Task %s: qbot's agent stopped under it; it resumes once", task_id)
             self._requeue(task_id, ran=True, stopped=True, lines=lines)
             self._agent_stopped()
+
+    def _keep_private_read(self, conversation_id: str | None, read_private: bool) -> None:
+        """A Task that read something private marks its Conversation, for the Tasks after it."""
+        if conversation_id is not None and read_private:
+            with self._database.connect() as db:
+                conversations.mark_read_private(db, conversation_id)
