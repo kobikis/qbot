@@ -3,8 +3,10 @@ new Tasks queue with the "restarting" reply while it can't run, and the queue ru
 it is back. The agent is the real one, in-process on a scripted model, killed mid-Task by the
 test (`support.agents.DyingAgent`); Docker is never run."""
 
+import asyncio
+import json
 import time
-from collections.abc import Callable, Generator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -22,10 +24,12 @@ from qbot.container.docker import DOCKER_NOT_RUNNING
 from qbot.db import Database
 from qbot.gateway import Gateway
 from qbot.settings import Settings
+from qbot.tasks.runner import AgentUnavailable
 from qbot.tasks.service import STOPPED_TWICE, WAITING
 from support.agents import DyingAgent, Script
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner, sign_in
+from support.fake_ollama import FakeOllama
 from support.gateway import MODEL
 
 QUESTION = "Plan my Lisbon trip"
@@ -206,6 +210,78 @@ def test_a_task_in_flight_when_docker_stops_waits_then_resumes_before_the_queue(
     ]
     # The two run side by side once it's back, so either may reach the model first.
     assert {resumed["answer"], after["answer"]} == {"Fly Tuesday.", "Queued answer."}
+
+
+class FlappingAgent:
+    """Down while `down` is set; each name in `fail_once` finds it gone once more, as when
+    Docker quits again just as qbot starts on its queue. Otherwise it answers at once."""
+
+    def __init__(self) -> None:
+        self.down: str | None = None
+        self.fail_once: set[str] = set()
+        self.requests: list[str] = []
+
+    async def prepare(self) -> None:
+        if self.down is not None:
+            raise AgentUnavailable(self.down)
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        await self.prepare()
+        if request.text in self.fail_once:
+            self.fail_once.discard(request.text)
+            raise AgentUnavailable(DOCKER_NOT_RUNNING)
+        self.requests.append(request.text)
+        yield json.dumps({"type": "answer", "text": f"Answered {request.text}."})
+
+
+class SlowShow(httpx.AsyncBaseTransport):
+    """The fake Ollama, whose model details (asked as each Task's first run starts) wait while
+    `hold` says so."""
+
+    def __init__(self) -> None:
+        self._inner = httpx.ASGITransport(FakeOllama().app)
+        self.hold: Callable[[], bool] = lambda: False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            deadline = time.monotonic() + 5
+            while self.hold() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+        return await self._inner.handle_async_request(request)
+
+
+def test_an_agent_gone_again_while_the_queue_drains_is_retried_until_the_queue_runs(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    agent = FlappingAgent()
+    ollama = SlowShow()
+    with local_client(settings, agent_runner=lambda _: agent, ollama_transport=ollama) as client:
+        tasks = _app(client).state.tasks
+        tasks.retry_every = FAST_RETRY
+        register_owner(client, authenticator)
+        chose = client.put(
+            "/api/model",
+            json={
+                "provider": "ollama",
+                "ollamaUrl": "http://127.0.0.1:11434",
+                "ollamaModel": "qwen3:8b",
+            },
+        )
+        assert chose.status_code == 200, chose.text
+        agent.down = DOCKER_NOT_RUNNING
+        first = _ask(client, "first")
+        _until(client, first["id"], lambda view: view["status"] == "queued")
+        second = _ask(client, "second")
+
+        # Back: the queue drains, "first" finds it gone again while "second" is still starting.
+        agent.fail_once = {"first"}
+        ollama.hold = lambda: tasks.agent_status().state != "down"
+        agent.down = None
+        after = _ended(client, second["id"])
+        ollama.hold = lambda: False
+        before = _ended(client, first["id"])
+
+    assert (before["answer"], after["answer"]) == ("Answered first.", "Answered second.")
 
 
 def _leave_working(client: TestClient, task_id: str, *, stops: int) -> None:

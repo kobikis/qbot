@@ -245,6 +245,8 @@ class TaskService:
         self._state: AgentState = "up"
         self._problem: str | None = None
         self._recovery: asyncio.Task[None] | None = None
+        # Asked for again while a recovery runs (its wait_first): it goes round once more.
+        self._recover_again: bool | None = None
         self.retry_every = RETRY_EVERY
         self._closing = False
 
@@ -560,12 +562,22 @@ class TaskService:
 
     def _recover(self, *, wait_first: bool) -> None:
         if self._recovery is not None and not self._recovery.done():
+            # The agent went again while the queue drained: once through, it starts over.
+            self._recover_again = wait_first and self._recover_again is not False
             return
+        self._recover_again = None
         self._recovery = asyncio.get_running_loop().create_task(
             self._recover_then_drain(wait_first)
         )
 
     async def _recover_then_drain(self, wait_first: bool) -> None:
+        while True:
+            await self._recover_once(wait_first)
+            if self._recover_again is None:
+                return
+            wait_first, self._recover_again = self._recover_again, None
+
+    async def _recover_once(self, wait_first: bool) -> None:
         if wait_first:
             await asyncio.sleep(self.retry_every)
         while True:
