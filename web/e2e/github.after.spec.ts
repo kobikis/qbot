@@ -53,13 +53,19 @@ test("the card walks the Owner through a fine-grained token with exactly the per
       .getByRole("list", { name: "Permissions to set" })
       .getByRole("listitem"),
   ).toHaveText([
-    "IssuesRead and write",
-    "Pull requestsRead and write",
+    "IssuesRead-only",
+    "Pull requestsRead-only",
     "ContentsRead-only",
     "ActionsRead-only",
     "Commit statusesRead-only",
     "MetadataRead-only",
   ]);
+  // Read-only until cutover: qbot makes no GitHub writes yet.
+  await expect(
+    page.getByText(
+      "qbot uses this token only for the reads listed above; give it no more than these permissions.",
+    ),
+  ).toBeVisible();
 
   for (const [token, words] of [
     [

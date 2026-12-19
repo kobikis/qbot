@@ -118,7 +118,9 @@ secret. qbot offers none of its tools to the agent until then.
 - A connection you had switched off in software-factory comes with every tool **Off**.
 
 **GitHub** (**Settings → GitHub**)
-1. Under **Make a fine-grained token**, follow the link and give the token the permissions listed.
+1. Under **Make a fine-grained token**, follow the link and give the token the permissions listed, all
+   **Read-only**: Issues, Pull requests, Contents, Actions, Commit statuses and Metadata. qbot doesn't write to
+   GitHub yet.
 2. Paste the token into **Fine-grained token** and press **Check token**.
 3. Press **Connect GitHub**.
 4. Optionally, under **Notifications (optional)**, paste a classic token with the `notifications` scope only and
