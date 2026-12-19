@@ -95,7 +95,8 @@ class TestOneMessageWhole:
         assert "…" in lines[1]
         assert lines[1].endswith(" (was due 2026-12-01)")
         assert lines[-1] == "…and 5 more on the To-dos page."
-        assert keyboard is not None and len(keyboard) == 20
+        assert keyboard is not None
+        assert len(keyboard) == 20
 
     def test_short_to_dos_stay_whole(self) -> None:
         text, _ = words.todos([_todo(1, "Renew the passport")])
@@ -118,7 +119,8 @@ class TestOneMessageWhole:
 
         assert len(text) <= MAX_MESSAGE_LENGTH
         assert text.split("\n")[:2] == ["big (200 open, 1 entry)", "dana: 054"]
-        assert keyboard is not None and len(keyboard) == 50
+        assert keyboard is not None
+        assert len(keyboard) == 50
         assert all(len(data.encode()) <= 64 for row in keyboard for _, data in row)
 
     def test_a_proposal_too_long_to_read_here_has_no_buttons(self) -> None:
@@ -189,10 +191,10 @@ class TestWhatTheOwnerSends:
 
 class TestTokens:
     def test_only_a_bot_tokens_shape_is_a_token_and_none_reaches_a_log(self) -> None:
-        token = "123456789:AAEabcdefghijklmnopqrstuvwxyz0123456"
-        assert is_bot_token(token)
+        shaped = "123456789:AAEabcdefghijklmnopqrstuvwxyz0123456"
+        assert is_bot_token(shaped)
         assert not is_bot_token("123:abc")
-        assert without_tokens(f"bad {token} here") == "bad [token] here"
+        assert without_tokens(f"bad {shaped} here") == "bad [token] here"
 
 
 class TestPairingCode:

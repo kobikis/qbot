@@ -598,7 +598,9 @@ class TestSchedulesOnTelegram:
         assert phone.client.portal is not None
         phone.client.portal.call(phone.app.state.timer.tick)
 
-        eventually(lambda: any(t["text"] == "Calendar" for t in phone.client.get("/api/tasks").json()))
+        eventually(
+            lambda: any(t["text"] == "Calendar" for t in phone.client.get("/api/tasks").json())
+        )
         phone.sweep()
         assert phone.to_owner() == []
 
