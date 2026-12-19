@@ -38,7 +38,12 @@ class Database:
 
     def _open(self, *, autocommit: bool) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, autocommit=autocommit, check_same_thread=False)
+        conn = (
+            sqlite3.connect(self.path, autocommit=True, check_same_thread=False)
+            if autocommit
+            # sqlite3's default (legacy) transaction control: BEGIN IMMEDIATE before a write.
+            else sqlite3.connect(self.path, isolation_level="IMMEDIATE", check_same_thread=False)
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")
@@ -46,7 +51,14 @@ class Database:
 
     @contextmanager
     def connect(self) -> Generator[sqlite3.Connection]:
-        """A connection in a transaction: committed when the block ends, rolled back on error."""
+        """A connection in a transaction: committed when the block ends, rolled back on error.
+
+        The transaction begins at the block's first write, with BEGIN IMMEDIATE (reads before it
+        see the latest commit). A block that reads and then writes, such as a request that checks
+        the session first, so waits its turn (up to the busy timeout) when a running Task writes
+        between the two, instead of failing with "database is locked" as a deferred transaction
+        whose snapshot went stale would.
+        """
         conn = self._open(autocommit=False)
         try:
             with conn:
