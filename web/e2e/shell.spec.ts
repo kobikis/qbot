@@ -16,12 +16,21 @@ test("every place is in the sidebar and opens its page", async ({ page }) => {
 
 test("the tab shows qbot's icon, served without a session", async ({ page, request }) => {
   await page.goto("/");
-  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
+  await expect(page.locator('link[rel="icon"][sizes="32x32"]')).toHaveAttribute("href", "/favicon-32.png");
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute("href", "/apple-touch-icon.png");
 
-  const icon = await request.get("/favicon.svg", { headers: { cookie: "" } });
-  expect(icon.status()).toBe(200);
-  expect(icon.headers()["content-type"]).toContain("image/svg+xml");
-  expect(await icon.text()).toContain("<svg");
+  for (const path of ["/favicon-32.png", "/favicon-48.png", "/apple-touch-icon.png", "/qbot-icon-128.png"]) {
+    const icon = await request.get(path, { headers: { cookie: "" } });
+    expect(icon.status(), path).toBe(200);
+    expect(icon.headers()["content-type"], path).toContain("image/png");
+  }
+});
+
+test("the sidebar shows qbot's icon", async ({ page }) => {
+  await page.goto("/");
+  const mark = page.locator('img[src="/qbot-icon-128.png"]').first();
+  await expect(mark).toBeVisible();
+  expect(await mark.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
 });
 
 test("a page path loads on its own, and 127.0.0.1 moves to localhost", async ({ page }) => {
