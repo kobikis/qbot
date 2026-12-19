@@ -26,8 +26,11 @@ test("Save as skill under an answer drafts a Skill that is added, enabled, only 
 
   await asked.getByRole("button", { name: "Save as skill" }).click();
 
-  // A Task drafts it, and its proposal waits in the Inbox, shown whole.
+  // A Task drafts it, in a Conversation of its own, which the chat opens; its proposal waits
+  // in the Inbox, shown whole.
   await expect(page.getByRole("listitem", { name: "save as skill" }).last()).toBeVisible();
+  await expect(page.getByRole("listitem", { name: request })).toHaveCount(0);
+  const draftingChat = page.url();
   await page.goto("/inbox");
   const proposal = page.getByRole("list", { name: "Waiting proposals" }).getByRole("listitem").filter({ hasText: `name: ${name}` });
   await expect(proposal).toBeVisible({ timeout: 15_000 });
@@ -48,7 +51,7 @@ test("Save as skill under an answer drafts a Skill that is added, enabled, only 
   await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
 
   // Added, enabled, and the drafting Task's answer says so; no Save as skill under it.
-  await page.goto("/chat");
+  await page.goto(draftingChat);
   const drafting = task(page, `Added ${name} to Skills, enabled.`);
   await expect(drafting.getByTestId("task-status")).toHaveText(/^Done in /, { timeout: 15_000 });
   await expect(drafting.getByRole("list", { name: "What qbot did" })).toHaveText(`Added ${name} to Skills, enabled.`);

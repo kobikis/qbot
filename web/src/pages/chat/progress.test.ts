@@ -4,6 +4,7 @@ import type { Task } from "./tasks";
 
 const working: Task = {
   id: "t1",
+  conversationId: "c1",
   text: "Plan my day",
   status: "working",
   notice: null,

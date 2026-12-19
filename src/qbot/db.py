@@ -8,9 +8,9 @@ Tasks (on the event loop), later the timer. So that none of them ever meets "dat
   could be refused at once, timeout or not, if another writer committed in between.
 - **Nothing waits for the lock on the event loop's thread.** That would freeze the loop, and the
   writer it waits for may need the loop to let go (FastAPI commits a request's `DbDep` transaction
-  through it): both then sit out the timeout. So async code writes in `await db.transaction()`,
-  which takes and gives back the lock in a worker thread. It may read with `read()`: in WAL mode a
-  reader never waits.
+  through it): both then sit out the timeout. So async code writes in
+  `async with database.transaction()`, which takes and gives back the lock in a worker thread. It
+  may read with `read()`: in WAL mode a reader never waits.
 - Sync code (a `def` route, a worker thread, startup) uses `connect()`. It refuses to run on an
   event loop's thread (`BlockingOnTheEventLoop`), so a slip fails in tests rather than deadlocking.
 """
@@ -81,16 +81,17 @@ class Database:
         self.path = path
         self._migrations = migrations if migrations is not None else _bundled_migrations()
 
-    def _open(self, *, autocommit: bool) -> sqlite3.Connection:
+    def _open(self) -> sqlite3.Connection:
+        """A connection whose transactions are only the ones `qbot.db` begins itself."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, autocommit=autocommit, check_same_thread=False)
+        conn = sqlite3.connect(self.path, autocommit=True, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
     def _begin(self, mode: str) -> sqlite3.Connection:
-        conn = self._open(autocommit=True)
+        conn = self._open()
         try:
             conn.execute(f"BEGIN {mode}")
         except BaseException:
@@ -183,7 +184,7 @@ class Database:
             key=lambda entry: entry.name,
         )
         ran: list[str] = []
-        conn = self._open(autocommit=True)
+        conn = self._open()
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(_TRACKING_TABLE)

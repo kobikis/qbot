@@ -62,6 +62,8 @@ class ProposalView(BaseModel):
     decidedAt: str | None
     taskId: str
     taskText: str
+    # The Conversation of its Task (qbot#7), for the link to it; None for a Task from before.
+    conversationId: str | None
 
 
 class AlreadyDecided(Exception):
@@ -199,7 +201,10 @@ def decisions(db: sqlite3.Connection, task_id: str) -> dict[str, list[Decision]]
     return resume
 
 
-_VIEW = "SELECT p.*, t.text AS task_text FROM proposals p JOIN tasks t ON t.id = p.task_id "
+_VIEW = (
+    "SELECT p.*, t.text AS task_text, c.conversation_id FROM proposals p "
+    "JOIN tasks t ON t.id = p.task_id LEFT JOIN conversation_tasks c ON c.task_id = p.task_id "
+)
 
 
 def _view(row: sqlite3.Row) -> ProposalView:
@@ -215,6 +220,7 @@ def _view(row: sqlite3.Row) -> ProposalView:
         decidedAt=row["decided_at"],
         taskId=row["task_id"],
         taskText=row["task_text"],
+        conversationId=row["conversation_id"],
     )
 
 

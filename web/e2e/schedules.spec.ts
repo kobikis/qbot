@@ -117,8 +117,10 @@ test("schedules run within their minute, track a value under the answer, and Edi
   await oneOff.getByText("1 value", { exact: true }).click();
   await expect(oneOff.getByRole("table", { name: `TLV–BKK June ${id}` })).toContainText("$612");
 
-  // Under the run's answer in the chat, qbot's own line.
+  // Under the run's answer in the chat, qbot's own line. Each run is a Conversation of its own.
   await page.goto("/chat");
+  await page.getByText(/^Past conversations \(\d+\)$/).click();
+  await page.getByRole("list", { name: "Past conversations" }).getByRole("button", { name: once }).click();
   const task = page.getByRole("listitem", { name: once });
   await expect(task.getByTestId("task-status")).toHaveText(/^Done in \d+s$/);
   await expect(task.getByRole("list", { name: "What qbot did" })).toHaveText(`Tracked: TLV–BKK June ${id} $612 (first value)`);

@@ -71,6 +71,9 @@ TIMER_SECONDS = 1.0
 # "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found.
 _demo = recall_or(demo_model(delay=MODEL_DELAY))
 SEND = "Send a message:"
+# A question with this in it takes longer: long enough to write a follow-up while it works.
+SLOW = "(slow)"
+_slow = demo_model(delay=2.5)
 THROUGH_GATEWAY = "[through the gateway]"
 # 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.5.
 FAKE_USAGE = {"input_tokens": 12_000, "output_tokens": 500}
@@ -94,6 +97,8 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
+    if SLOW in request.text:
+        return _slow(request)
     # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos;
     # "Propose a fact: …" and "Show my facts" are Facts'.
     return (

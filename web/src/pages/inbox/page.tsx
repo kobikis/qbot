@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
+import { chatHref } from "@/pages/chat/conversations";
 import { ALL, kindChoices, shown, waitingSummary, type Proposal } from "./proposals";
 
 /** How often the Inbox looks for new Proposals while it is open. */
@@ -136,7 +137,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
       )}
       <p className="m-0 truncate text-xs text-muted-foreground">
         From your Task:{" "}
-        <Link to="/chat" className="text-link">
+        <Link to={chatHref(proposal.conversationId)} className="text-link">
           {proposal.taskText}
         </Link>
       </p>

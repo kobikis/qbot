@@ -49,7 +49,9 @@ test("a rejected Proposal doesn't run, and qbot is told", async ({ page }) => {
   const decided = page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: words });
   await expect(decided.getByRole("status")).toHaveText(/^Rejected /);
 
-  await page.goto("/chat");
+  // The link opens the Task's Conversation in the chat.
+  await decided.getByRole("link", { name: question }).click();
+  await expect(page).toHaveURL(/\/chat\?chat=[0-9a-f]+$/);
   const task = page.getByRole("listitem", { name: question });
   await expect(task.getByTestId("task-status")).toHaveText(/^Done in /, { timeout: 15_000 });
   await expect(task.getByTestId("task-answer")).toContainText("Rejected: User rejected the tool call for send_message");

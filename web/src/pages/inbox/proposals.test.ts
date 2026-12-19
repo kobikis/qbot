@@ -14,6 +14,7 @@ const proposal = (id: string, kind: string, kindLabel: string, status: Proposal[
   decidedAt: status === "waiting" ? null : "2026-12-19T09:05:00+00:00",
   taskId: "t1",
   taskText: "Do it",
+  conversationId: "c1",
 });
 
 const listed = [proposal("1", "fact", "Fact"), proposal("2", "skill", "Skill"), proposal("3", "fact", "Fact", "approved")];

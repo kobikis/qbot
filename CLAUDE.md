@@ -18,7 +18,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 
 - `src/qbot/`: the Python package. Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
   - `src/qbot/agent/`: the untrusted agent (its image holds only this, `docker/agent.Dockerfile`); it imports nothing else of qbot.
-  - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress.
+  - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress; `src/qbot/conversations/`: Conversations (each is the agent's thread), the queue behind a working Task, and the private-read flag.
   - `src/qbot/notes/`: Notes and their Attachments (files under `<data dir>/attachments/`), full-text search (`search.py`), and `search_notes`, the agent's only Note tool.
   - `src/qbot/lists/`: Lists, Notes with items: `items.py` (the words and limits, pure, every Surface), `store.py`, `chat.py` (`list …` replies for every Surface), and the agent's `add_list_items` and `change_list_value` (a Proposal).
 - `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
