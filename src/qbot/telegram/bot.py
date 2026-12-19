@@ -18,7 +18,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Concatenate
 
@@ -42,6 +42,13 @@ from qbot.lists.items import (
 from qbot.notes.store import NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import parse_save_as_skill
+from qbot.surfaces.words import (
+    STATUS_EDIT_EVERY,
+    audio_only,
+    note_saved,
+    parse_chat_note,
+    status_line,
+)
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import QUEUED, TaskService, TaskView, UnknownConversation
 from qbot.telegram import store, words
@@ -52,7 +59,6 @@ from qbot.telegram.api import (
     TelegramUnreachable,
     without_tokens,
 )
-from qbot.telegram.shared import audio_only, parse_chat_note, status_line
 from qbot.todos import store as todos
 from qbot.todos.words import is_todo_list
 
@@ -62,8 +68,6 @@ log = logging.getLogger("qbot.telegram")
 ALBUM_WAIT = 1.5
 # How long the bot waits before sending a message again when Telegram couldn't be reached.
 RETRY_DELAY = 2.0
-# The least time between two edits of a Task's "working on it" message.
-STATUS_EDIT_EVERY = timedelta(seconds=10)
 # What a message with files and no words asks.
 FILES_ONLY = "Here are some files."
 
@@ -416,7 +420,7 @@ class TelegramBot:
                 chat_id, f"Couldn't save the note: {refused.words}", "why a note wasn't saved"
             )
             return
-        reply = words.note_saved(saved.title)
+        reply = note_saved(saved.title)
         for file, data in read:
             try:
                 await asyncio.to_thread(notes.attach, saved.id, file.name, file.mime_type, data)
