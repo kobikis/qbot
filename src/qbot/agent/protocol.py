@@ -33,6 +33,16 @@ class ModelChoice(_Strict):
     name: str
 
 
+class MessageFile(_Strict):
+    """A file the Owner attached to this Task's message. An image comes with its bytes, for the
+    model to see on this Task's calls only; audio and video come by name only."""
+
+    name: str
+    kind: Literal["image", "audio", "video"]
+    mime_type: str
+    base64: str | None = Field(default=None, repr=False)
+
+
 class TaskRequest(_Strict):
     """One Task, as the agent receives it on stdin."""
 
@@ -42,6 +52,7 @@ class TaskRequest(_Strict):
     system_prompt: str
     model: ModelChoice
     key: str = Field(repr=False)
+    files: list[MessageFile] = Field(default_factory=list[MessageFile], repr=False)
 
 
 class StepEvent(_Strict):

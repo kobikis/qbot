@@ -31,6 +31,9 @@ tools from the gateway at the start of each Task, so its image doesn't change.
 - `max_result_chars`: a longer text result is cut, saying so;
 - a refusal or validation error goes back to the model as words, never echoing what it sent.
 
+A tool that reads the Owner's private data (Notes, Lists, Memory) sets `private_read=True`
+(ADR-0004): a Task that called it has made a private read.
+
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection (committed when the
 call ends), the clock, and `add_answer_line` for a line the app shows under the answer. A tool
 that writes Owner data only ever proposes, or makes one of the capped automatic adds (ADR-0002).
@@ -102,6 +105,9 @@ class GatewayTool[I: ToolInput]:
     run: ToolRun[I]
     max_calls_per_task: int
     max_result_chars: int = DEFAULT_MAX_RESULT_CHARS
+    # True when a call reads something private of the Owner's (a Note, a List, recalled Memory):
+    # ADR-0004's private read, after which #14 closes other operators' tools for the Task.
+    private_read: bool = False
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

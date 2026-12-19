@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from qbot.agent.protocol import (
     AnswerEvent,
     FailedEvent,
+    MessageFile,
     ModelChoice,
     PlanEvent,
     StepEvent,
@@ -101,15 +102,16 @@ class TaskService:
                 (RESTARTED, timestamp(self._clock())),
             )
 
-    def start(self, text: str) -> TaskView:
-        """Starts a Task for `text` (call it on the event loop). Returns it, working."""
+    def start(self, text: str, files: list[MessageFile] | None = None) -> TaskView:
+        """Starts a Task for `text` (call it on the event loop). Returns it, working. `files`, the
+        message's Attachments, go to this Task's agent only and are never stored."""
         task_id = uuid.uuid4().hex
         with self._database.connect() as db:
             db.execute(
                 "INSERT INTO tasks (id, text, status, started_at) VALUES (?, ?, 'working', ?)",
                 (task_id, text, timestamp(self._clock())),
             )
-        job = asyncio.get_running_loop().create_task(self._run(task_id, text))
+        job = asyncio.get_running_loop().create_task(self._run(task_id, text, files or []))
         self._running.add(job)
         job.add_done_callback(self._running.discard)
         view = self.get(task_id)
@@ -164,7 +166,7 @@ class TaskService:
             (status, answer, failure, json.dumps(lines), timestamp(self._clock())),
         )
 
-    async def _run(self, task_id: str, text: str) -> None:
+    async def _run(self, task_id: str, text: str, files: list[MessageFile]) -> None:
         grant = self._gateway.open(task_id, task_id, self._model)
         answer: str | None = None
         failure: str | None = None
@@ -178,6 +180,7 @@ class TaskService:
                 system_prompt=system_prompt(self._clock()),
                 model=self._model,
                 key=grant.key,
+                files=files,
             )
             async for line in self._runner.run(request):
                 event = events.parse_event(line)

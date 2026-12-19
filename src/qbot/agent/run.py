@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 
 from qbot.agent.checkpointer import GatewayCheckpointSaver
 from qbot.agent.gateway_client import GatewayClient
+from qbot.agent.message_files import MessageFilesMiddleware, human_message
 from qbot.agent.protocol import (
     AgentEvent,
     AnswerEvent,
@@ -71,7 +72,7 @@ async def run_task(
             model=model,
             tools=await gateway_tools(gateway),
             system_prompt=request.system_prompt,
-            middleware=[TodoListMiddleware()],
+            middleware=[TodoListMiddleware(), MessageFilesMiddleware(request)],
             backend=StateBackend(),
             checkpointer=GatewayCheckpointSaver(gateway),
         )
@@ -81,7 +82,7 @@ async def run_task(
             "recursion_limit": RECURSION_LIMIT,
         }
         stream = agent.astream(  # pyright: ignore[reportUnknownMemberType]
-            {"messages": [{"role": "user", "content": request.text}]},
+            {"messages": [human_message(request)]},
             config=config,
             stream_mode="updates",
         )

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
+from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView
 
 router = APIRouter(prefix="/tasks")
@@ -25,6 +26,8 @@ TasksDep = Annotated[TaskService, Depends(get_tasks)]
 
 class Ask(BaseModel):
     text: Annotated[str, Field(max_length=MAX_QUESTION)]
+    # Attachments on the message: they reach this Task only (qbot.tasks.files).
+    files: list[SentFile] = Field(default_factory=list[SentFile], max_length=100)
 
 
 @router.post("", status_code=201)
@@ -32,7 +35,7 @@ async def ask(body: Ask, tasks: TasksDep) -> TaskView:
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
-    return tasks.start(text)
+    return tasks.start(text, files=message_files(body.files))
 
 
 @router.get("")
