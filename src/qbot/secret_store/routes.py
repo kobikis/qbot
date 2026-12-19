@@ -1,12 +1,21 @@
 """Settings → Secrets: list the saved names, paste a value, delete one. No value is sent back."""
 
-from fastapi import APIRouter, HTTPException, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from qbot.deps import ClockDep, DbDep, SecretStoreDep, timestamp
+from qbot.db import Database
+from qbot.deps import ClockDep, DbDep, SecretStoreDep, get_database, timestamp
 from qbot.secret_store import SecretError, secret_name_problem, secret_value_problem
 
 router = APIRouter(prefix="/secrets")
+
+# Writes go through a short transaction of their own, committed before the route returns, not
+# DbDep's: that one commits in the dependency's teardown, after a hop through the event loop, and
+# a Task writing on the loop meanwhile would wait on its lock while it waits on the loop, until
+# both fail with "database is locked".
+DatabaseDep = Annotated[Database, Depends(get_database)]
 
 
 class SecretInfo(BaseModel):
@@ -33,7 +42,7 @@ def list_secrets(db: DbDep) -> list[SecretInfo]:
 
 @router.put("/{name}")
 def save_secret(
-    name: str, body: SecretValue, db: DbDep, clock: ClockDep, store: SecretStoreDep
+    name: str, body: SecretValue, database: DatabaseDep, clock: ClockDep, store: SecretStoreDep
 ) -> SecretInfo:
     _checked_name(name)
     problem = secret_value_problem(body.value)
@@ -44,20 +53,22 @@ def save_secret(
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     updated_at = timestamp(clock())
-    db.execute(
-        "INSERT INTO secrets (name, updated_at) VALUES (?, ?) "
-        "ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at",
-        (name, updated_at),
-    )
+    with database.write() as db:
+        db.execute(
+            "INSERT INTO secrets (name, updated_at) VALUES (?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at",
+            (name, updated_at),
+        )
     return SecretInfo(name=name, updatedAt=updated_at)
 
 
 @router.delete("/{name}", status_code=204)
-def delete_secret(name: str, db: DbDep, store: SecretStoreDep) -> Response:
+def delete_secret(name: str, database: DatabaseDep, store: SecretStoreDep) -> Response:
     _checked_name(name)
     try:
         store.delete(name)
     except SecretError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    db.execute("DELETE FROM secrets WHERE name = ?", (name,))
+    with database.write() as db:
+        db.execute("DELETE FROM secrets WHERE name = ?", (name,))
     return Response(status_code=204)

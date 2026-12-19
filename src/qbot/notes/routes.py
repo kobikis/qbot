@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from qbot.db import Database
 from qbot.deps import ClockDep, SettingsDep, get_database
@@ -167,7 +168,9 @@ async def attach(
         raise HTTPException(422 if not name else 415, refusal)
     data = await _body_up_to(request, name, MAX_BYTES)
     try:
-        return note_view(notes.attach(note_id, name, mime_type, data, caption))
+        # Off the event loop: the file write and the lock wait mustn't hold up running Tasks.
+        note = await run_in_threadpool(notes.attach, note_id, name, mime_type, data, caption)
+        return note_view(note)
     except NoteError as error:
         raise _refused(error) from None
 
