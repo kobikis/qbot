@@ -52,7 +52,7 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
-def _write_first(db: sqlite3.Connection) -> None:
+def write_first(db: sqlite3.Connection) -> None:
     """Takes the write lock (a write that changes nothing), waiting for another writer."""
     db.execute("UPDATE lists SET name_key = name_key WHERE 0")
 
@@ -136,7 +136,7 @@ def _save(db: sqlite3.Connection, now: datetime, saved: Contents, list_id: str |
 
 def create(db: sqlite3.Connection, now: datetime, title: str) -> Note:
     """A new, empty List (the Notes page's New list)."""
-    _write_first(db)
+    write_first(db)
     problem = name_problem(title)
     if problem is not None:
         raise ListRefused(problem)
@@ -155,7 +155,7 @@ def add(
 ) -> tuple[Addition, Note]:
     """Adds to the List of that name, or to a new one; changes a value only with
     `change_values` (the Owner's). Returns what it did and the List as saved."""
-    _write_first(db)
+    write_first(db)
     found = named(db, name)
     if found is None and db.execute("SELECT count(*) FROM lists").fetchone()[0] >= LISTS_MAX:
         raise ListRefused(FULL)
@@ -190,7 +190,7 @@ def _edited(item: ListItem, edit: Edit) -> ListItem:
 
 def change(db: sqlite3.Connection, now: datetime, list_id: str, what: ListChange) -> Note:
     """One change to a List, by its id; an item by its id. Raises ListRefused with why not."""
-    _write_first(db)
+    write_first(db)
     note = get(db, list_id)
     if isinstance(what, AddTyped):
         return add(db, now, note.title, what.items, change_values=True)[1]
@@ -220,7 +220,7 @@ def set_value(
 ) -> tuple[Note, ValueChange | None]:
     """Sets an existing entry's value: the Owner's Approve of qbot's Proposal. The change made,
     or None when the value was that already."""
-    _write_first(db)
+    write_first(db)
     found = named(db, name)
     if found is None:
         raise ListRefused(f"There's no list named {name} now.", 404)
@@ -233,7 +233,7 @@ def set_value(
 
 def delete(db: sqlite3.Connection, list_id: str) -> str:
     """Deletes a List and its items. Its name."""
-    _write_first(db)
+    write_first(db)
     note = get(db, list_id)
     search.remove(db, list_id)
     db.execute("DELETE FROM notes WHERE id = ?", (list_id,))

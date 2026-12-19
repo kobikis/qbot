@@ -81,6 +81,10 @@ def reply(db: sqlite3.Connection, now: datetime, text: str) -> ListReply | None:
 
 
 def answer(db: sqlite3.Connection, now: datetime, command: ListCommand) -> ListReply:
+    """Does the command. One that may change a List takes the write lock before it reads, so a
+    write after its read can't fail as "database is locked"."""
+    if not isinstance(command, Lists):
+        store.write_first(db)
     if isinstance(command, AddItems):
         try:
             addition, saved = store.add(db, now, command.name, command.items, change_values=True)
