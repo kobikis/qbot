@@ -20,6 +20,8 @@ GATEWAY_CONTAINER_PORT = 8080
 GATEWAY_URL = f"http://{GATEWAY_HOST}:{GATEWAY_CONTAINER_PORT}"
 # Where the agent's Anthropic client points (its ANTHROPIC_BASE_URL): the gateway adds the key.
 ANTHROPIC_PATH = "/anthropic"
+# Where the agent's Ollama client points: the gateway forwards to Ollama on the Mac.
+OLLAMA_PATH = "/ollama"
 
 
 class _Strict(BaseModel):
@@ -27,10 +29,14 @@ class _Strict(BaseModel):
 
 
 class ModelChoice(_Strict):
-    """Which model the Task runs on. The gateway forwards calls for this model only."""
+    """Which model the Task runs on. The gateway forwards calls for this model only.
 
-    provider: Literal["anthropic"]
+    On Ollama, `context_tokens` is the model's context size as the app found it (its `num_ctx`):
+    deepagents can't learn it from Ollama, and summarises from it."""
+
+    provider: Literal["anthropic", "ollama"]
     name: str
+    context_tokens: Annotated[int, Field(ge=1024, le=1_048_576)] | None = None
 
 
 class MessageFile(_Strict):

@@ -1,6 +1,9 @@
 """The model call: the agent's Anthropic client points at the gateway, which adds the Owner's key
 (from the Keychain) and forwards to api.anthropic.com.
 
+It also makes Settings → Model's check (`check_key`): one minimal request with a pasted or saved
+key, on the cheapest model, so the key goes to the same one host.
+
 Only the Messages API is forwarded (`/v1/messages`, `/v1/messages/count_tokens`), as one JSON
 object, for the Task's own model, never with `mcp_servers` (MCP goes through the gateway,
 ADR-0004). Only a few headers cross; the agent's key never does. Redirects aren't followed, so the
@@ -9,7 +12,8 @@ key can't be carried to another host.
 
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -21,7 +25,64 @@ FORWARDED_REQUEST_HEADERS = ("anthropic-version", "anthropic-beta", "accept")
 FORWARDED_RESPONSE_HEADERS = ("content-type", "request-id", "retry-after")
 MAX_BODY_BYTES = 32 * 1024 * 1024
 
-NO_KEY = "qbot has no Anthropic API key. Add one named anthropic-api-key in Settings → Secrets."
+NO_KEY = "qbot has no Anthropic API key. Paste one in Settings → Model."
+
+
+@dataclass(frozen=True)
+class KeyCheck:
+    """Whether Claude took a key, in words for the Owner. Never holds the key."""
+
+    works: bool
+    message: str
+
+
+def _error_field(response: httpx.Response, name: str) -> str:
+    """A field of the API's error object ({"error": {"type", "message"}}), or ""."""
+    try:
+        body: Any = response.json()
+    except ValueError:
+        return ""
+    error: Any = cast(dict[str, Any], body).get("error") if isinstance(body, dict) else None
+    value: Any = cast(dict[str, Any], error).get(name) if isinstance(error, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def _scrubbed(text: str, api_key: str) -> str:
+    return " ".join(text.replace(api_key, "[the API key]").split())[:200]
+
+
+def key_check_words(response: httpx.Response, api_key: str) -> KeyCheck:
+    """What Claude's answer to the check means. Ported from software-factory's
+    claude-credential-check.ts. The words never repeat the key."""
+    status = response.status_code
+    said = _scrubbed(_error_field(response, "message"), api_key)
+    if response.is_success:
+        return KeyCheck(True, "Claude took the API key.")
+    if status == 429:
+        return KeyCheck(True, "Claude took the API key, but is rate-limiting it right now.")
+    if status == 401:
+        return KeyCheck(
+            False,
+            "Claude refused the API key: it's wrong or revoked. Make a new one in the Claude "
+            "Console.",
+        )
+    if status == 403:
+        return KeyCheck(
+            False,
+            "Claude knows the API key but won't let it make requests. Check its workspace and "
+            "billing in the Claude Console.",
+        )
+    if (
+        status == 402
+        or _error_field(response, "type") == "billing_error"
+        or "credit balance" in said.lower()
+    ):
+        return KeyCheck(False, f"Claude says the credit ran out: {said}")
+    if status >= 500:
+        return KeyCheck(
+            False, f"Claude couldn't answer the check ({status}). Try again in a minute."
+        )
+    return KeyCheck(False, f"Claude answered the check with an error ({status}): {said}")
 
 
 class Refused(Exception):
@@ -101,6 +162,31 @@ class AnthropicUpstream:
                 await response.aclose()
 
         return response.status_code, kept, chunks()
+
+    async def check_key(self, api_key: str, model: str) -> KeyCheck:
+        """One minimal request with `api_key` (one word in, one token back, on `model`): whether
+        Claude takes it. The key goes only into this request's header."""
+        try:
+            response = await self._client.post(
+                "/v1/messages",
+                headers={
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                content=json.dumps(
+                    {
+                        "model": model,
+                        "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "Hi"}],
+                    }
+                ).encode(),
+                timeout=30.0,
+            )
+        except httpx.HTTPError as error:
+            cause = _scrubbed(str(error) or type(error).__name__, api_key)
+            return KeyCheck(False, f"Couldn't reach Claude: {cause}")
+        return key_check_words(response, api_key)
 
     async def aclose(self) -> None:
         await self._client.aclose()
