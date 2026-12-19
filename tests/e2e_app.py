@@ -14,6 +14,9 @@ A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the 
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
 waits in the Inbox, and the answer says what the Owner decided.
 
+A Task that drafts a Skill (Save as skill under an answer, web/e2e/skills.spec.ts) proposes a
+SKILL.md made from the request it learns from (tests/support/skill_model.py).
+
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
@@ -40,6 +43,7 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
 from support.schedule_agent import track_script
+from support.skill_model import drafting_model
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
@@ -50,6 +54,10 @@ SEND = "Send a message:"
 
 
 def _model(request: TaskRequest) -> BaseChatModel:
+    # Save as skill (web/e2e/skills.spec.ts): the drafting Task proposes a Skill of its request.
+    drafting = drafting_model(request)
+    if drafting is not None:
+        return drafting
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])

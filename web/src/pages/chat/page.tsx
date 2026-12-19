@@ -9,6 +9,7 @@ import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { inProgress, statusLine } from "./progress";
+import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./skill-actions";
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
@@ -80,6 +81,26 @@ export default function ChatPage() {
   const working = (tasks ?? []).some(inProgress);
   const now = useNow(working);
 
+  // Save as skill and the Skill offers under answers: read again whenever another Task ends.
+  const [skillChat, setSkillChat] = useState<SkillChat>();
+  const loaded = tasks !== undefined;
+  const ended = (tasks ?? []).filter((task) => !inProgress(task)).length;
+  const loadSkillChat = useCallback(() => {
+    api<SkillChat>("/api/skills/chat").then(setSkillChat, () => undefined);
+  }, []);
+  useEffect(() => {
+    if (loaded) loadSkillChat();
+  }, [loaded, ended, loadSkillChat]);
+
+  const started = useCallback(
+    (task: Task) => {
+      setTasks((current) => [...(current ?? []), task]);
+      loadSkillChat();
+      requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+    },
+    [loadSkillChat],
+  );
+
   async function ask(event?: FormEvent) {
     event?.preventDefault();
     if (text.trim() === "" || sending) return;
@@ -127,7 +148,7 @@ export default function ChatPage() {
             ) : (
               <ol aria-label="Tasks" className="m-0 flex list-none flex-col gap-3 p-0">
                 {tasks.map((task) => (
-                  <TaskItem key={task.id} task={task} now={now} />
+                  <TaskItem key={task.id} task={task} now={now} skillChat={skillChat} onDrafting={started} onSkillChanged={loadSkillChat} />
                 ))}
               </ol>
             ))}
@@ -176,7 +197,20 @@ const STATUS_TONE: Record<Task["status"], string> = {
 };
 
 /** One Task: the Owner's question, its status line and progress, then its answer. */
-function TaskItem({ task, now }: { task: Task; now: number }) {
+function TaskItem({
+  task,
+  now,
+  skillChat,
+  onDrafting,
+  onSkillChanged,
+}: {
+  task: Task;
+  now: number;
+  skillChat: SkillChat | undefined;
+  onDrafting: (task: Task) => void;
+  onSkillChanged: () => void;
+}) {
+  const offers = skillChat?.offers.filter((offer) => offer.taskId === task.id) ?? [];
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
@@ -203,6 +237,10 @@ function TaskItem({ task, now }: { task: Task; now: number }) {
           ))}
         </ul>
       )}
+      {offers.map((offer) => (
+        <SkillOfferBox key={offer.id} offer={offer} onDecided={onSkillChanged} onDrafting={onDrafting} />
+      ))}
+      {canSaveAsSkill(task, skillChat) && <SaveAsSkill task={task} onDrafting={onDrafting} />}
     </li>
   );
 }

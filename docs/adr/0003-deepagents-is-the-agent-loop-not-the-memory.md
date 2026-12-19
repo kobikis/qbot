@@ -30,3 +30,13 @@ Why: deepagents saves writing a loop, planning, Subagents and approvals, but it 
 - the agent reports the paused calls; the app checks each against the tool's strict input and words it with the tool's `describe` as a Proposal in the Inbox. A call it can't put to the Owner (no such tool, bad arguments, more than 5 Proposals in one Task) is rejected with words for the model and never shown;
 - Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
 - **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once.** An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
+
+## Amendment (qbot#15): how Skills reach the agent
+
+The container mounts no Owner data (ADR-0001, ADR-0002), so SkillsMiddleware can't read a Skills folder. Instead:
+- the Skills' files live in the data dir's `skills/<name>/`, each Skill fixed at its content hash; a Skill whose files no longer match is left out;
+- at the start of each run the agent asks the gateway for the enabled Skills (`/skills/list`: names, descriptions and file lists, no contents) and routes `/skills/` in its CompositeBackend to a read-only backend over them, beside the StateBackend scratch space;
+- SkillsMiddleware lists them from their front matter; a `read_file` of a Skill's file fetches it from the gateway (`/skills/read`), which records that the Task used that Skill. Writes under `/skills/` are refused;
+- the subclass (`RescanningSkillsMiddleware`) takes the stock middleware's place by name and clears the cached list before each run, so a Skill enabled mid-Conversation is seen on the next turn (#5416). The default general-purpose Subagent gets the stock middleware over the same backend; deepagents leaves the cached list out of a Subagent's state, so it loads afresh on each call.
+
+Skills are instructions only: the library refuses any file that would run (a script, a shebang, a SKILL.md that runs shell on load or declares hooks) and any Markdown code block that looks like a script, since qbot has no shell.
