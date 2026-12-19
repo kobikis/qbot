@@ -1,0 +1,77 @@
+"""How the app runs the agent for one Task: in Docker for real, in-process in tests and dev.
+
+Both take the same `TaskRequest` (with the Task's gateway key) and yield the lines the agent
+wrote, which the app reads as untrusted (`qbot.tasks.events`). In-process, the agent calls the
+gateway's ASGI app with no socket, through the same checks as in Docker.
+
+**The fake-model e2e seam:** `InProcessAgentRunner(gateway, model)` where `model` builds a chat
+model for each request, e.g. `qbot.agent.fake_model.demo_model()`, or your own
+`lambda request: scripted(AIMessage(tool_calls=[...]), "answer")` to drive a gateway tool.
+`tests/e2e_app.py` wires one; `make dev` uses `QBOT_AGENT=fake`.
+"""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+from typing import Protocol
+
+import httpx
+from langchain_core.language_models import BaseChatModel
+
+from qbot.agent.fake_model import demo_model
+from qbot.agent.gateway_client import GatewayClient
+from qbot.agent.protocol import AgentEvent, TaskRequest
+from qbot.agent.run import run_task
+from qbot.gateway import Gateway
+
+ModelFactory = Callable[[TaskRequest], BaseChatModel]
+
+
+class AgentUnavailable(Exception):
+    """The agent can't start (Docker isn't running, its image is missing or stale…). The message
+    is the Owner's words, and says what to do."""
+
+
+class AgentRunner(Protocol):
+    def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        """The agent's stdout lines for `request`, until it exits."""
+        ...
+
+
+class InProcessAgentRunner:
+    def __init__(self, gateway: Gateway, model: ModelFactory) -> None:
+        self._gateway = gateway
+        self._model = model
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        lines: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def emit(event: AgentEvent) -> None:
+            await lines.put(event.model_dump_json())
+
+        async def agent() -> None:
+            transport = httpx.ASGITransport(app=self._gateway.app, client=("127.0.0.1", 50000))
+            client = GatewayClient(request.key, transport=transport)
+            try:
+                await run_task(request, gateway=client, model=self._model(request), emit=emit)
+            finally:
+                await client.aclose()
+                await lines.put(None)
+
+        job = asyncio.create_task(agent())
+        try:
+            while (line := await lines.get()) is not None:
+                yield line
+        finally:
+            if not job.done():
+                job.cancel()
+
+
+def runner_from_env(gateway: Gateway, gateway_port: int) -> AgentRunner:
+    """The service's runner: Docker. `QBOT_AGENT=fake` (`make dev`) runs the demo fake model
+    in-process instead."""
+    if os.environ.get("QBOT_AGENT") == "fake":
+        return InProcessAgentRunner(gateway, demo_model(delay=0.6))
+    from qbot.container.docker import DockerAgentRunner
+
+    return DockerAgentRunner(gateway_port=gateway_port)

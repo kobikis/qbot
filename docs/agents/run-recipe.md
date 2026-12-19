@@ -14,8 +14,8 @@ QBOT_DATA_DIR="$QBOT_STATE/data" uv run --locked uvicorn e2e_app:create_e2e_app 
   --host 127.0.0.1 --port 3100 > "$QBOT_STATE/server.log" 2>&1 &
 ```
 
-This is the e2e app (`tests/e2e_app.py`): the real app with an empty data dir under `QBOT_DATA_DIR` and secrets
-in memory, never the Keychain. Never boot `qbot.app` itself in a sandbox: its secrets go to the Keychain and its
+This is the e2e app (`tests/e2e_app.py`): the real app with an empty data dir under `QBOT_DATA_DIR`, secrets
+in memory (never the Keychain), and the agent in-process on a scripted fake model (no Docker, no Claude). Never boot `qbot.app` itself in a sandbox: its secrets go to the Keychain and its
 data to `~/.local/share/qbot`. It listens on 127.0.0.1:3100 only; open the UI at http://localhost:3100
 (passkeys need a domain name, and the app sends 127.0.0.1 there). `make deps` takes about a minute from a
 fresh clone, the UI build a few seconds.
@@ -47,3 +47,11 @@ QBOT_E2E_PORT=3199 make check
 
 ruff, pyright (strict), tsc, pytest, Vitest, then Playwright against its own app on `QBOT_E2E_PORT`, serving
 the built UI. Pick a free port when several checkouts run at once.
+
+The agent's image needs Docker, so `make check` never builds or runs it. Where Docker is available (CI's
+`agent-image` job, or the Owner's Mac):
+
+```sh
+make agent-image   # builds qbot-agent from docker/agent.Dockerfile, labelled with its code hash
+make agent-smoke   # one Task in that image, locked down, through the gateway, against a fake model server
+```

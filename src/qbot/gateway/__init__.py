@@ -1,0 +1,275 @@
+"""The gateway (ADR-0001): the agent's only way out, part of the app, on a port of its own.
+
+It holds no secret itself: it reads the Owner's from the `SecretStore` when it adds one to a call.
+It serves, to a caller with a running Task's key:
+- `POST /anthropic/v1/messages` (and `count_tokens`): the model call, with the Owner's key added;
+- `POST /checkpoints/{get,list,put,writes}`: the agent's checkpointer, for that Task's thread;
+- `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`).
+It refuses everything else: other paths, callers without a key, other host names, browsers.
+
+`Gateway.app` is an ASGI app. The service serves it on 127.0.0.1:`QBOT_GATEWAY_PORT` beside the
+UI (`qbot.serve`); in tests and `make dev` the in-process agent calls it with no socket.
+"""
+
+import ipaddress
+import json
+import logging
+import os
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_HOST, ModelChoice
+from qbot.db import Database
+from qbot.deps import Clock
+from qbot.gateway import checkpoints
+from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
+from qbot.gateway.anthropic import checked_body as checked_model_call
+from qbot.gateway.grants import Grant, Grants
+from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult
+from qbot.secret_store import SecretError, SecretStore
+
+log = logging.getLogger("qbot.gateway")
+
+NOT_LOCAL = "The gateway only answers on this Mac."
+WRONG_HOST = f"The gateway only answers as {GATEWAY_HOST}."
+NO_BROWSERS = "The gateway doesn't answer browsers."
+NO_KEY_GIVEN = "The gateway needs a running Task's key."
+NOT_SERVED = "The gateway doesn't serve that."
+MAX_JSON_BYTES = 40 * 1024 * 1024
+DEFAULT_GATEWAY_PORT = 3180
+
+
+def gateway_port(env: Mapping[str, str] | None = None) -> int:
+    """QBOT_GATEWAY_PORT (3180): where the service serves the gateway, on 127.0.0.1."""
+    value = (os.environ if env is None else env).get("QBOT_GATEWAY_PORT")
+    return int(value) if value else DEFAULT_GATEWAY_PORT
+
+
+MAX_TOOL_CALL_BYTES = 256 * 1024
+
+
+def is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def _refusal(status: int, detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=status)
+
+
+def _key(request: Request) -> str | None:
+    api_key = request.headers.get("x-api-key")
+    if api_key:
+        return api_key
+    auth = request.headers.get("authorization", "")
+    scheme, _, token = auth.partition(" ")
+    if scheme.lower() == "bearer" and token:
+        return token.strip()
+    return None
+
+
+def _validation_words(error: ValidationError) -> str:
+    """What was wrong, by field, never repeating the value sent."""
+    parts = [
+        f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg']}"
+        for e in error.errors(include_input=False, include_url=False)[:5]
+    ]
+    return "Those arguments don't fit: " + "; ".join(parts) + "."
+
+
+async def _parsed[M: BaseModel](request: Request, model: type[M], limit: int = MAX_JSON_BYTES) -> M:
+    raw = await request.body()
+    if len(raw) > limit:
+        raise Refused(413, "That request is too large.")
+    try:
+        return model.model_validate_json(raw)
+    except ValidationError as error:
+        raise Refused(422, _validation_words(error)) from None
+
+
+class _ToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str
+    arguments: dict[str, Any]
+
+
+def _cut(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n… (cut to {limit} characters)"
+
+
+class Gateway:
+    def __init__(
+        self,
+        *,
+        database: Database,
+        secret_store: SecretStore,
+        clock: Clock,
+        tools: ToolRegistry,
+        anthropic: AnthropicUpstream | None = None,
+        client_allowed: Callable[[str], bool] = is_loopback,
+    ) -> None:
+        self.database = database
+        self.secret_store = secret_store
+        self.clock = clock
+        self.tools = tools
+        self.anthropic = anthropic if anthropic is not None else AnthropicUpstream()
+        self.grants = Grants()
+        self._client_allowed = client_allowed
+        self.app = self._build()
+
+    def open(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
+        """A grant for a Task that is starting: its key goes to the agent on stdin only."""
+        return self.grants.issue(task_id, thread_id, model)
+
+    def close(self, grant: Grant) -> None:
+        self.grants.revoke(grant)
+
+    def _build(self) -> FastAPI:
+        app = FastAPI(title="qbot gateway", openapi_url=None, docs_url=None, redoc_url=None)
+        app.middleware("http")(self._guard)
+
+        async def not_served(request: Request, _: Exception) -> Response:
+            log.info("refused %s %s: not served", request.method, request.url.path)
+            return _refusal(404, NOT_SERVED)
+
+        async def refused(request: Request, error: Exception) -> Response:
+            status, detail = (
+                (error.status, error.detail) if isinstance(error, Refused) else (500, "")
+            )
+            log.info("refused %s %s: %s", request.method, request.url.path, detail)
+            return _refusal(status, detail)
+
+        app.add_exception_handler(StarletteHTTPException, not_served)
+        app.add_exception_handler(Refused, refused)
+
+        app.post(ANTHROPIC_PATH + "/{path:path}")(self._model_call)
+        app.post("/checkpoints/get")(self._checkpoint_get)
+        app.post("/checkpoints/list")(self._checkpoint_list)
+        app.post("/checkpoints/put")(self._checkpoint_put)
+        app.post("/checkpoints/writes")(self._checkpoint_writes)
+        app.post("/tools/list")(self._tools_list)
+        app.post("/tools/call")(self._tools_call)
+        return app
+
+    async def _guard(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        why: tuple[int, str] | None = None
+        client = request.client.host if request.client is not None else ""
+        hostname = urlsplit(f"//{request.headers.get('host', '')}").hostname
+        if not self._client_allowed(client):
+            why = (403, NOT_LOCAL)
+        elif hostname != GATEWAY_HOST:
+            why = (403, WRONG_HOST)
+        elif "origin" in request.headers or "sec-fetch-site" in request.headers:
+            why = (403, NO_BROWSERS)
+        else:
+            key = _key(request)
+            grant = self.grants.find(key) if key else None
+            if grant is None:
+                why = (401, NO_KEY_GIVEN)
+            else:
+                request.state.grant = grant
+        if why is not None:
+            log.info("refused %s %s: %s", request.method, request.url.path, why[1])
+            return _refusal(*why)
+        return await call_next(request)
+
+    # --- The model call ---
+
+    async def _model_call(self, path: str, request: Request) -> Response:
+        grant: Grant = request.state.grant
+        body = checked_model_call(await request.body(), grant.model.name)
+        try:
+            api_key = await run_in_threadpool(self.secret_store.read, ANTHROPIC_KEY_SECRET)
+        except SecretError:
+            api_key = None
+        if not api_key:
+            raise Refused(503, NO_KEY)
+        status, headers, chunks = await self.anthropic.forward(
+            "/" + path, request.url.query, dict(request.headers), body, api_key
+        )
+        return StreamingResponse(chunks, status_code=status, headers=headers)
+
+    # --- Checkpoints ---
+
+    async def _checkpoint_get(self, request: Request) -> dict[str, Any]:
+        body = await _parsed(request, checkpoints.GetCheckpoint)
+        thread = request.state.grant.thread_id
+        with self.database.connect() as db:
+            return {"checkpoint": checkpoints.get(db, thread, body)}
+
+    async def _checkpoint_list(self, request: Request) -> dict[str, Any]:
+        body = await _parsed(request, checkpoints.ListCheckpoints)
+        thread = request.state.grant.thread_id
+        with self.database.connect() as db:
+            return {"checkpoints": checkpoints.list_(db, thread, body)}
+
+    async def _checkpoint_put(self, request: Request) -> dict[str, Any]:
+        body = await _parsed(request, checkpoints.PutCheckpoint)
+        with self.database.connect() as db:
+            checkpoints.put(db, request.state.grant.thread_id, body)
+        return {}
+
+    async def _checkpoint_writes(self, request: Request) -> dict[str, Any]:
+        body = await _parsed(request, checkpoints.PutWrites)
+        with self.database.connect() as db:
+            checkpoints.put_writes(db, request.state.grant.thread_id, body)
+        return {}
+
+    # --- qbot's tools ---
+
+    async def _tools_list(self, request: Request) -> dict[str, Any]:
+        await _parsed(request, _Empty, limit=1024)
+        return {"tools": [tool.spec() for tool in self.tools.all()]}
+
+    async def _tools_call(self, request: Request) -> dict[str, Any]:
+        grant: Grant = request.state.grant
+        call = await _parsed(request, _ToolCall, limit=MAX_TOOL_CALL_BYTES)
+        tool = self.tools.get(call.name)
+        if tool is None:
+            raise Refused(404, f"qbot has no tool named {call.name[:64]}.")
+        if grant.calls[tool.name] >= tool.max_calls_per_task:
+            raise Refused(
+                429,
+                f"{tool.name} has been called its {tool.max_calls_per_task} times for this "
+                "Task. Answer with what you have.",
+            )
+        try:
+            arguments = tool.input.model_validate_json(json.dumps(call.arguments))
+        except ValidationError as error:
+            raise Refused(422, _validation_words(error)) from None
+        grant.calls[tool.name] += 1
+        with self.database.connect() as db:
+            context = ToolContext(
+                task_id=grant.task_id,
+                thread_id=grant.thread_id,
+                db=db,
+                clock=self.clock,
+                add_answer_line=grant.add_answer_line,
+            )
+            outcome = tool.run(context, arguments)
+            result: ToolResult = await outcome if isinstance(outcome, Awaitable) else outcome
+        content: list[dict[str, str]] = [
+            {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
+        ]
+        content += [
+            {"type": "image", "mime_type": image.mime_type, "base64": image.base64}
+            for image in result.images
+        ]
+        return {"content": content}
+
+
+class _Empty(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)

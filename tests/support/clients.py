@@ -1,15 +1,19 @@
 """TestClients that talk to the app as the Owner's browser does: from 127.0.0.1, at localhost."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi.testclient import TestClient
 
+from qbot.agent.fake_model import demo_model
 from qbot.app import create_app
+from qbot.gateway import Gateway
+from qbot.gateway.tools import ToolRegistry
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
+from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.fakes import MemorySecretStore
 
@@ -32,12 +36,18 @@ def local_client(
     secret_store: SecretStore | None = None,
     clock: FakeClock | None = None,
     client_host: str = "127.0.0.1",
+    agent_runner: Callable[[Gateway], AgentRunner] | None = None,
+    gateway_tools: ToolRegistry | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
+    """The app, with the agent in-process on the demo fake model unless `agent_runner` says
+    otherwise: a test never reaches Docker or a real model."""
     app = create_app(
         settings,
         secret_store=secret_store if secret_store is not None else MemorySecretStore(),
         clock=clock if clock is not None else FakeClock(),
+        agent_runner=agent_runner or (lambda gateway: InProcessAgentRunner(gateway, demo_model())),
+        gateway_tools=gateway_tools,
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

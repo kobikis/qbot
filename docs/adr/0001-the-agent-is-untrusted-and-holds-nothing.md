@@ -16,3 +16,47 @@ qbot is two parts:
 - **No shell or code execution in the agent.** If one is added later, the container is its sandbox, and its network needs its own rule.
 
 Origin: software-factory ADR-0004 and its amendments (gateway, container), and the grilling record in `docs/design/2026-12-19-split/`.
+
+## Amendment (qbot#4): how the agent reaches the gateway, and only the gateway
+
+On Docker Desktop for macOS a container can't be given a network that ends at one Mac port, and the Mac can't
+listen on a Docker network. So the route and the right to use it are two separate things.
+
+**The route (no general egress).**
+- The gateway is a second listening socket of the app process, `127.0.0.1:3180` (`QBOT_GATEWAY_PORT`). The one
+  server sends each request to the gateway or to the UI by the port its socket accepted it on (never by a
+  header), so the gateway isn't served on 3100 and the UI isn't served on 3180.
+- The agent's container is on `qbot-agent`, a Docker network made `--internal`: it has no route out at all, not
+  to the internet and not to the Mac. qbot refuses to start the agent if that network exists without being
+  internal.
+- A relay container (`qbot-agent-relay`, the agent's own image, locked down the same way) is on `qbot-agent`
+  under the alias `qbot-gateway`, and on its own egress network. It passes TCP from `qbot-gateway:8080` to
+  `host.docker.internal:<gateway port>` and nowhere else; Docker Desktop delivers that to the Mac's loopback.
+- The container gets no env, no mount and no published port. A tmpfs `/tmp` is its only writable place.
+
+**The right to use it (other local processes can't act as the agent).** Any process on the Mac, and any other
+container, can open `127.0.0.1:3180`, so being able to connect proves nothing.
+- Each Task gets its own key: 256 random bits, written only to the container's stdin (never its env, arguments
+  or files), and revoked when the Task ends. The ticket's per-boot key became a per-Task key: a leaked key then
+  dies with its Task, and the key fixes what the caller may touch (its own Task's checkpoints, its own model,
+  its own tool-call counts).
+- The gateway also refuses a caller that isn't on loopback, a `Host` other than `qbot-gateway`, and anything a
+  browser sends (`Origin` or `Sec-Fetch-*`), so a web page or a DNS-rebinding name can't use it even if it knew
+  a key.
+- The UI's own guard (ADR-0005 amendment) still refuses `host.docker.internal` and every other non-local host
+  name. It wasn't loosened for the agent: the agent never needs the UI, and the relay reaches the gateway's port
+  only.
+
+**The model call** goes through the gateway too: the agent's Anthropic client has the gateway as its base URL
+and the Task's key as its "API key". The gateway forwards only the Messages API, for the Task's model, never
+with `mcp_servers`, and swaps the key for the Owner's from the Keychain; it never follows a redirect.
+
+**Tests and dev** run the same agent code in-process (no Docker), calling the gateway's app with no socket
+through the same checks. One CI job builds the image and runs a smoke Task in it against a fake model server
+(`make agent-image`, `make agent-smoke`); its probe checks that the agent's network reaches the gateway and
+nothing else. On Linux (CI), `host-gateway` isn't the host's loopback, so the smoke test alone adds a forwarder
+on the host to the loopback gateway; the gateway itself is unchanged.
+
+**The image** holds the agent's code and its locked dependencies only, built from `docker/agent.Dockerfile`
+with an ignore file that lets nothing else in. It is labelled with a hash of that code, and qbot refuses a
+stale image with "Rebuild it with `make agent-image`".

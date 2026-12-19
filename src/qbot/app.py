@@ -1,6 +1,7 @@
 """The qbot app: the FastAPI process that serves the API and the built UI (ADR-0005)."""
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -11,10 +12,15 @@ from qbot.auth.ceremonies import Ceremonies
 from qbot.auth.guard import local_only
 from qbot.db import Database
 from qbot.deps import Clock, utc_now
+from qbot.gateway import Gateway, gateway_port
+from qbot.gateway.anthropic import AnthropicUpstream
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.routing import include_area_routers
 from qbot.secret_store import SecretStore
 from qbot.secret_store.keychain import KeychainSecretStore
 from qbot.settings import Settings
+from qbot.tasks.runner import AgentRunner, runner_from_env
+from qbot.tasks.service import TaskService
 from qbot.ui import mount_ui
 
 
@@ -30,18 +36,50 @@ def create_app(
     *,
     secret_store: SecretStore | None = None,
     clock: Clock | None = None,
+    agent_runner: Callable[[Gateway], AgentRunner] | None = None,
+    gateway_tools: ToolRegistry | None = None,
+    anthropic: AnthropicUpstream | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
-    passes nothing and gets `Settings.from_env()`, the Keychain and the real clock."""
+    passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
+    Docker and every area's gateway tools.
+
+    `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
+    `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
+    is the gateway's ASGI app, which `python -m qbot` serves on its own port (`qbot.serve`).
+    """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
     database.migrate()
+    store = secret_store if secret_store is not None else KeychainSecretStore()
+    now = clock if clock is not None else utc_now
+    gateway = Gateway(
+        database=database,
+        secret_store=store,
+        clock=now,
+        tools=gateway_tools if gateway_tools is not None else discover_tools(),
+        anthropic=anthropic,
+    )
+    runner = (
+        agent_runner(gateway)
+        if agent_runner is not None
+        else runner_from_env(gateway, gateway_port())
+    )
+    tasks = TaskService(database=database, clock=now, gateway=gateway, runner=runner)
+    tasks.fail_unfinished()
 
-    app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        yield
+        await tasks.aclose()
+
+    app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.database = database
-    app.state.secret_store = secret_store if secret_store is not None else KeychainSecretStore()
-    app.state.clock = clock if clock is not None else utc_now
+    app.state.secret_store = store
+    app.state.clock = now
+    app.state.gateway = gateway
+    app.state.tasks = tasks
     app.state.ceremonies = Ceremonies()
     app.middleware("http")(local_only(settings))
     app.add_exception_handler(RequestValidationError, _validation_error)
