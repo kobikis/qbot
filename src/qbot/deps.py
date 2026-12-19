@@ -31,7 +31,8 @@ def get_database(request: Request) -> Database:
 
 
 def get_db(database: Annotated[Database, Depends(get_database)]) -> Iterator[sqlite3.Connection]:
-    """A connection in a transaction for one request: committed when the request's work is done."""
+    """A connection in a transaction for one request: committed before the response goes out, so
+    the browser's next request sees what this one wrote (a new session, say)."""
     with database.connect() as conn:
         yield conn
 
@@ -45,7 +46,7 @@ def get_secret_store(request: Request) -> SecretStore:
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
+DbDep = Annotated[sqlite3.Connection, Depends(get_db, scope="function")]
 ClockDep = Annotated[Clock, Depends(get_clock)]
 SecretStoreDep = Annotated[SecretStore, Depends(get_secret_store)]
 
