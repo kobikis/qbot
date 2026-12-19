@@ -33,7 +33,7 @@ An image, audio or video file on a Note or on a message to qbot.
 _Avoid_: Upload, media
 
 **Fact**:
-A short fact or standing instruction the Owner writes, which qbot gets with every Task.
+A short fact or standing instruction the Owner writes ("my manager is Dana", "answer in Hebrew"), which qbot gets with every Task, at the end of its instructions and in the Owner's order. At most 50, 300 characters each. Only the Owner adds one; qbot may propose one, kept only if the Owner taps Remember in the Inbox. An edit shows in the very next Task, in the same Conversation too. It isn't a private read: it is the Owner's own instruction and can end up in web searches and MCP calls, so secrets belong in a Note instead.
 _Avoid_: Memory, preference, profile
 
 **To-do**:

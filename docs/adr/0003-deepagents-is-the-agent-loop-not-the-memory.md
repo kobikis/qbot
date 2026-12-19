@@ -30,3 +30,7 @@ Why: deepagents saves writing a loop, planning, Subagents and approvals, but it 
 - the agent reports the paused calls; the app checks each against the tool's strict input and words it with the tool's `describe` as a Proposal in the Inbox. A call it can't put to the Owner (no such tool, bad arguments, more than 5 Proposals in one Task) is rejected with words for the model and never shown;
 - Approve or Reject resumes the checkpointed thread with the decisions, in a new run, after a restart too;
 - **the gateway runs a marked tool only for a call matching an approved Proposal of the same thread (tool and canonical arguments), and only once.** An agent that skips the pause, edits the call, or a Subagent without `interrupt_on`, gets a refusal.
+
+## Amendment (qbot#11): how Facts reach a Task
+
+The Facts are added by qbot's own small agent middleware (`qbot.agent.facts.FactsMiddleware`), not MemoryMiddleware. At the start of every run the agent asks the gateway for the Facts section (`POST /facts`, written by the app, `qbot.facts.prompt`) and the middleware appends it to the system prompt on each model call. Nothing of it is kept in the thread's state, so an edit shows in the next Task of a Conversation, and in a paused Task once it carries on. It is the last middleware the agent passes to `create_deep_agent`, so the Facts end the system prompt after deepagents' own sections; deepagents puts its SkillsMiddleware after caller middleware, so whoever adds Skills keeps the Facts last (`tests/test_facts_in_tasks.py` checks the prompt ends with them).
