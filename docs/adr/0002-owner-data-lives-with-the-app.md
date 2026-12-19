@@ -10,7 +10,7 @@ All Owner data is in the app's SQLite database under `~/.local/share/qbot/`, wit
 
 The agent reaches this data only through typed gateway calls:
 - **Reads:** search Notes and Lists, read Facts, recall past Tasks, list To-dos.
-- **Writes:** Proposals, which take effect only when the Owner approves them, plus two automatic adds the Owner allowed: To-dos and List items. Both are tagged as the agent's and capped.
+- **Writes:** Proposals, which take effect only when the Owner approves them, plus the automatic adds the Owner allowed: To-dos and List items, tagged as the agent's and capped, and, in a run of a Schedule only, that Schedule's tracked values (`track_value`: a checked name and unit and a number, at most 10 a run, 20 series a Schedule, one point a day). qbot writes the line under the answer itself.
 
 **Why:** a hijacked agent must not be able to edit Facts, Schedules or Skills, or silently change a stored phone number. In software-factory the Assistant's notes and memory lived in its zone, a folder mounted into the container. Here the container mounts nothing, so its worst case is a wrong answer or a rejected Proposal. Keeping the checkpointer's state in the app also means a dead or rebuilt container never loses a Conversation or a pending approval.
 

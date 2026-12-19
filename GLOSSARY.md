@@ -41,8 +41,12 @@ Something the Owner has to do, on the Owner's to-do list, sometimes with a due d
 _Avoid_: Task, reminder, action item
 
 **Schedule**:
-A Task the Owner set to run once or on a repeating rule.
+A Task the Owner set to run once or on a repeating rule, in the Owner's time zone. The morning digest is a Schedule like any other.
 _Avoid_: Cron job, routine, reminder
+
+**Tracked value**:
+A number a Schedule follows from run to run, such as a fare, each run adding that day's value.
+_Avoid_: Metric, KPI, series
 
 **Watch**:
 A rule the Owner approved that checks a source (mail, GitHub, calendar) and either tells the Owner or starts a Task when something new appears.

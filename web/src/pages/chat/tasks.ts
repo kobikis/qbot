@@ -32,3 +32,14 @@ export interface Task {
   readonly plan: readonly PlanItem[];
   readonly lines: readonly string[];
 }
+
+/** qbot's own answer to a chat command (qbot.chat_commands): no Task was started. */
+export interface CommandReply {
+  readonly reply: string;
+  /** The page that shows what the command did, e.g. "/schedules". */
+  readonly open: string | null;
+}
+
+export function isCommandReply(sent: Task | CommandReply): sent is CommandReply {
+  return "reply" in sent;
+}

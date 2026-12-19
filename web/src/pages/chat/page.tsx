@@ -1,16 +1,17 @@
 import { CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { MessageFiles, sentFiles } from "./message-files";
 import { inProgress, statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
-import type { Task } from "./tasks";
+import { isCommandReply, type CommandReply, type Task } from "./tasks";
 
 /** Follows a working Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
@@ -48,6 +49,7 @@ export default function ChatPage() {
   const [error, setError] = useState<string>();
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
 
   const update = useCallback((task: Task) => {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
@@ -87,10 +89,16 @@ export default function ChatPage() {
     setError(undefined);
     try {
       const body = files.length > 0 ? { text, files: await sentFiles(files) } : { text };
-      const task = await api<Task>("/api/tasks", { body });
-      setTasks((current) => [...(current ?? []), task]);
+      const sent = await api<Task | CommandReply>("/api/tasks", { body });
       setText("");
       setFiles([]);
+      // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
+      if (isCommandReply(sent)) {
+        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
+        if (sent.open !== null) void navigate(sent.open);
+        return;
+      }
+      setTasks((current) => [...(current ?? []), sent]);
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {
       setError(problem(caught));
