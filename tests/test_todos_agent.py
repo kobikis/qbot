@@ -15,10 +15,10 @@ from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
-from qbot.tasks.prompt import system_prompt
+from qbot.tasks.prompt import area_prompt_parts
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
-from support.clients import FakeClock, local_client, register_owner
+from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
 
@@ -159,11 +159,12 @@ def test_adds_none_once_the_list_holds_200_open(gateway: Gateway) -> None:
     assert grant.answer_lines == ["The to-do list is full (200 open), so 1 wasn't added."]
 
 
-def test_the_system_prompt_says_a_dated_to_do_is_how_the_owner_is_reminded() -> None:
-    prompt = system_prompt(FakeClock()())
+def test_every_tasks_prompt_says_a_dated_to_do_is_how_the_owner_is_reminded(
+    gateway: Gateway,
+) -> None:
+    [part] = [p for p in area_prompt_parts(gateway.database, "task-1") if "add_todo" in p]
 
-    assert "add_todo" in prompt
-    assert "never tell the Owner you can't remind them" in prompt
+    assert "never tell the Owner you can't remind them" in part
 
 
 def _todo_script(request: TaskRequest) -> BaseChatModel:

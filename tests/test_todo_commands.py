@@ -1,12 +1,12 @@
 """The Owner's `todo …` and `todos` in the chat: answered by the app, never by the model. The web
-chat sends a message to /api/commands first; Slack and Telegram call the same commands."""
+chat sends them to POST /api/tasks like any message; Slack and Telegram call the same commands."""
 
 from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
-from qbot.commands import CommandContext, run_command
+from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.db import Database
 from qbot.settings import Settings
 from support.clients import FakeClock
@@ -19,10 +19,12 @@ def jerusalem(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
     clock.now = datetime(2026, 12, 17, 22, 30, tzinfo=UTC)
 
 
-def _say(client: TestClient, text: str) -> str | None:
-    response = client.post("/api/commands", json={"text": text})
+def _say(client: TestClient, text: str) -> str:
+    response = client.post("/api/tasks", json={"text": text})
     assert response.status_code == 200, response.text
-    return response.json()["reply"]
+    body = response.json()
+    assert body["open"] == "/todos"
+    return body["reply"]
 
 
 def test_todo_adds_a_to_do_reading_day_words_in_the_owners_time_zone(owner: TestClient) -> None:
@@ -33,19 +35,18 @@ def test_todo_adds_a_to_do_reading_day_words_in_the_owners_time_zone(owner: Test
     [first, second] = owner.get("/api/todos").json()["open"]
     assert (first["text"], first["surface"], first["source"]) == ("Call the bank", "web", "owner")
     assert second["text"] == "buy milk"
-
-
-def test_the_web_chat_links_the_to_dos_page_under_the_reply(owner: TestClient) -> None:
-    response = owner.post("/api/commands", json={"text": "todo buy milk"}).json()
-
-    assert response["see"] == {"label": "To-dos", "path": "/todos"}
+    assert owner.get("/api/tasks").json() == []
 
 
 def test_todo_says_why_one_isnt_added(owner: TestClient) -> None:
     _say(owner, "todo buy milk")
 
-    assert _say(owner, "todo") == "Couldn't add that to-do: A to-do needs some words."
-    assert _say(owner, "todo Buy milk.") == (
+    empty = owner.post("/api/tasks", json={"text": "todo"})
+    again = owner.post("/api/tasks", json={"text": "todo Buy milk."})
+
+    assert (empty.status_code, again.status_code) == (400, 400)
+    assert empty.json()["detail"] == "Couldn't add that to-do: A to-do needs some words."
+    assert again.json()["detail"] == (
         "Couldn't add that to-do: That's already on your to-do list (#1)."
     )
 
@@ -72,27 +73,31 @@ def test_todos_lists_at_most_20(owner: TestClient) -> None:
     for number in range(23):
         _say(owner, f"todo thing {number}")
 
-    reply = _say(owner, "todos") or ""
+    lines = _say(owner, "todos").splitlines()
 
-    lines = reply.splitlines()
     assert lines[0] == "To-dos (23 open):"
     assert len(lines) == 22
     assert lines[-1] == "…and 3 more on the To-dos page."
 
 
-@pytest.mark.parametrize("text", ["todoist sync", "what's on my todo list?", "Tell me a joke"])
-def test_anything_else_is_left_for_a_task(owner: TestClient, text: str) -> None:
-    assert _say(owner, text) is None
-    assert owner.get("/api/todos").json()["open"] == []
+@pytest.mark.parametrize("text", ["todoist sync", "what's on my todo list?"])
+def test_other_words_are_left_for_a_task(settings: Settings, clock: FakeClock, text: str) -> None:
+    database = Database(settings.db_path)
+    database.migrate()
+
+    assert run_chat_command(database, clock, text) is None
 
 
 def test_slack_and_telegram_run_the_same_commands(settings: Settings, clock: FakeClock) -> None:
     database = Database(settings.db_path)
     database.migrate()
-    with database.connect() as db:
-        reply = run_command(CommandContext(db=db, now=clock(), surface="telegram"), "todo a b sat")
-        row = db.execute("SELECT text, surface FROM todos").fetchone()
+
+    reply = run_chat_command(database, clock, "todo a b sat", surface="telegram")
+    with pytest.raises(ChatCommandRefused, match="already on your to-do list"):
+        run_chat_command(database, clock, "todo A B sat", surface="slack")
 
     assert reply is not None
     assert reply.text == "Added to-do #1: a b sat"
+    with database.connect() as db:
+        row = db.execute("SELECT text, surface FROM todos").fetchone()
     assert (row["text"], row["surface"]) == ("a b sat", "telegram")

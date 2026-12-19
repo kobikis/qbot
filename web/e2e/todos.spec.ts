@@ -69,23 +69,22 @@ test("the Owner adds a to-do on the To-dos page, snoozes it, marks it done and d
   await expect(done).toHaveCount(0);
 });
 
-test("`todo … friday` in the chat adds a to-do due that day without asking qbot, and `todos` lists it", async ({ page }) => {
+test("`todo … friday` in the chat adds a to-do due that day without asking qbot, and `todos` opens the list", async ({ page }) => {
   const text = `Call the bank ${randomUUID()}`;
   await page.goto("/chat");
 
   await ask(page, `todo ${text} Friday`);
 
-  await expect(page.getByRole("textbox", { name: "Ask qbot" })).toHaveValue("");
-  const reply = page.getByTestId("command-reply");
-  await expect(reply).toHaveText(new RegExp(`^Added to-do #\\d+: ${text} \\(due \\d{4}-\\d{2}-\\d{2}\\)$`));
+  await expect(page.getByText(new RegExp(`^Added to-do #\\d+: ${text} \\(due \\d{4}-\\d{2}-\\d{2}\\)$`))).toBeVisible();
+  await expect(page).toHaveURL(/\/todos$/);
+  await expect(todoRow(page, "Open to-dos", text)).toContainText(/due \d{4}-\d{2}-\d{2}/);
+  await page.goto("/chat");
   await expect(page.getByRole("listitem", { name: `todo ${text} Friday` })).toHaveCount(0);
 
   await ask(page, "todos");
-  await expect(reply).toContainText(/^To-dos \(\d+ open\):/);
-  await expect(reply).toContainText(text);
+  await expect(page.getByText(/^To-dos \(\d+ open\):$/)).toBeVisible();
+  await expect(page).toHaveURL(/\/todos$/);
 
-  await page.getByRole("status", { name: "qbot's reply" }).getByRole("link", { name: "To-dos" }).click();
-  await expect(todoRow(page, "Open to-dos", text)).toContainText("due");
   const form = page.getByRole("form", { name: "New to-do" });
   await form.getByLabel("To-do").fill(text.toUpperCase());
   await form.getByRole("button", { name: "Add to-do" }).click();

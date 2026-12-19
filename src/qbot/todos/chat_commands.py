@@ -1,8 +1,8 @@
 """`todo <text> [day words]` and `todos`, the same on every Surface (ported from software-factory
-#263, #270). Slack and Telegram add their own Done / Tomorrow / Next week buttons to `todos`, from
-`store.listing`."""
+#263, #270). Replies are plain text: a to-do's words may come from mail through qbot. Slack and
+Telegram add their own Done / Tomorrow / Next week buttons to `todos`, from `store.listing`."""
 
-from qbot.commands import CommandContext, CommandReply, SeeAlso
+from qbot.chat_commands import ChatCommandContext, ChatCommandRefused, ChatReply
 from qbot.todos import store
 from qbot.todos.store import TodoRefused, TodoView
 from qbot.todos.words import is_todo_list, todo_words
@@ -10,7 +10,7 @@ from qbot.todos.words import is_todo_list, todo_words
 # How many open to-dos `todos` lists; the rest are on the To-dos page.
 LISTED = 20
 NONE_OPEN = 'No open to-dos. Send "todo" and what to do to add one.'
-TODOS_PAGE = SeeAlso(label="To-dos", path="/todos")
+PAGE = "/todos"
 
 
 def added_words(todo: TodoView) -> str:
@@ -34,17 +34,17 @@ def list_words(open_: list[TodoView]) -> str:
     return "\n".join(lines)
 
 
-def todo_command(context: CommandContext, text: str) -> CommandReply | None:
+def _todos(ctx: ChatCommandContext, text: str) -> ChatReply | None:
     if is_todo_list(text):
-        return CommandReply(list_words(store.listing(context.db, context.now).open), TODOS_PAGE)
+        return ChatReply(text=list_words(store.listing(ctx.db, ctx.clock()).open), open=PAGE)
     said = todo_words(text)
     if said is None:
         return None
     try:
-        todo = store.add(context.db, context.now, said.text, said.due, context.surface)
+        todo = store.add(ctx.db, ctx.clock(), said.text, said.due, ctx.surface)
     except TodoRefused as refused:
-        return CommandReply(f"Couldn't add that to-do: {refused}")
-    return CommandReply(added_words(todo), TODOS_PAGE)
+        raise ChatCommandRefused(f"Couldn't add that to-do: {refused}") from None
+    return ChatReply(text=added_words(todo), open=PAGE)
 
 
-commands = [todo_command]
+commands = [_todos]

@@ -18,7 +18,6 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from qbot.commands import Surface
 from qbot.deps import timestamp
 from qbot.todos.words import due_day, local_date, owner_zone
 
@@ -26,6 +25,8 @@ TEXT_LIMIT = 200
 MAX_OPEN = 200
 KEPT_DAYS = 7
 
+# Where the Owner added one (qbot.chat_commands.ChatCommandContext.surface).
+Surface = Literal["web", "slack", "telegram"]
 Change = Literal["done", "snooze-tomorrow", "snooze-next-week"]
 CHANGES: tuple[Change, ...] = ("done", "snooze-tomorrow", "snooze-next-week")
 
