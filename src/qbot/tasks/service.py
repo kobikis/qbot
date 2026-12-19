@@ -596,14 +596,21 @@ class TaskService:
         await self._drain()
 
     async def _drain(self) -> None:
-        """Runs every waiting Task, in the order they were asked."""
-        async with self._database.transaction() as db:
+        """Runs every waiting Task, in the order they were asked. Each stops waiting as it is
+        launched, so one qbot stops before reaching still waits (and isn't charged a stop)."""
+        with self._database.read() as db:
             rows = db.execute(
                 "SELECT t.id FROM tasks t JOIN task_agent_runs r ON r.task_id = t.id "
                 "WHERE r.waiting = 1 AND t.status = 'working' ORDER BY t.started_at, t.rowid"
             ).fetchall()
-            db.execute("UPDATE task_agent_runs SET waiting = 0 WHERE waiting = 1")
         for row in rows:
+            async with self._database.transaction() as db:
+                taken = db.execute(
+                    "UPDATE task_agent_runs SET waiting = 0 WHERE task_id = ? AND waiting = 1",
+                    (row["id"],),
+                ).rowcount
+            if not taken:
+                continue  # Launched meanwhile.
             handed = self._launch(row["id"])
             self._notify(row["id"])
             # In order: the next one starts once this one's request has reached the agent.

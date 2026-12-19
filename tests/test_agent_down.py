@@ -220,6 +220,7 @@ class FlappingAgent:
         self.down: str | None = None
         self.fail_once: set[str] = set()
         self.requests: list[str] = []
+        self.resumed: list[str] = []
 
     async def prepare(self) -> None:
         if self.down is not None:
@@ -231,6 +232,8 @@ class FlappingAgent:
             self.fail_once.discard(request.text)
             raise AgentUnavailable(DOCKER_NOT_RUNNING)
         self.requests.append(request.text)
+        if request.resume:
+            self.resumed.append(request.text)
         yield json.dumps({"type": "answer", "text": f"Answered {request.text}."})
 
 
@@ -241,11 +244,13 @@ class SlowShow(httpx.AsyncBaseTransport):
     def __init__(self) -> None:
         self._inner = httpx.ASGITransport(FakeOllama().app)
         self.hold: Callable[[], bool] = lambda: False
+        self.holding = False
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/show":
             deadline = time.monotonic() + 5
             while self.hold() and time.monotonic() < deadline:
+                self.holding = True
                 await asyncio.sleep(0.01)
         return await self._inner.handle_async_request(request)
 
@@ -282,6 +287,53 @@ def test_an_agent_gone_again_while_the_queue_drains_is_retried_until_the_queue_r
         before = _ended(client, first["id"])
 
     assert (before["answer"], after["answer"]) == ("Answered first.", "Answered second.")
+
+
+def _choose_ollama(client: TestClient) -> None:
+    chose = client.put(
+        "/api/model",
+        json={
+            "provider": "ollama",
+            "ollamaUrl": "http://127.0.0.1:11434",
+            "ollamaModel": "qwen3:8b",
+        },
+    )
+    assert chose.status_code == 200, chose.text
+
+
+def test_tasks_still_queued_when_qbot_stops_mid_drain_arent_charged_a_stop(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    agent = FlappingAgent()
+    ollama = SlowShow()
+    with local_client(settings, agent_runner=lambda _: agent, ollama_transport=ollama) as client:
+        _app(client).state.tasks.retry_every = FAST_RETRY
+        register_owner(client, authenticator)
+        _choose_ollama(client)
+        agent.down = DOCKER_NOT_RUNNING
+        zero = _ask(client, "zero")
+        _until(client, zero["id"], lambda view: view["status"] == "queued")
+        _ask(client, "first")
+        second = _ask(client, "second")
+
+        # Back: the queue drains, and qbot stops while "first" is still starting.
+        ollama.hold = lambda: True
+        agent.down = None
+        _ended(client, zero["id"])
+        deadline = time.monotonic() + 5
+        while not ollama.holding and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ollama.holding
+
+    with local_client(
+        settings, agent_runner=lambda _: agent, ollama_transport=SlowShow()
+    ) as client:
+        sign_in(client, authenticator)
+        after = _ended(client, second["id"])
+
+    # "second" never ran before qbot stopped: its first run isn't a resume.
+    assert after["answer"] == "Answered second."
+    assert "second" not in agent.resumed
 
 
 def _leave_working(client: TestClient, task_id: str, *, stops: int) -> None:
