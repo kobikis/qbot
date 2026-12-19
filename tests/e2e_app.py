@@ -40,6 +40,7 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner
 from support.fakes import MemorySecretStore
 from support.proposing_model import ProposingChatModel, send_call
 from support.schedule_agent import track_script
+from support.todo_scripts import todo_script
 
 # Seconds before each fake model turn, so the e2e tests see the Task working.
 MODEL_DELAY = 0.8
@@ -53,8 +54,12 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(SEND):
         text = request.text.removeprefix(SEND).strip()[:500] or "Hello."
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
-    # `track: name = 612 $` tracks a value (in a Schedule's run).
-    return track_script(request.text, delay=MODEL_DELAY) or _demo(request)
+    # `track: name = 612 $` tracks a value (in a Schedule's run); "action items: …" adds to-dos.
+    return (
+        track_script(request.text, delay=MODEL_DELAY)
+        or todo_script(request, delay=MODEL_DELAY)
+        or _demo(request)
+    )
 
 
 AGENT_DOWN = "(agent down)"
