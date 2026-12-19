@@ -19,6 +19,15 @@ export interface PlanItem {
   readonly status: PlanStatus;
 }
 
+/** What the gateway counted for a Task's model calls: on Claude, an estimate in dollars. */
+export interface TaskCost {
+  readonly usd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly cacheReadTokens: number;
+}
+
 export interface Task {
   readonly id: string;
   /** The Conversation it belongs to; null only for a Task from before Conversations. */
@@ -34,6 +43,10 @@ export interface Task {
   readonly stepCount: number;
   readonly plan: readonly PlanItem[];
   readonly lines: readonly string[];
+  /** What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), once it started. */
+  readonly model?: string | null;
+  /** What its model calls cost, once it ended; null if nothing was counted. */
+  readonly cost?: TaskCost | null;
 }
 
 /** qbot's own answer to a chat command (qbot.chat_commands): no Task was started. */

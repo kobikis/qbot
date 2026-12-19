@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from httpx import AsyncBaseTransport
 
 from qbot.auth.ceremonies import Ceremonies
 from qbot.auth.guard import local_only
@@ -15,6 +16,8 @@ from qbot.deps import Clock, utc_now
 from qbot.gateway import Gateway, gateway_port
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.model.ollama import Ollama
+from qbot.model.task import TaskModels
 from qbot.routing import include_area_routers
 from qbot.secret_store import SecretStore
 from qbot.secret_store.keychain import KeychainSecretStore
@@ -40,11 +43,14 @@ def create_app(
     agent_runner: Callable[[Gateway], AgentRunner] | None = None,
     gateway_tools: ToolRegistry | None = None,
     anthropic: AnthropicUpstream | None = None,
+    ollama_transport: AsyncBaseTransport | None = None,
     timer_seconds: float | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
-    Docker and every area's gateway tools.
+    Docker and every area's gateway tools. Tests pass `anthropic` (an upstream with a fake's
+    transport) and `ollama_transport` (to a fake Ollama), which Settings → Model's checks and the
+    gateway both use.
 
     `agent_runner` builds the runner from the app's gateway: tests and the e2e app pass
     `lambda gateway: InProcessAgentRunner(gateway, <a scripted model>)`. `app.state.gateway.app`
@@ -58,19 +64,27 @@ def create_app(
     database.migrate()
     store = secret_store if secret_store is not None else KeychainSecretStore()
     now = clock if clock is not None else utc_now
+    ollama = Ollama(ollama_transport)
     gateway = Gateway(
         database=database,
         secret_store=store,
         clock=now,
         tools=gateway_tools if gateway_tools is not None else discover_tools(),
         anthropic=anthropic,
+        ollama=ollama,
     )
     runner = (
         agent_runner(gateway)
         if agent_runner is not None
         else runner_from_env(gateway, gateway_port())
     )
-    tasks = TaskService(database=database, clock=now, gateway=gateway, runner=runner)
+    tasks = TaskService(
+        database=database,
+        clock=now,
+        gateway=gateway,
+        runner=runner,
+        models=TaskModels(database, ollama),
+    )
     tasks.recover_unfinished()
 
     @asynccontextmanager
@@ -80,6 +94,7 @@ def create_app(
         yield
         await timer.stop()
         await tasks.aclose()
+        await ollama.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.settings = settings
@@ -88,6 +103,7 @@ def create_app(
     app.state.clock = now
     app.state.gateway = gateway
     app.state.tasks = tasks
+    app.state.ollama = ollama
     timer = Timer(
         discover_jobs(),
         TimerContext(database=database, clock=now, tasks=tasks, state=app.state),

@@ -15,11 +15,12 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import BaseMessage, HumanMessage
 
 import support.approval_area
-from qbot.agent.protocol import TaskRequest
+from qbot.agent.protocol import ModelChoice, TaskRequest
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
+from qbot.tasks.context import context_tokens
 from qbot.tasks.prompt import system_prompt
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.tasks.service import QUEUED, WAITING
@@ -418,3 +419,9 @@ def test_a_follow_up_waits_while_its_conversations_task_waits_for_the_owner(
         ("And Sam too", False),
     ]
     assert len({r.thread_id for r in agent.requests}) == 1
+
+
+def test_summarisation_counts_claudes_context_up_to_200k_and_leaves_ollama_to_its_num_ctx() -> None:
+    assert context_tokens(ModelChoice(provider="anthropic", name="claude-opus-5-5")) == 200_000
+    ollama = ModelChoice(provider="ollama", name="qwen3:8b", context_tokens=16_384)
+    assert context_tokens(ollama) is None

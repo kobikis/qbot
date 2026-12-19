@@ -6,10 +6,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi.testclient import TestClient
+from httpx import AsyncBaseTransport
 
 from qbot.agent.fake_model import demo_model
 from qbot.app import create_app
 from qbot.gateway import Gateway
+from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
@@ -38,6 +40,8 @@ def local_client(
     client_host: str = "127.0.0.1",
     agent_runner: Callable[[Gateway], AgentRunner] | None = None,
     gateway_tools: ToolRegistry | None = None,
+    anthropic: AnthropicUpstream | None = None,
+    ollama_transport: AsyncBaseTransport | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -48,6 +52,8 @@ def local_client(
         clock=clock if clock is not None else FakeClock(),
         agent_runner=agent_runner or (lambda gateway: InProcessAgentRunner(gateway, demo_model())),
         gateway_tools=gateway_tools,
+        anthropic=anthropic,
+        ollama_transport=ollama_transport,
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

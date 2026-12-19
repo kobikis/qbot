@@ -35,7 +35,8 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 - What an area does when a Task ends (done or failed) is `src/qbot/<area>/task_end.py` exporting `task_ended(db, now, task_id, status)` (see `qbot.tasks.ended`).
 - The Owner's Skills reach the agent through the gateway (`/skills/list`, `/skills/read`), never a mount: see `qbot.agent.skills` and the ADR-0003 amendment.
 - A route that writes runs its writes in `with qbot.deps.writing(db):`, or a busy database fails it as "locked".
-- To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`.
+- To drive the agent in a test, pass `agent_runner=lambda gateway: InProcessAgentRunner(gateway, <model factory>)` (`qbot.tasks.runner`) with a scripted model from `qbot.agent.fake_model`, or `through_gateway(gateway)` for the agent's real Claude/Ollama client against fakes (`create_app(anthropic=..., ollama_transport=...)`, `tests/support/fake_anthropic.py`, `fake_ollama.py`).
+- Settings → Model (`src/qbot/model/`) chooses each Task's model when it starts; the gateway meters Claude's usage against the per-Task budget (`qbot.gateway.usage`).
 
 ## Rules
 
