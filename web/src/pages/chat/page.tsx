@@ -1,21 +1,28 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, MessageSquarePlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useSearchParams } from "react-router";
 import { Page } from "@/components/shell/page";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { conversationDetail, tasksPath, type Conversations } from "./conversations";
 import { statusLine } from "./progress";
 import { TaskProgress } from "./task-progress";
 import type { Task } from "./tasks";
 
-/** Follows a working Task over SSE until it ends, calling `onTask` with each new view of it. */
+/** Whether the Task is still to end: waiting its turn, or working. */
+function active(task: Task): boolean {
+  return task.status === "queued" || task.status === "working";
+}
+
+/** Follows a queued or working Task over SSE until it ends, calling `onTask` with each new view of it. */
 function follow(id: string, onTask: (task: Task) => void): () => void {
   const source = new EventSource(`/api/tasks/${encodeURIComponent(id)}/events`);
   source.addEventListener("task", (event) => {
     const task = JSON.parse((event as MessageEvent<string>).data) as Task;
     onTask(task);
-    if (task.status !== "working") source.close();
+    if (!active(task)) source.close();
   });
   // The stream ends when the Task does; on any break, read the Task once more instead of retrying.
   source.onerror = () => {
@@ -37,7 +44,10 @@ function useNow(on: boolean): number {
 }
 
 export default function ChatPage() {
+  const [params, setParams] = useSearchParams();
+  const open = params.get("chat") ?? undefined;
   const [tasks, setTasks] = useState<readonly Task[]>();
+  const [past, setPast] = useState<Conversations>();
   const [loadError, setLoadError] = useState<string>();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -49,24 +59,39 @@ export default function ChatPage() {
     setTasks((current) => (current ?? []).map((candidate) => (candidate.id === task.id ? task : candidate)));
   }, []);
 
+  const loadPast = useCallback(() => {
+    api<Conversations>("/api/conversations").then(setPast, () => undefined);
+  }, []);
+
+  useEffect(loadPast, [loadPast]);
+
+  // The open Conversation's Tasks; none open is a new chat, empty until its first message.
   useEffect(() => {
-    api<Task[]>("/api/tasks").then(
-      (loaded) => setTasks(loaded),
-      (caught: unknown) => setLoadError(problem(caught)),
-    );
+    let current = true;
+    setLoadError(undefined);
+    if (open === undefined) {
+      setTasks([]);
+    } else {
+      setTasks((shown) => (shown?.length !== 0 && shown?.every((task) => task.conversationId === open) ? shown : undefined));
+      api<Task[]>(tasksPath(open)).then(
+        (loaded) => current && setTasks(loaded),
+        (caught: unknown) => current && setLoadError(problem(caught)),
+      );
+    }
     const streams = followed.current;
     return () => {
+      current = false;
       for (const stop of streams.values()) stop();
       streams.clear();
     };
-  }, []);
+  }, [open]);
 
-  // Follow each working Task once; a Task that ended needs no stream.
+  // Follow each queued or working Task once; a Task that ended needs no stream.
   useEffect(() => {
     for (const task of tasks ?? []) {
-      if (task.status === "working" && !followed.current.has(task.id)) {
+      if (active(task) && !followed.current.has(task.id)) {
         followed.current.set(task.id, follow(task.id, update));
-      } else if (task.status !== "working" && followed.current.has(task.id)) {
+      } else if (!active(task) && followed.current.has(task.id)) {
         followed.current.get(task.id)?.();
         followed.current.delete(task.id);
       }
@@ -76,15 +101,21 @@ export default function ChatPage() {
   const working = (tasks ?? []).some((task) => task.status === "working");
   const now = useNow(working);
 
+  function openChat(id: string | undefined) {
+    setParams(id === undefined ? {} : { chat: id });
+  }
+
   async function ask(event?: FormEvent) {
     event?.preventDefault();
     if (text.trim() === "" || sending) return;
     setSending(true);
     setError(undefined);
     try {
-      const task = await api<Task>("/api/tasks", { body: { text } });
+      const task = await api<Task>("/api/tasks", { body: { text, conversation: open } });
       setTasks((current) => [...(current ?? []), task]);
       setText("");
+      if (open === undefined && task.conversationId !== null) openChat(task.conversationId);
+      loadPast();
       requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
     } catch (caught) {
       setError(problem(caught));
@@ -101,8 +132,18 @@ export default function ChatPage() {
   }
 
   return (
-    <Page title="Chat" summary="Ask qbot something">
+    <Page
+      title="Chat"
+      summary="Ask qbot something"
+      actions={
+        <Button variant="outline" size="sm" onClick={() => openChat(undefined)} disabled={open === undefined}>
+          <MessageSquarePlus aria-hidden />
+          New chat
+        </Button>
+      }
+    >
       <section aria-label="Chat" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
+        {past !== undefined && past.count > 0 && <PastConversations past={past} open={open} onOpen={openChat} />}
         <div className="flex-1">
           {loadError !== undefined && (
             <p role="alert" className="m-0 text-sm text-failed">
@@ -112,7 +153,7 @@ export default function ChatPage() {
           {tasks !== undefined &&
             (tasks.length === 0 ? (
               <p className="m-0 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-                No Tasks yet. Ask qbot something below.
+                A new chat. Ask qbot something below; a follow-up sees the earlier turns.
               </p>
             ) : (
               <ol aria-label="Tasks" className="m-0 flex list-none flex-col gap-3 p-0">
@@ -154,6 +195,34 @@ export default function ChatPage() {
         <div ref={end} aria-hidden />
       </section>
     </Page>
+  );
+}
+
+/** "Past conversations (n)": folded, it opens to the latest active ones; each opens its chat. */
+function PastConversations({ past, open, onOpen }: { past: Conversations; open: string | undefined; onOpen: (id: string) => void }) {
+  const fold = useRef<HTMLDetailsElement>(null);
+  return (
+    <details ref={fold} className="mb-4 text-sm">
+      <summary className="cursor-pointer py-1 text-muted-foreground select-none">Past conversations ({past.count})</summary>
+      <ul aria-label="Past conversations" className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
+        {past.conversations.map((conversation) => (
+          <li key={conversation.id}>
+            <button
+              type="button"
+              aria-current={conversation.id === open ? "true" : undefined}
+              onClick={() => {
+                if (fold.current !== null) fold.current.open = false;
+                onOpen(conversation.id);
+              }}
+              className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent aria-[current=true]:bg-accent"
+            >
+              <span className="truncate">{conversation.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

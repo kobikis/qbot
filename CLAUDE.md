@@ -18,7 +18,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 
 - `src/qbot/`: the Python package. Built with uv (`pyproject.toml`, `uv.lock`), Python 3.14.
   - `src/qbot/agent/`: the untrusted agent (its image holds only this, `docker/agent.Dockerfile`); it imports nothing else of qbot.
-  - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress.
+  - `src/qbot/gateway/`: the agent's only way out (model call, checkpoints, qbot's tools); `src/qbot/container/`: the locked-down container; `src/qbot/tasks/`: Tasks and their live progress; `src/qbot/conversations/`: Conversations (each is the agent's thread), the queue behind a working Task, and the private-read flag.
 - `tests/`: pytest, one `test_<area>.py` per area, through public seams (e.g. FastAPI's `TestClient` on `create_app()`).
 - `web/`: the UI (Vite, React, TypeScript, Tailwind, shadcn/ui). Unit tests sit beside the code as `*.test.tsx` (Vitest, jsdom); e2e tests are `web/e2e/*.spec.ts` (Playwright).
 - `make check` runs everything; `make dev` runs FastAPI with reload plus Vite; `make help` lists the rest. The e2e server's port is `QBOT_E2E_PORT`.

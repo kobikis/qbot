@@ -70,6 +70,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        tasks.start_queued()
         yield
         await tasks.aclose()
 

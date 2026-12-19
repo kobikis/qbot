@@ -4,6 +4,7 @@ import type { Task } from "./tasks";
 
 const working: Task = {
   id: "t1",
+  conversationId: "c1",
   text: "Plan my day",
   status: "working",
   startedAt: "2026-12-18T10:00:00+00:00",
@@ -32,6 +33,10 @@ describe("a Task's status line", () => {
     };
     expect(statusLine(planned, at("2026-12-18T10:01:20Z"))).toBe("Working (1m 20s): Searching your notes · 2 of 3 done");
     expect(planCount(working)).toBeUndefined();
+  });
+
+  test("says a queued message waits for the Task before it", () => {
+    expect(statusLine({ ...working, status: "queued" }, at("2026-12-18T10:05:00Z"))).toBe("Queued: I'll take this once I've answered the last one.");
   });
 
   test("says how long it took once it ended", () => {

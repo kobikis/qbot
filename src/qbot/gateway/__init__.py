@@ -133,9 +133,12 @@ class Gateway:
         self.grants = Grants()
         self.app = self._build()
 
-    def open(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        """A grant for a Task that is starting: its key goes to the agent on stdin only."""
-        return self.grants.issue(task_id, thread_id, model)
+    def open(
+        self, task_id: str, thread_id: str, model: ModelChoice, *, read_private: bool = False
+    ) -> Grant:
+        """A grant for a Task that is starting: its key goes to the agent on stdin only.
+        `read_private`: the Task starts as having read something private (its Conversation's)."""
+        return self.grants.issue(task_id, thread_id, model, read_private=read_private)
 
     def close(self, grant: Grant) -> None:
         self.grants.revoke(grant)

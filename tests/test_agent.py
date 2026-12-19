@@ -49,7 +49,9 @@ def gateway(settings: Settings, secret_store: MemorySecretStore) -> Gateway:
     return make_gateway(settings, secret_store, tools=discover_tools(support.tool_area))
 
 
-def _request(grant: Grant, text: str = "Find my dentist's number") -> TaskRequest:
+def _request(
+    grant: Grant, text: str = "Find my dentist's number", context_tokens: int | None = None
+) -> TaskRequest:
     return TaskRequest(
         task_id=grant.task_id,
         thread_id=grant.thread_id,
@@ -57,10 +59,17 @@ def _request(grant: Grant, text: str = "Find my dentist's number") -> TaskReques
         system_prompt="You are qbot.",
         model=MODEL,
         key=grant.key,
+        context_tokens=context_tokens,
     )
 
 
-async def _run(gateway: Gateway, grant: Grant, model: Any, text: str = "Hi") -> list[AgentEvent]:
+async def _run(
+    gateway: Gateway,
+    grant: Grant,
+    model: Any,
+    text: str = "Hi",
+    context_tokens: int | None = None,
+) -> list[AgentEvent]:
     emitted: list[AgentEvent] = []
 
     async def emit(event: AgentEvent) -> None:
@@ -69,7 +78,9 @@ async def _run(gateway: Gateway, grant: Grant, model: Any, text: str = "Hi") -> 
     transport = httpx.ASGITransport(app=gateway.app, client=("127.0.0.1", 50000))
     client = GatewayClient(grant.key, transport=transport)
     try:
-        await run_task(_request(grant, text), gateway=client, model=model, emit=emit)
+        await run_task(
+            _request(grant, text, context_tokens), gateway=client, model=model, emit=emit
+        )
     finally:
         await client.aclose()
     return emitted
@@ -138,6 +149,41 @@ async def test_the_agents_state_is_saved_through_the_gateway_and_a_thread_carrie
     assert events == [AnswerEvent(text="You're Dana.")]
     said = [str(message.content) for message in Recording.seen[0]]
     assert said[-3:] == ["Hi, I'm Dana", "Hello! I'm qbot.", "Who am I?"]
+
+
+async def test_a_long_thread_is_summarised_from_the_models_context(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+    long_question = "Tell me about Lisbon. " + "Trams and tiles. " * 3000
+    await _run(gateway, grant, scripted("Lisbon is lovely."), text=long_question)
+
+    # A Conversation's next Task, on a model whose context the app says is 8,000 tokens: the
+    # earlier turns pass 85% of it, so deepagents summarises them before the model's call.
+    again = gateway.open("task-2", grant.thread_id, MODEL)
+    model = Recording(messages=iter(["You asked about Lisbon.", "Porto is lovely too."]))
+    Recording.seen = []
+    events = await _run(gateway, again, model, text="And Porto?", context_tokens=8_000)
+
+    assert events == [AnswerEvent(text="Porto is lovely too.")]
+    summarise, answer = Recording.seen
+    assert any("Trams and tiles." in str(m.content) for m in summarise)
+    sent = " ".join(str(m.content) for m in answer)
+    assert "You asked about Lisbon." in sent
+    assert "Trams and tiles." not in sent
+    assert "And Porto?" in sent
+
+
+async def test_a_thread_within_the_models_context_is_sent_whole(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+    long_question = "Tell me about Lisbon. " + "Trams and tiles. " * 3000
+    await _run(gateway, grant, scripted("Lisbon is lovely."), text=long_question)
+
+    again = gateway.open("task-2", grant.thread_id, MODEL)
+    model = Recording(messages=iter(["Porto is lovely too."]))
+    Recording.seen = []
+    await _run(gateway, again, model, text="And Porto?", context_tokens=200_000)
+
+    [answer] = Recording.seen
+    assert any("Trams and tiles." in str(m.content) for m in answer)
 
 
 async def test_another_tasks_key_starts_from_an_empty_thread(gateway: Gateway) -> None:

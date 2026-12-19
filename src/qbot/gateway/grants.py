@@ -27,6 +27,9 @@ class Grant:
     thread_id: str
     model: ModelChoice
     key: str = field(repr=False)
+    # Whether the Task has read something private (ADR-0004). It starts as its Conversation's;
+    # the app carries it to the Conversation's next Task.
+    read_private: bool = False
     calls: Counter[str] = field(default_factory=Counter[str])
     answer_lines: list[str] = field(default_factory=list[str])
 
@@ -41,8 +44,16 @@ class Grants:
     def __init__(self) -> None:
         self._by_digest: dict[str, Grant] = {}
 
-    def issue(self, task_id: str, thread_id: str, model: ModelChoice) -> Grant:
-        grant = Grant(task_id=task_id, thread_id=thread_id, model=model, key=secrets.token_hex(32))
+    def issue(
+        self, task_id: str, thread_id: str, model: ModelChoice, *, read_private: bool = False
+    ) -> Grant:
+        grant = Grant(
+            task_id=task_id,
+            thread_id=thread_id,
+            model=model,
+            key=secrets.token_hex(32),
+            read_private=read_private,
+        )
         self._by_digest[_digest(grant.key)] = grant
         return grant
 

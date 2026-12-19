@@ -14,7 +14,7 @@ Every tool starts at **Ask**. A tool the server later changes or adds isn't used
 - Each connection has **Allow all reads**.
 - Actions stay at Ask. Switching one On goes past a warning, because a sent email or a deleted row can't be undone and is how a hijacked agent does harm.
 
-**Private-read closing.** Once a Task has read anything private (a Note, a List, recalled Memory, or mail and calendar through MCP; Facts are the Owner's instructions and are not a private read), the On tools of every connection run by a different operator close for the rest of that Task, in every Subagent too. An operator is a registrable domain, or host:port for localhost. Connections the Owner marks as allowed to receive what qbot read are exempt.
+**Private-read closing.** Once a Task has read anything private (a Note, a List, recalled Memory, or mail and calendar through MCP; Facts are the Owner's instructions and are not a private read), the On tools of every connection run by a different operator close for the rest of that Task, in every Subagent too. An operator is a registrable domain, or host:port for localhost. Connections the Owner marks as allowed to receive what qbot read are exempt. A Conversation remembers that one of its Tasks read something private, and its later Tasks start closed, because the earlier turns they see hold what was read.
 
 Why: these rules are what stand between a prompt-injected email and the Owner's data. They are easy to loosen by accident, and surprising without the reasoning.
 

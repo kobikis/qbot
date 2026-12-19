@@ -7,7 +7,7 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 - the Plan (TodoListMiddleware, which is off by default since 0.7);
 - Subagents;
 - Skills;
-- summarisation;
+- summarisation, of a long Conversation (one deepagents thread per Conversation). The app tells the agent the model's context, at most 200k tokens since a longer Claude call costs more per token, and deepagents summarises the older turns at 85% of it;
 - `interrupt_on` as the **only** approval mechanism;
 - the checkpointer;
 - the StateBackend as per-Conversation scratch space, where large tool results are offloaded too.
