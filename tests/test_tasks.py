@@ -11,15 +11,13 @@ from fastapi.testclient import TestClient
 
 from qbot.agent.fake_model import demo_model
 from qbot.agent.protocol import TaskRequest
-from qbot.db import Database
 from qbot.gateway import Gateway
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
-from qbot.tasks.service import NO_ANSWER, RESTARTED
+from qbot.tasks.service import STOPPED_TWICE, WAITING
 from support.agents import LinesRunner
 from support.authenticator import SoftAuthenticator
-from support.clients import FakeClock, local_client, register_owner
-from support.fakes import MemorySecretStore
+from support.clients import local_client, register_owner
 
 
 def _ask(client: TestClient, text: str = "What should I pack for Lisbon?") -> dict[str, Any]:
@@ -154,15 +152,16 @@ def test_what_the_agent_reports_is_checked_and_capped(
 
 
 @pytest.mark.parametrize("lines_owner", [LinesRunner([_step("grep")])], indirect=True)
-def test_an_agent_that_stops_without_an_answer_fails_the_task(
+def test_an_agent_that_stops_without_an_answer_is_run_once_more_then_fails(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
-    client, _ = lines_owner
+    client, runner = lines_owner
     view = _ended(client, _ask(client)["id"])
 
     assert view["status"] == "failed"
-    assert view["failure"] == NO_ANSWER
+    assert view["failure"] == STOPPED_TWICE
     assert view["answer"] is None
+    assert [request.resume for request in runner.requests] == [False, True]
 
 
 @pytest.mark.parametrize(
@@ -184,14 +183,15 @@ def test_an_agent_failure_is_shown_in_one_line(
     [LinesRunner(unavailable="Docker isn't running, so qbot's agent can't start.")],
     indirect=True,
 )
-def test_when_the_agent_cant_start_the_task_says_why(
+def test_when_the_agent_cant_start_the_task_waits_and_qbot_says_why(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, _ = lines_owner
     view = _ended(client, _ask(client)["id"])
 
-    assert view["status"] == "failed"
-    assert view["failure"] == "Docker isn't running, so qbot's agent can't start."
+    assert (view["status"], view["notice"], view["failure"]) == ("queued", WAITING, None)
+    status = client.get("/api/agent").json()
+    assert status["problem"] == "Docker isn't running, so qbot's agent can't start."
 
 
 @pytest.mark.parametrize(
@@ -211,27 +211,6 @@ def test_each_task_gets_its_own_gateway_key_which_ends_with_it(
     assert first.key not in repr(first)
     gateway: Gateway = _app(client).state.gateway
     assert gateway.grants.find(first.key) is None
-
-
-def test_a_task_left_working_by_the_last_run_fails_when_qbot_starts(
-    settings: Settings, authenticator: SoftAuthenticator
-) -> None:
-    hung = LinesRunner()
-    with local_client(settings, agent_runner=lambda _: hung) as client:
-        register_owner(client, authenticator)
-        database: Database = _app(client).state.database
-        with database.connect() as db:
-            db.execute(
-                "INSERT INTO tasks (id, text, status, started_at) "
-                "VALUES ('old', 'hi', 'working', '2026-12-19T08:00:00+00:00')"
-            )
-
-    with local_client(settings, secret_store=MemorySecretStore(), clock=FakeClock()) as client:
-        database: Database = _app(client).state.database
-        with database.connect() as db:
-            row = db.execute("SELECT status, failure FROM tasks WHERE id = 'old'").fetchone()
-
-    assert (row["status"], row["failure"]) == ("failed", RESTARTED)
 
 
 def test_the_progress_streams_while_the_agent_works(

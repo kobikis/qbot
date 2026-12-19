@@ -4,11 +4,20 @@ caching and StateBackend scratch space, with a checkpointer that saves through t
 `run_task` is the same in the container and in-process; only the model and the gateway's
 transport differ. It reports through `emit`: a step per tool call, the Plan whenever it changes,
 then the answer, or why it failed.
+
+**Resuming** (`TaskRequest.resume`, qbot#6): when the agent stopped under a Task, the app runs it
+once more and the graph carries on from the thread's last checkpoint, re-running the step that was
+under way from its start (so qbot's tools must be safe to run twice). If the thread has nothing
+pending (the Task never got going), the question is asked afresh.
+
+If the gateway can't be reached at all, the agent stops without a `failed` event, as a killed
+container does, so the app resumes the Task rather than failing it.
 """
 
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
+import httpx
 from deepagents import create_deep_agent  # pyright: ignore[reportUnknownVariableType]
 from deepagents.backends import StateBackend
 from langchain.agents.middleware import TodoListMiddleware
@@ -80,10 +89,12 @@ async def run_task(
             "configurable": {"thread_id": request.thread_id},
             "recursion_limit": RECURSION_LIMIT,
         }
+        question: Any = {"messages": [{"role": "user", "content": request.text}]}
+        # The last checkpoint still has tasks to run (or whose writes to apply): carry on from it.
+        if request.resume and (await agent.aget_state(config)).tasks:  # pyright: ignore[reportUnknownMemberType]
+            question = None
         stream = agent.astream(  # pyright: ignore[reportUnknownMemberType]
-            {"messages": [{"role": "user", "content": request.text}]},
-            config=config,
-            stream_mode="updates",
+            question, config=config, stream_mode="updates"
         )
         async for chunk in stream:
             updates: list[Any] = list(chunk.values())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
@@ -106,5 +117,7 @@ async def run_task(
             await emit(FailedEvent(reason="qbot's model gave no answer."))
             return
         await emit(AnswerEvent(text=text))
+    except httpx.TransportError:
+        raise  # The way out is gone: stop, as a dead container does, and the app resumes it.
     except Exception as error:
         await emit(FailedEvent(reason=f"qbot's agent failed: {type(error).__name__}: {error}"))
