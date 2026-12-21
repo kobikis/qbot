@@ -41,7 +41,7 @@ Something the Owner has to do, on the Owner's to-do list, sometimes with a due d
 _Avoid_: Task, reminder, action item
 
 **Schedule**:
-A Task the Owner set to run once or on a repeating rule, in the Owner's time zone. The morning digest is a Schedule like any other.
+A Task set to run once or on a repeating rule, in the Owner's time zone: set by the Owner, or proposed by qbot in the very words the Owner would type and kept only if the Owner approves. The morning digest is a Schedule like any other.
 _Avoid_: Cron job, routine, reminder
 
 **Tracked value**:
@@ -49,7 +49,7 @@ A number a Schedule follows from run to run, such as a fare, each run adding tha
 _Avoid_: Metric, KPI, series
 
 **Watch**:
-A rule the Owner approved that checks a source (mail, GitHub, calendar) and either tells the Owner or starts a Task when something new appears.
+A rule the Owner approved that checks a source (mail, GitHub, calendar) and either tells the Owner or starts a Task when something new appears. qbot may propose one, in the very words the Owner would type.
 _Avoid_: Trigger, alert, subscription
 
 **Skill**:
@@ -85,7 +85,7 @@ Where everything qbot proposes waits for the Owner's Approve or Reject.
 _Avoid_: Queue, approvals list, notifications
 
 **Proposal**:
-Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule asked for in chat, a Skill, a call to an Ask tool, or a changed list value.
+Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule or Watch, a Skill, a Reply, a call to an Ask tool, or a changed list value. One proposed after qbot read external content says so.
 _Avoid_: Request, suggestion, pending action
 
 **Private read**:
@@ -107,3 +107,11 @@ _Avoid_: Disabled / approval / enabled, permission level
 **Read / Action**:
 A read only looks things up, as the app itself says of the tool; every other tool is an action, which can send, change or delete. The Owner may relabel a tool. An action goes On only past a warning.
 _Avoid_: Safe tool, write tool
+
+**Reply**:
+A Proposal to answer one email thread: qbot's draft, which the Owner may rewrite before choosing Send or Save as draft. What the Owner changed teaches qbot their voice for later Replies.
+_Avoid_: Draft, response, suggested reply
+
+**Browser**:
+qbot's own web browser, signed in nowhere, that opens public pages, reads them and fills in search forms for one Task, then forgets everything. It never submits anything on the Owner's behalf; what it finds comes back as links.
+_Avoid_: Web agent, computer use, headless browser
