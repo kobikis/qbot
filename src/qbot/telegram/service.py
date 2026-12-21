@@ -22,7 +22,7 @@ from qbot.secret_store import SecretError, SecretStore
 from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
 from qbot.tasks.service import TaskService
 from qbot.telegram.api import BotApi, BotClient, TelegramUnreachable, is_bot_token, without_tokens
-from qbot.telegram.bot import ALBUM_WAIT, RETRY_DELAY, TelegramBot
+from qbot.telegram.bot import ALBUM_WAIT, RETRY_DELAY, TelegramBot, place
 from qbot.telegram.polling import Polling
 
 log = logging.getLogger("qbot.telegram")
@@ -156,6 +156,13 @@ class TelegramService:
     @property
     def bot(self) -> TelegramBot | None:
         return self._bot
+
+    def owner_thread(self) -> str | None:
+        """Where a Schedule set on the Schedules page to answer on Telegram answers
+        (`schedules.thread`): the Owner's chat, while the bot runs and the Owner is paired."""
+        if self._bot is None or self._owner is None:
+            return None
+        return place(self._owner)
 
     # --- The Keychain, in worker threads (the Keychain answers through a process) ---
 

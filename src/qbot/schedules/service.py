@@ -60,6 +60,14 @@ IMPORTED_RUN = "imported"
 
 type Status = Literal["waiting", "active", "paused", "finished"]
 type MadeIn = Literal["page", "chat"]
+type AnswersOn = Literal["web", "slack", "telegram"]
+"""Where a Schedule's runs answer: on the web only, or also on a Surface (its `thread`)."""
+
+ANSWERS_WHERE: dict[AnswersOn, str] = {
+    "web": "answers on the web only",
+    "slack": "answers on Slack",
+    "telegram": "answers on Telegram",
+}
 
 
 class NoSuchSchedule(ScheduleError):
@@ -86,6 +94,7 @@ class Schedule:
     status: Status
     made_in: MadeIn
     thread: str | None
+    thread_since: str | None
     created_at: str
     next_run_at: str | None
     last_run: dict[str, Any] | None
@@ -102,6 +111,7 @@ def _schedule(row: sqlite3.Row) -> Schedule:
         status=row["status"],
         made_in=row["made_in"],
         thread=row["thread"],
+        thread_since=row["thread_since"],
         created_at=row["created_at"],
         next_run_at=row["next_run_at"],
         last_run=json.loads(row["last_run"]) if row["last_run"] else None,
@@ -139,7 +149,7 @@ def create(
 ) -> Schedule:
     """Made on the Schedules page: active at once. Asked for in chat: waiting for approval.
     `thread` is where its runs answer besides the web: `"<surface>:<place>"`, say
-    "telegram:<chat id>" or "slack:<channel and thread>"."""
+    "telegram:<chat id>" or "slack:<channel and thread>"; each run from now on answers there."""
     count = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
     if count >= MAX_SCHEDULES:
         raise ScheduleError(f"There are {MAX_SCHEDULES} schedules already. Delete one first.")
@@ -147,7 +157,7 @@ def create(
     waiting = made_in == "chat"
     cursor = db.execute(
         "INSERT INTO schedules (text, rule, time_zone, skip_if, status, made_in, created_at, "
-        "next_run_at, thread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "next_run_at, thread, thread_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             check_text(text),
             json.dumps(rule_json(rule)),
@@ -158,6 +168,7 @@ def create(
             timestamp(now),
             None if waiting else next_at,
             thread,
+            None if thread is None else timestamp(now),
         ),
     )
     return get(db, cursor.lastrowid or 0)
@@ -249,6 +260,31 @@ def edit(
             number,
         ),
     )
+    return get(db, number)
+
+
+def answers_on(schedule: Schedule) -> AnswersOn:
+    """The Surface its `thread` names, or the web when it has none."""
+    match (schedule.thread or "").partition(":")[0]:
+        case "slack":
+            return "slack"
+        case "telegram":
+            return "telegram"
+        case _:
+            return "web"
+
+
+def answer_at(db: sqlite3.Connection, now: datetime, number: int, thread: str | None) -> Schedule:
+    """The Owner chose on the Schedules page where its runs answer (qbot#43): `thread` as
+    `create` takes it, or None for the web only. Only the runs that start from now on arrive
+    there; a run in flight answers where it started."""
+    schedule = get(db, number)
+    _editable(schedule)
+    if thread != schedule.thread:
+        db.execute(
+            "UPDATE schedules SET thread = ?, thread_since = ? WHERE number = ?",
+            (thread, None if thread is None else timestamp(now), number),
+        )
     return get(db, number)
 
 
@@ -590,6 +626,8 @@ class ScheduleView(BaseModel):
     skipIf: dict[str, str] | None
     status: Status
     madeIn: MadeIn
+    answersOn: AnswersOn
+    answersWhere: str
     createdAt: str
     nextRunAt: str | None
     lastRun: LastRunView | None
@@ -608,6 +646,8 @@ def view(db: sqlite3.Connection, schedule: Schedule) -> ScheduleView:
         skipIf=skip_check_json(schedule.skip_if),
         status=schedule.status,
         madeIn=schedule.made_in,
+        answersOn=answers_on(schedule),
+        answersWhere=ANSWERS_WHERE[answers_on(schedule)],
         createdAt=schedule.created_at,
         nextRunAt=schedule.next_run_at,
         lastRun=None if schedule.last_run is None else LastRunView(**schedule.last_run),

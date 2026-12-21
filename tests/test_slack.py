@@ -337,6 +337,24 @@ def proposing_app(
 
 
 class TestProposals:
+    def test_a_page_made_schedules_run_asks_in_the_owners_dm(
+        self, proposing_app: SlackApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        made = proposing_app.client.post(
+            "/api/schedules",
+            json={"text": "tell Dana I'm late", "rule": {"kind": "daily", "time": "10:00"}},
+        )
+        assert made.status_code == 201, made.text
+        proposing_app.clock.advance(timedelta(hours=1, minutes=1))
+        proposing_app.client.portal.call(proposing_app.app.state.timer.tick)  # pyright: ignore[reportOptionalMemberAccess]
+
+        proposal = proposing_app.message("Message: Send a message to Dana")
+        assert (proposal.channel, proposal.thread_ts) == (f"D{OWNER}", None)
+        proposing_app.press(click(proposal, "Approve"))
+        proposing_app.message("qbot: Approved: Sent to Dana.")
+        assert SENT == ["Dana: Running late."]
+
     def test_a_proposal_waits_with_approve_and_reject_and_approve_runs_it(
         self, proposing_app: SlackApp
     ) -> None:
@@ -397,6 +415,39 @@ def click_value(sent: Sent, action_id: str, value: str) -> dict[str, Any]:
         "message": {"ts": sent.ts},
         "actions": [{"action_id": action_id, "value": value}],
     }
+
+
+class TestSchedulesMadeOnThePage:
+    def test_answer_on_the_web_until_slack_is_claimed(self, slack_app: SlackApp) -> None:
+        listed = slack_app.client.get("/api/schedules").json()
+        assert (listed["surfaces"], listed["defaultAnswersOn"]) == ([], "web")
+        fields = {"text": "check fares", "rule": {"kind": "daily", "time": "06:00"}}
+        refused = slack_app.client.post("/api/schedules", json={**fields, "answersOn": "slack"})
+        assert refused.status_code == 400
+        assert refused.json()["detail"] == (
+            "Slack isn't set up for you yet: connect it and claim it in Settings → Slack."
+        )
+        made = slack_app.client.post("/api/schedules", json=fields)
+        assert made.json()["answersOn"] == "web"
+
+        slack_app.claim()
+        kept = slack_app.client.put("/api/schedules/1", json=fields)
+        assert kept.json()["answersOn"] == "web"
+        moved = slack_app.client.put("/api/schedules/1", json={**fields, "answersOn": "slack"})
+        assert moved.json()["answersOn"] == "slack"
+
+    def test_one_asked_for_in_a_channel_thread_keeps_its_thread_when_edited(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(mention("schedule every day at 6:00 check fares", "3.0"))
+        slack_app.client.post("/api/schedules/1/approve")
+        fields = {"text": "check fares daily", "rule": {"kind": "daily", "time": "07:00"}}
+        edited = slack_app.client.put("/api/schedules/1", json={**fields, "answersOn": "slack"})
+        assert edited.status_code == 200, edited.text
+        with slack_app.app.state.database.connect() as db:
+            thread = db.execute("SELECT thread FROM schedules WHERE number = 1").fetchone()[0]
+        assert json.loads(thread.removeprefix("slack:")) == {"channel": "CTEAM", "thread_ts": "3.0"}
 
 
 class TestCommands:
@@ -553,6 +604,49 @@ class TestSchedulesAndSkills:
         skills_app.send(dm("and for July?", "9.0", thread_ts=run.ts))
         follow_up = skills_app.message("qbot: Answer to and for July?")
         assert follow_up.thread_ts == run.ts
+
+    def test_a_schedule_made_on_the_page_answers_in_the_owners_dm(
+        self, skills_app: SlackApp
+    ) -> None:
+        listed = skills_app.client.get("/api/schedules").json()
+        assert (listed["surfaces"], listed["defaultAnswersOn"]) == (["slack"], "slack")
+        fields = {"text": "check fares", "rule": {"kind": "daily", "time": "06:00"}}
+        made = skills_app.client.post("/api/schedules", json=fields)
+        assert made.status_code == 201, made.text
+        assert (made.json()["answersOn"], made.json()["answersWhere"]) == (
+            "slack",
+            "answers on Slack",
+        )
+
+        _tick(skills_app, timedelta(hours=1))
+        run = skills_app.message("qbot: Answer to check fares")
+        assert (run.channel, run.thread_ts) == (f"D{OWNER}", None)
+        skills_app.send(dm("and for July?", "9.0", thread_ts=run.ts))
+        follow_up = skills_app.message("qbot: Answer to and for July?")
+        assert follow_up.thread_ts == run.ts
+
+    def test_a_schedule_switched_to_slack_brings_only_the_runs_from_then_on(
+        self, skills_app: SlackApp
+    ) -> None:
+        fields = {"text": "check fares", "rule": {"kind": "daily", "time": "06:00"}}
+        made = skills_app.client.post("/api/schedules", json={**fields, "answersOn": "web"})
+        assert made.json()["answersWhere"] == "answers on the web only"
+        _tick(skills_app, timedelta(hours=1))
+        skills_app.until(
+            lambda: any(t["status"] == "done" for t in skills_app.client.get("/api/tasks").json()),
+            "the first run",
+        )
+
+        skills_app.clock.advance(timedelta(minutes=5))
+        moved = skills_app.client.put("/api/schedules/1", json={**fields, "answersOn": "slack"})
+        assert moved.status_code == 200, moved.text
+        skills_app.client.portal.call(skills_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
+        assert not any(m.words.startswith("qbot: Answer") for m in skills_app.slack.messages)
+
+        _tick(skills_app, timedelta(days=1, minutes=-5))
+        skills_app.message("qbot: Answer to check fares")
+        answers = [m for m in skills_app.slack.messages if m.words.startswith("qbot: Answer")]
+        assert len(answers) == 1
 
     def test_save_as_skill_in_an_answers_thread_drafts_it_for_approval(
         self, skills_app: SlackApp

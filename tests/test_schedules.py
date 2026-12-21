@@ -221,6 +221,27 @@ class TestSchedulesMadeOnTheSchedulesPage:
         assert response.json() == {"detail": error}
         assert qbot.schedules() == []
 
+    def test_answer_on_the_web_only_while_no_surface_is_set_up(self, qbot: Qbot) -> None:
+        listed = qbot.client.get("/api/schedules").json()
+        assert (listed["surfaces"], listed["defaultAnswersOn"]) == ([], "web")
+        made = qbot.create()
+        assert (made["answersOn"], made["answersWhere"]) == ("web", "answers on the web only")
+
+        body = {"text": "x", "rule": {"kind": "daily", "time": "08:00"}}
+        refused = qbot.client.post("/api/schedules", json=body | {"answersOn": "telegram"})
+        assert refused.status_code == 400
+        assert refused.json() == {
+            "detail": "Telegram isn't set up for you yet: connect it and pair in Settings → "
+            "Telegram."
+        }
+        unknown = qbot.client.post("/api/schedules", json=body | {"answersOn": "email"})
+        assert unknown.status_code == 422
+        moved = qbot.client.put(
+            f"/api/schedules/{made['number']}", json=body | {"answersOn": "slack"}
+        )
+        assert moved.status_code == 400
+        assert qbot.schedule(made["number"])["text"] == made["text"]  # Left as it was.
+
     def test_are_at_most_50(self, qbot: Qbot) -> None:
         for _ in range(50):
             qbot.create()

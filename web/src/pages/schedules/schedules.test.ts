@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SCHEDULE_DRAFT, scheduleBody, scheduleDraft, type Schedule } from "./schedules";
+import { answersOnChoices, EMPTY_SCHEDULE_DRAFT, scheduleBody, scheduleDraft, type Schedule } from "./schedules";
 
 const schedule: Schedule = {
   number: 3,
@@ -9,6 +9,8 @@ const schedule: Schedule = {
   skipIf: { kind: "unread-mail", from: "dana@example.com" },
   status: "active",
   madeIn: "page",
+  answersOn: "slack",
+  answersWhere: "answers on Slack",
   createdAt: "2026-12-03T05:00:00+00:00",
   nextRunAt: "2026-12-04T05:30:00+00:00",
   lastRun: null,
@@ -24,6 +26,7 @@ describe("the Schedules form", () => {
       text: "Weather",
       rule: { kind: "daily", time: "08:00" },
       skipIf: null,
+      answersOn: "web",
     });
     expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, repeat: "once", date: "2026-12-24", time: "09:00" }).rule).toEqual({
       kind: "once",
@@ -40,6 +43,21 @@ describe("the Schedules form", () => {
   it("is filled in with a schedule's values to edit it", () => {
     const draft = scheduleDraft(schedule);
     expect(draft).toMatchObject({ text: "Summarise my mail", repeat: "weekly", days: ["mon", "fri"], time: "07:30", skipFrom: "dana@example.com", skipMatching: "" });
-    expect(scheduleBody(draft)).toEqual({ text: "Summarise my mail", rule: schedule.rule, skipIf: schedule.skipIf });
+    expect(scheduleBody(draft)).toEqual({ text: "Summarise my mail", rule: schedule.rule, skipIf: schedule.skipIf, answersOn: "slack" });
+  });
+});
+
+describe("where a schedule answers", () => {
+  it("offers the web and the Surfaces set up for the Owner", () => {
+    expect(answersOnChoices(["slack"], "web").map((choice) => choice.value)).toEqual(["web", "slack"]);
+    expect(answersOnChoices(["slack", "telegram"], "web").map((choice) => choice.label)).toEqual([
+      "The web only",
+      "Slack",
+      "Telegram",
+    ]);
+  });
+
+  it("keeps offering where an edited schedule answers now, even once that Surface is gone", () => {
+    expect(answersOnChoices([], "telegram").map((choice) => choice.value)).toEqual(["web", "telegram"]);
   });
 });
