@@ -9,15 +9,18 @@ import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  answersOnChoices,
   EMPTY_SCHEDULE_DRAFT,
   scheduleBody,
   scheduleDraft,
   WEEKDAYS,
+  type AnswersOn,
   type Schedule,
   type ScheduleDraft,
   type ScheduleList,
   type ScheduleRule,
   type ScheduleStatus,
+  type Surface,
   type TrackedSeries,
   type Weekday,
 } from "./schedules";
@@ -95,13 +98,16 @@ export default function SchedulesPage() {
           ) : (
             <ul aria-label="Schedules" className="m-0 flex list-none flex-col gap-2 p-0">
               {list.schedules.map((schedule) => (
-                <ScheduleRow key={schedule.number} schedule={schedule} onChanged={load} />
+                <ScheduleRow key={schedule.number} schedule={schedule} surfaces={list.surfaces} onChanged={load} />
               ))}
             </ul>
           ))}
         <ScheduleForm
+          // Starts afresh on where the Owner's runs answer once the list says so.
+          key={list?.defaultAnswersOn ?? "web"}
           label="New schedule"
-          initial={EMPTY_SCHEDULE_DRAFT}
+          initial={{ ...EMPTY_SCHEDULE_DRAFT, answersOn: list?.defaultAnswersOn ?? "web" }}
+          surfaces={list?.surfaces ?? []}
           submitLabel="Add schedule"
           send={(draft) => api<Schedule>("/api/schedules", { body: scheduleBody(draft) })}
           onSaved={load}
@@ -112,7 +118,15 @@ export default function SchedulesPage() {
   );
 }
 
-function ScheduleRow({ schedule, onChanged }: { schedule: Schedule; onChanged: () => Promise<void> }) {
+function ScheduleRow({
+  schedule,
+  surfaces,
+  onChanged,
+}: {
+  schedule: Schedule;
+  surfaces: readonly Surface[];
+  onChanged: () => Promise<void>;
+}) {
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const name = `schedule #${schedule.number}`;
@@ -141,11 +155,13 @@ function ScheduleRow({ schedule, onChanged }: { schedule: Schedule; onChanged: (
         </strong>
         <span>· {STATUS_WORDS[schedule.status]}</span>
         {schedule.madeIn === "chat" && <span>· asked for in chat</span>}
+        <span data-testid="schedule-answers">· {schedule.answersWhere}</span>
       </span>
       {editing && editable ? (
         <ScheduleForm
           label={`Edit ${name}`}
           initial={scheduleDraft(schedule)}
+          surfaces={surfaces}
           submitLabel="Save"
           send={(draft) => api<Schedule>(path, { method: "PUT", body: scheduleBody(draft) })}
           onSaved={async () => {
@@ -296,6 +312,7 @@ function TrackedSeriesItem({ series, number, onChanged }: { series: TrackedSerie
 function ScheduleForm({
   label,
   initial,
+  surfaces,
   submitLabel,
   send,
   onSaved,
@@ -304,6 +321,8 @@ function ScheduleForm({
 }: {
   label: string;
   initial: ScheduleDraft;
+  /** The Surfaces set up for the Owner, offered under "Answers on". */
+  surfaces: readonly Surface[];
   submitLabel: string;
   send: (draft: ScheduleDraft) => Promise<Schedule>;
   onSaved: () => Promise<void>;
@@ -405,6 +424,25 @@ function ScheduleForm({
       </Label>
       <p id={`${ids}-skip`} className="m-0 text-xs text-muted-foreground">
         With either, a free check of your mail runs first, and the run is skipped when there&apos;s nothing.
+      </p>
+      <Label>
+        Answers on
+        <select
+          value={draft.answersOn}
+          onChange={(e) => edit({ answersOn: e.target.value as AnswersOn })}
+          className={SELECT_CLASSES}
+          aria-describedby={`${ids}-answers`}
+        >
+          {answersOnChoices(surfaces, initial.answersOn).map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+      </Label>
+      <p id={`${ids}-answers`} className="m-0 text-xs text-muted-foreground">
+        Each run&apos;s answer, and anything it asks you to approve, comes there as well as here.
+        {surfaces.length === 0 && " Set up Slack or Telegram in Settings to get them there."}
       </p>
       {error !== undefined && (
         <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">

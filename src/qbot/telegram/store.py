@@ -129,11 +129,13 @@ class ScheduleRun:
 
 
 def new_schedule_runs(db: sqlite3.Connection, thread: str, now: datetime) -> list[ScheduleRun]:
-    """Recent runs of Schedules asked for in this chat (`thread`) the bot hasn't followed yet."""
+    """Recent runs of Schedules that answer in this chat (`thread`) the bot hasn't followed yet:
+    only those since it was set to answer here."""
     rows = db.execute(
         "SELECT r.task_id, r.schedule, r.late, s.text FROM schedule_runs r "
         "JOIN schedules s ON s.number = r.schedule "
         "WHERE s.thread = ? AND r.at >= ? "
+        "AND (s.thread_since IS NULL OR r.at > s.thread_since) "
         "AND r.task_id NOT IN (SELECT task_id FROM telegram_tasks) ORDER BY r.at",
         (thread, timestamp(now - RUNS_SEEN_FOR)),
     ).fetchall()

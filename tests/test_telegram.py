@@ -603,21 +603,79 @@ class TestSchedulesOnTelegram:
         assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
         assert phone.to_owner()[2].startswith("Answer to check flight prices")
 
-    def test_a_schedule_made_on_the_web_stays_off_telegram(self, phone: Phone) -> None:
+    def test_a_schedule_made_on_the_web_answers_here_when_telegram_is_the_only_surface(
+        self, phone: Phone, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        phone.telegram.message(OWNER, "schedules")  # The Owner has written to the bot.
+        eventually(lambda: len(phone.to_owner()) == 1)
+        listed = phone.client.get("/api/schedules").json()
+        assert (listed["surfaces"], listed["defaultAnswersOn"]) == (["telegram"], "telegram")
         made = phone.client.post(
             "/api/schedules",
-            json={"text": "Calendar", "rule": {"kind": "daily", "time": "10:00"}},
+            json={"text": "check flight prices", "rule": {"kind": "daily", "time": "10:00"}},
+        )
+        assert made.status_code == 201, made.text
+        assert made.json()["answersWhere"] == "answers on Telegram"
+
+        phone.clock.advance(timedelta(hours=1, minutes=1))
+        assert phone.client.portal is not None
+        phone.client.portal.call(phone.app.state.timer.tick)
+
+        eventually(lambda: len(phone.to_owner()) == 3)
+        assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
+        assert phone.to_owner()[2].startswith("Answer to check flight prices")
+
+    def test_a_schedule_made_on_the_web_for_the_web_stays_off_telegram(self, phone: Phone) -> None:
+        made = phone.client.post(
+            "/api/schedules",
+            json={
+                "text": "Calendar",
+                "rule": {"kind": "daily", "time": "10:00"},
+                "answersOn": "web",
+            },
         )
         assert made.status_code == 201, made.text
         phone.clock.advance(timedelta(days=1))
         assert phone.client.portal is not None
         phone.client.portal.call(phone.app.state.timer.tick)
 
-        eventually(
-            lambda: any(t["text"] == "Calendar" for t in phone.client.get("/api/tasks").json())
+        task = eventually(
+            lambda: next(
+                (t for t in phone.client.get("/api/tasks").json() if t["text"] == "Calendar"), None
+            )
         )
+        eventually(lambda: phone.client.get(f"/api/tasks/{task['id']}").json()["status"] == "done")
         phone.sweep()
         assert phone.to_owner() == []
+
+    def test_switching_to_telegram_brings_only_the_runs_from_then_on(
+        self, phone: Phone, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        phone.telegram.message(OWNER, "schedules")  # The Owner has written to the bot.
+        eventually(lambda: len(phone.to_owner()) == 1)
+        fields = {"text": "check flight prices", "rule": {"kind": "daily", "time": "10:00"}}
+        made = phone.client.post("/api/schedules", json={**fields, "answersOn": "web"})
+        assert made.status_code == 201, made.text
+        assert phone.client.portal is not None
+        phone.clock.advance(timedelta(hours=1, minutes=1))
+        phone.client.portal.call(phone.app.state.timer.tick)
+        eventually(
+            lambda: any(t["status"] == "done" for t in phone.client.get("/api/tasks").json())
+        )
+
+        phone.clock.advance(timedelta(minutes=5))
+        moved = phone.client.put("/api/schedules/1", json={**fields, "answersOn": "telegram"})
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["answersOn"] == "telegram"
+        phone.sweep()
+        assert len(phone.to_owner()) == 1  # The run before the switch stays on the web.
+
+        phone.clock.advance(timedelta(days=1, minutes=-5))
+        phone.client.portal.call(phone.app.state.timer.tick)
+        eventually(lambda: len(phone.to_owner()) == 3)
+        assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
 
 
 class TestWatchesOnTelegram:

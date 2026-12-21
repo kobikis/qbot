@@ -4,8 +4,9 @@ A `place` is the Surface's own string for where to send (Slack: a channel and ma
 JSON; Telegram: a chat). A thread `key` is the Surface's own string for a thread or message a
 reply may continue (Slack: `channel:thread_ts`; Telegram: `chat:message_id`).
 
-A Schedule asked for on a Surface keeps where in its `thread` column as `"<surface>:<place>"`
-(`schedule_thread`); each of its runs then answers there (`adopt_schedule_runs`).
+A Schedule asked for on a Surface, or set on the Schedules page to answer there, keeps where in
+its `thread` column as `"<surface>:<place>"` (`schedule_thread`); each run that starts once it
+answers there (`thread_since`) then answers there too (`adopt_schedule_runs`).
 """
 
 import sqlite3
@@ -39,13 +40,15 @@ def schedule_thread(surface: Surface, place: str) -> str:
 
 
 def adopt_schedule_runs(db: sqlite3.Connection, surface: Surface) -> None:
-    """Every run of a Schedule asked for on `surface` answers where it was asked."""
+    """Every run of a Schedule that answers on `surface` answers at its place there: the runs
+    since it was set to answer there, never the ones before."""
     prefix = f"{surface}:"
     db.execute(
         "INSERT OR IGNORE INTO surface_tasks (task_id, surface, place, created_at) "
         "SELECT r.task_id, ?, substr(s.thread, ?), r.at FROM schedule_runs r "
         "JOIN schedules s ON s.number = r.schedule JOIN tasks t ON t.id = r.task_id "
-        "WHERE substr(s.thread, 1, ?) = ?",
+        "WHERE substr(s.thread, 1, ?) = ? "
+        "AND (s.thread_since IS NULL OR r.at > s.thread_since)",
         (surface, len(prefix) + 1, len(prefix), prefix),
     )
 

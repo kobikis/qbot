@@ -3,6 +3,7 @@ tokens are in the Keychain, with the Owner's claim, and its Surface's deliveries
 
 import asyncio
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,7 +18,8 @@ from qbot.slack.connection import (
     check_tokens,
 )
 from qbot.slack.socket_mode import Connect, SocketMode, connect_websocket
-from qbot.slack.surface import SlackSurface
+from qbot.slack.surface import SlackSurface, Where
+from qbot.surfaces import owners, places
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.service import TaskService
 
@@ -161,6 +163,17 @@ class SlackService:
                 await surface.on_event(event, self._bot_user_id)  # pyright: ignore[reportUnknownArgumentType]
         elif kind == "interactive" and payload.get("type") == "block_actions":
             await surface.on_block_actions(payload)
+
+    def owner_thread(self, db: sqlite3.Connection) -> str | None:
+        """Where a Schedule set on the Schedules page to answer on Slack answers
+        (`schedules.thread`): the Owner's DM, each run a new message at its top level, as one
+        asked for in the DM does. None until qbot's Slack app is set up and claimed."""
+        if self.surface is None:
+            return None
+        owner = owners.owner(db, "slack")
+        if owner is None:
+            return None
+        return places.schedule_thread("slack", Where(channel=owner).place)
 
     async def deliver(self) -> None:
         if self.surface is not None:

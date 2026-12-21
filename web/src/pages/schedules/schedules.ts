@@ -32,6 +32,29 @@ export interface TrackedSeries {
 
 export type ScheduleStatus = "waiting" | "active" | "paused" | "finished";
 
+/** A Surface qbot answers the Owner on besides the web. */
+export type Surface = "slack" | "telegram";
+
+/** Where a Schedule's runs answer: on the web only, or also on a Surface. */
+export type AnswersOn = "web" | Surface;
+
+const ANSWERS_ON_LABELS: Readonly<Record<AnswersOn, string>> = {
+  web: "The web only",
+  slack: "Slack",
+  telegram: "Telegram",
+};
+
+/** What the form's "Answers on" offers: the web, the Surfaces set up for the Owner, and where the
+ * schedule answers now (so an edit can keep it, even once that Surface is gone). */
+export function answersOnChoices(
+  surfaces: readonly Surface[],
+  current: AnswersOn,
+): readonly { readonly value: AnswersOn; readonly label: string }[] {
+  const values: AnswersOn[] = ["web", ...surfaces];
+  if (!values.includes(current)) values.push(current);
+  return values.map((value) => ({ value, label: ANSWERS_ON_LABELS[value] }));
+}
+
 export interface Schedule {
   readonly number: number;
   readonly text: string;
@@ -40,6 +63,9 @@ export interface Schedule {
   readonly skipIf: SkipCheck | null;
   readonly status: ScheduleStatus;
   readonly madeIn: "page" | "chat";
+  readonly answersOn: AnswersOn;
+  /** The server's words, e.g. "answers on Slack". */
+  readonly answersWhere: string;
   readonly createdAt: string;
   readonly nextRunAt: string | null;
   readonly lastRun: { readonly at: string; readonly outcome: "ran" | "skipped" } | null;
@@ -52,6 +78,10 @@ export interface Schedule {
 export interface ScheduleList {
   readonly timeZone: string;
   readonly schedules: readonly Schedule[];
+  /** The Surfaces set up for the Owner, where a run may answer too. */
+  readonly surfaces: readonly Surface[];
+  /** Where a new schedule answers unless the Owner picks: their one Surface, else the web. */
+  readonly defaultAnswersOn: AnswersOn;
 }
 
 /** What the Schedules form holds while the Owner fills it in. */
@@ -68,6 +98,7 @@ export interface ScheduleDraft {
   readonly day: string;
   readonly skipFrom: string;
   readonly skipMatching: string;
+  readonly answersOn: AnswersOn;
 }
 
 export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
@@ -79,6 +110,7 @@ export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
   day: "1",
   skipFrom: "",
   skipMatching: "",
+  answersOn: "web",
 };
 
 function rule(draft: ScheduleDraft): ScheduleRule {
@@ -96,7 +128,12 @@ function rule(draft: ScheduleDraft): ScheduleRule {
 }
 
 /** What the form sends, to make a Schedule or to edit one: the server checks every field. */
-export function scheduleBody(draft: ScheduleDraft): { text: string; rule: ScheduleRule; skipIf: SkipCheck | null } {
+export function scheduleBody(draft: ScheduleDraft): {
+  text: string;
+  rule: ScheduleRule;
+  skipIf: SkipCheck | null;
+  answersOn: AnswersOn;
+} {
   const from = draft.skipFrom.trim();
   const matching = draft.skipMatching.trim();
   return {
@@ -106,6 +143,7 @@ export function scheduleBody(draft: ScheduleDraft): { text: string; rule: Schedu
       from === "" && matching === ""
         ? null
         : { kind: "unread-mail", ...(from !== "" && { from }), ...(matching !== "" && { matching }) },
+    answersOn: draft.answersOn,
   };
 }
 
@@ -122,5 +160,6 @@ export function scheduleDraft(schedule: Schedule): ScheduleDraft {
     ...(rule.kind === "monthly" && { day: String(rule.day) }),
     skipFrom: schedule.skipIf?.from ?? "",
     skipMatching: schedule.skipIf?.matching ?? "",
+    answersOn: schedule.answersOn,
   };
 }
