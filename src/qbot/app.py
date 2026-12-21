@@ -26,6 +26,7 @@ from qbot.routing import include_area_routers
 from qbot.secret_store import SecretStore
 from qbot.secret_store.keychain import KeychainSecretStore
 from qbot.settings import Settings
+from qbot.shopping.service import Shopping
 from qbot.slack.api import HttpSlackWeb
 from qbot.slack.service import SlackService
 from qbot.slack.socket_mode import Connect
@@ -59,6 +60,8 @@ def create_app(
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
+    serpapi_transport: AsyncBaseTransport | None = None,
+    price_files_transport: AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -81,6 +84,9 @@ def create_app(
 
     `app.state.telegram` is the Telegram bot (`qbot.telegram`), started on the token the Keychain
     holds, if any. Tests pass `telegram_api`, a fake Bot API; otherwise it is Telegram's own.
+
+    `app.state.shopping` is qbot's shopping (`qbot.shopping`): tests pass `serpapi_transport` (a
+    fake SerpApi) and `price_files_transport` (fake chains' price sites).
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -92,6 +98,14 @@ def create_app(
     state = State()
     github_api = GitHubApi(github_transport)
     state.github = GitHub(github_api, store, database, now)
+    shopping = Shopping(
+        database,
+        store,
+        now,
+        serpapi_transport=serpapi_transport,
+        price_files_transport=price_files_transport,
+    )
+    state.shopping = shopping
     gateway = Gateway(
         state=state,
         database=database,
@@ -163,6 +177,7 @@ def create_app(
         await ollama.aclose()
         await mcp.aclose()
         await github_api.aclose()
+        await shopping.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state = state

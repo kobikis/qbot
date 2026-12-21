@@ -54,6 +54,8 @@ def local_client(
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
+    serpapi_transport: AsyncBaseTransport | None = None,
+    price_files_transport: AsyncBaseTransport | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -77,6 +79,8 @@ def local_client(
         slack_transport=slack_transport if slack_transport is not None else slack_web_transport(),
         slack_connect=slack_connect if slack_connect is not None else FakeSocketMode().connect,
         telegram_api=telegram_api,
+        serpapi_transport=serpapi_transport,
+        price_files_transport=price_files_transport,
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client
