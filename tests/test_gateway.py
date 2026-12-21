@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from qbot.gateway import NO_BROWSERS, NO_KEY_GIVEN, NOT_LOCAL, NOT_SERVED, WRONG_HOST, Gateway
-from qbot.gateway.anthropic import NO_KEY, AnthropicUpstream
+from qbot.gateway.anthropic import NO_KEY, THINKING_BINDING_BETA, AnthropicUpstream
 from qbot.settings import Settings
 from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
@@ -145,7 +145,10 @@ def test_the_model_call_is_forwarded_to_anthropic_with_the_owners_key_added(
     assert "cookie" not in forwarded.headers
     assert "x-other" not in forwarded.headers
     assert grant.key not in str(forwarded.headers) + forwarded.content.decode()
-    assert json.loads(forwarded.content) == _message_call()
+    # As the agent sent it, except that thinking whose prefix changed is dropped, not refused.
+    drop = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    assert json.loads(forwarded.content) == {**_message_call(), "thinking": drop}
+    assert forwarded.headers["anthropic-beta"] == THINKING_BINDING_BETA
 
 
 def test_a_streamed_answer_passes_through(

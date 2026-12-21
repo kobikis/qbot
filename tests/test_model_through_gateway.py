@@ -15,7 +15,7 @@ import pytest
 from qbot.agent.model import gateway_model
 from qbot.agent.protocol import GATEWAY_HOST, TaskRequest
 from qbot.app import create_app
-from qbot.gateway.anthropic import AnthropicUpstream
+from qbot.gateway.anthropic import THINKING_BINDING_BETA, AnthropicUpstream, with_thinking_binding
 from qbot.serve import server
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
@@ -105,3 +105,37 @@ def test_a_task_on_claude_reaches_the_model_only_through_the_gateway(
     assert len(fake.classifications) == 1
     assert request.key not in str(fake.bodies)
     assert fake.bodies[0]["model"] == "claude-haiku-5-5"
+    # The agent's calls drop thinking whose prefix changed (each Task's system prompt says the
+    # time), rather than fail "bound to a different conversation".
+    assert [b["thinking"] for b in fake.bodies] == [
+        {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    ] * 2
+    assert all(THINKING_BINDING_BETA in (beta or "").split(",") for beta in fake.betas[1:]), (
+        fake.betas
+    )
+
+
+class TestThinkingBinding:
+    def test_asks_to_drop_stale_thinking_beside_the_agents_own_betas(self) -> None:
+        body: dict[str, Any] = {"model": "claude-sonnet-5-5", "messages": []}
+        sent, beta = with_thinking_binding(body, "context-1m-2025-08-07")
+        assert sent["thinking"] == {
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
+        assert beta == f"context-1m-2025-08-07,{THINKING_BINDING_BETA}"
+        assert "thinking" not in body  # The agent's body isn't changed in place.
+
+    def test_keeps_the_agents_adaptive_settings_and_names_the_beta_once(self) -> None:
+        body = {"thinking": {"type": "adaptive", "display": "summarized"}}
+        sent, beta = with_thinking_binding(body, THINKING_BINDING_BETA)
+        assert sent["thinking"] == {
+            "type": "adaptive",
+            "display": "summarized",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
+        assert beta == THINKING_BINDING_BETA
+
+    def test_leaves_a_call_with_thinking_off_as_it_is(self) -> None:
+        body = {"thinking": {"type": "disabled"}}
+        assert with_thinking_binding(body, None) == (body, None)
