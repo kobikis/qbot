@@ -600,25 +600,27 @@ class TelegramBot:
 
     async def _decide(
         self,
-        decision: tuple[bool, str],
+        press: words.ProposalPress,
         answer: Callable[[str], Awaitable[None]],
         edit: Callable[[str], Awaitable[None]],
     ) -> None:
-        approve, proposal_id = decision
+        proposal_id = press.proposal_id
         stamp = timestamp(self._clock())
         try:
             view = await self._db(
-                lambda db: inbox.decide(db, proposal_id, approve=approve, now=stamp)
+                lambda db: inbox.decide(
+                    db, proposal_id, approve=press.approve, now=stamp, choice=press.choice
+                )
             )
         except LookupError:
             await answer(inbox.NO_SUCH_PROPOSAL)
             return
-        except inbox.AlreadyDecided as decided:
-            await answer(str(decided))
+        except (inbox.AlreadyDecided, inbox.DecisionRefused) as refused:
+            await answer(str(refused))
             return
         if view.taskId is not None:
             await self._tasks.after_decision(view.taskId)
-        await answer("Approved." if approve else "Rejected.")
+        await answer("Approved." if press.approve else "Rejected.")
         await edit(words.proposal_decided(view))
         await self._db(lambda db: store.settle(db, "proposal", proposal_id))
         if view.taskId is not None:

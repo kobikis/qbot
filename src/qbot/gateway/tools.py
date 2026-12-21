@@ -74,6 +74,20 @@ the same Task, so an agent that skips the pause gets nowhere. `describe` may rai
 `NotProposable(reason)` (no such List, say): the model is told why and nothing reaches the Inbox.
 Tools may share a kind (one label per kind id). See `qbot.inbox`.
 
+**A Proposal the Owner may change before approving** (a Reply's body, qbot#55): a kind may name
+one text field of the tool's input as `editable=Editable(field=, label=)` (a `str` field with a
+`max_length`), and offer a second approve button, `second="Save as draft"`, beside `approve`:
+
+    proposal=ProposalKind(id="reply", label="Reply", describe=_describe, approve="Send",
+                          second="Save as draft", editable=Editable(field="body", label="Body"))
+
+The web Inbox shows the field as a text box filled with what the agent wrote (so `describe`'s
+detail leaves it out; Telegram and Slack show it under the detail as it is). Either button
+approves. When the approved call runs, `run` gets the arguments with the Owner's text in that
+field, checked again by the strict input, and `ctx.approved`: which button (`choice`, "approve"
+or "second") and the agent's and the Owner's text. The agent still resumes with a plain approve
+and calls the tool as it proposed it; the gateway swaps in the Owner's text (ADR-0003).
+
 **Runtime tools.** Tools the Owner adds while the app runs (an MCP connection's, `qbot.mcp`) come
 from a source, `ToolRegistry.add_source(source)`: a callable the registry asks for its current
 tools on every list and call, so a tool switched Off, removed or changed stops at once. A runtime
@@ -90,7 +104,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from types import ModuleType
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.datastructures import State
@@ -134,6 +148,27 @@ class ToolResult:
     images: tuple[ToolImage, ...] = ()
 
 
+type Choice = Literal["approve", "second"]
+"""Which approve button the Owner pressed: the kind's `approve`, or its `second`."""
+
+
+@dataclass(frozen=True)
+class Approved:
+    """How the Owner approved the Proposal a call runs for (`ToolContext.approved`): which button,
+    and, for a kind with an editable field, what the agent wrote there and what the Owner left
+    there (what the call runs with). The decision is kept with the Proposal
+    (`qbot.inbox.store.decision`)."""
+
+    proposal_id: str
+    choice: Choice
+    agent_text: str | None = None
+    owner_text: str | None = None
+
+    @property
+    def edited(self) -> bool:
+        return self.owner_text != self.agent_text
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a tool's `run` gets. A sync `run` runs in a worker thread, and `db` is a write
@@ -149,6 +184,8 @@ class ToolContext:
     # The app's `app.state`: where an area keeps an app-side service its tools use (GitHub's
     # `app.state.github`, which reads the Owner's tokens from the Keychain). Never the agent's.
     state: State = field(default_factory=State)
+    # For a call that runs an approved Proposal: how the Owner approved it. None otherwise.
+    approved: Approved | None = None
 
 
 class ToolRefused(Refused):
@@ -185,15 +222,31 @@ PROPOSAL_KIND_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
 @dataclass(frozen=True)
+class Editable:
+    """The one field of a Proposal's call the Owner may change before approving: `field` names a
+    `str` field of the tool's input that has a `max_length`; `label` is its name ("Body")."""
+
+    field: str
+    label: str
+
+
+BUTTON_WORD_LIMIT = 20
+
+
+@dataclass(frozen=True)
 class ProposalKind[I: ToolInput]:
     """Marks a gateway tool for approval. `id` names the kind (the Inbox filters by it), `label`
     is its name in the Inbox ("Fact"), `describe` words one call for the Owner, and `approve` is
-    the Inbox's Approve button's word for it ("Remember")."""
+    the Inbox's Approve button's word for it ("Remember"). `second` is a second approve button's
+    word ("Save as draft"), and `editable` the field the Owner may edit first (see the module's
+    docstring)."""
 
     id: str
     label: str
     describe: ProposalDescribe[I]
     approve: str = "Approve"
+    second: str | None = None
+    editable: Editable | None = None
 
 
 @dataclass(frozen=True)
@@ -250,13 +303,44 @@ class GatewayTool[I: ToolInput]:
                 f"{self.name}: its proposal kind needs a snake_case id, a label and an approve "
                 "word."
             )
+        object.__setattr__(self, "parameters", self.input.model_json_schema())
+        if self.proposal is not None:
+            self._check_second(self.proposal)
+            self._check_editable(self.proposal)
         if self.outbound is not None and not self.outbound.name.strip():
             raise ToolDefinitionError(f"{self.name}: its outbound route needs a name.")
         if self.outbound is not None and self.outbound.operator == "":
             raise ToolDefinitionError(
                 f"{self.name}: its outbound route needs an operator (None for a web page)."
             )
-        object.__setattr__(self, "parameters", self.input.model_json_schema())
+
+    def _check_second(self, proposal: ProposalKind[I]) -> None:
+        if proposal.second is None:
+            return
+        word = proposal.second.strip()
+        if not 1 <= len(word) <= BUTTON_WORD_LIMIT or word in (proposal.approve.strip(), "Reject"):
+            raise ToolDefinitionError(
+                f"{self.name}: its proposal kind's second button needs a word of its own, at "
+                f"most {BUTTON_WORD_LIMIT} characters."
+            )
+
+    def _check_editable(self, proposal: ProposalKind[I]) -> None:
+        if proposal.editable is not None and (
+            not proposal.editable.label.strip() or self.edit_cap(proposal.editable.field) is None
+        ):
+            raise ToolDefinitionError(
+                f"{self.name}: its editable field must be a string field of its input with a "
+                "max_length, and have a label."
+            )
+
+    def edit_cap(self, name: str) -> int | None:
+        """The `max_length` of the input's string field `name`; None if it isn't one."""
+        if name not in self.input.model_fields:
+            return None
+        properties: dict[str, Any] = self.parameters.get("properties", {})
+        found: dict[str, Any] = properties.get(name, {})
+        cap = found.get("maxLength")
+        return cap if found.get("type") == "string" and isinstance(cap, int) else None
 
     def spec(self) -> dict[str, Any]:
         """How the agent sees it (`/tools/list`). `approval` tells the agent to pause before each

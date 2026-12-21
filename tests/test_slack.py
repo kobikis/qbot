@@ -23,13 +23,14 @@ from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
+from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.fake_github import FakeGitHub
 from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.fakes import MemorySecretStore
-from support.proposing_model import proposing
+from support.proposing_model import proposing, reply_call
 from support.skill_model import answers, drafting_model
 
 FARES = "Check TLV–BKK fares for June"
@@ -429,6 +430,73 @@ class TestProposals:
         assert proposing_app.slack.messages[-1].words == "Only qbot's owner can ask qbot."
         assert proposal.buttons() != []
         assert SENT == []
+
+
+@pytest.fixture
+def replying_app(
+    settings: Settings, clock: FakeClock, authenticator: SoftAuthenticator
+) -> Iterator[SlackApp]:
+    REPLIES.clear()
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, proposing(reply_call())),
+        gateway_tools=discover_tools(support.approval_area),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+    REPLIES.clear()
+
+
+class TestEditableProposals:
+    """A kind with an editable field and a second approve button (qbot#55): Slack shows the
+    agent's text as it is and both buttons; either decides it as the web Inbox would."""
+
+    def test_both_buttons_show_and_the_second_decides_it(self, replying_app: SlackApp) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        assert proposal.words == (
+            "Reply: Reply to Dana\nTo: Dana\nMessage:\nRunning late, start without me."
+        )
+        assert [b["text"]["text"] for b in proposal.buttons()] == [
+            "Send",
+            "Save as draft",
+            "Reject",
+        ]
+
+        replying_app.press(click(proposal, "Save as draft"))
+
+        replying_app.message("qbot: Approved: Saved a draft of the reply to Dana")
+        assert [(r.choice, r.text) for r in REPLIES] == [
+            ("second", "Running late, start without me.")
+        ]
+        assert proposal.buttons() == []
+        assert proposal.words.endswith("*Approved (Save as draft)*")
+        [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
+        assert (shown["status"], shown["choice"]) == ("approved", "second")
+
+    def test_one_edited_in_the_web_inbox_shows_what_ran(self, replying_app: SlackApp) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        proposal_id = proposal.button("Send")["value"]
+
+        approved = replying_app.client.post(
+            f"/api/inbox/{proposal_id}/approve", json={"text": "Late! Go ahead."}
+        )
+        assert approved.status_code == 200, approved.text
+        replying_app.client.portal.call(replying_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
+
+        replying_app.until(lambda: proposal.buttons() == [], "the buttons to go")
+        assert "Message:\nLate! Go ahead." in proposal.words
+        assert proposal.words.endswith("*Approved (Send)*")
+        replying_app.message("qbot: Approved: Sent the reply to Dana: Late! Go ahead.")
+        replying_app.press(click_value(proposal, "proposal_second", proposal_id))
+        assert replying_app.slack.messages[-1].words.startswith(
+            "Couldn't do that: That Proposal was already approved."
+        )
 
 
 def click_value(sent: Sent, action_id: str, value: str) -> dict[str, Any]:

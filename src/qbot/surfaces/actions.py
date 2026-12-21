@@ -13,6 +13,7 @@ from pathlib import Path
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.gateway.tools import Choice
 from qbot.inbox import store as inbox
 from qbot.inbox.store import ProposalView
 from qbot.lists import chat as list_chat
@@ -34,18 +35,29 @@ class ActionRefused(Exception):
 
 
 async def decide_proposal(
-    database: Database, tasks: TaskService, clock: Clock, proposal_id: str, *, approve: bool
+    database: Database,
+    tasks: TaskService,
+    clock: Clock,
+    proposal_id: str,
+    *,
+    approve: bool,
+    choice: Choice = "approve",
 ) -> ProposalView:
+    """Approve (with the kind's `approve` or `second` button) or Reject. A chat can't edit a
+    Proposal's text (that's the web Inbox's), so it runs as the agent wrote it."""
+
     def decide() -> ProposalView:
         with database.connect() as db:
-            return inbox.decide(db, proposal_id, approve=approve, now=timestamp(clock()))
+            return inbox.decide(
+                db, proposal_id, approve=approve, now=timestamp(clock()), choice=choice
+            )
 
     try:
         view = await asyncio.to_thread(decide)
     except LookupError:
         raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
-    except inbox.AlreadyDecided as decided:
-        raise ActionRefused(str(decided)) from None
+    except (inbox.AlreadyDecided, inbox.DecisionRefused) as refused:
+        raise ActionRefused(str(refused)) from None
     if view.taskId is not None:
         await tasks.after_decision(view.taskId)
     return view

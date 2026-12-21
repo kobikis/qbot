@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field
 import support.tool_area
 from qbot.gateway import Gateway
 from qbot.gateway.tools import (
+    Editable,
     GatewayTool,
     ProposalKind,
     ProposalText,
@@ -120,6 +121,15 @@ class _Fine(ToolInput):
     text: Annotated[str, Field(max_length=10)]
 
 
+class _Uncapped(ToolInput):
+    text: str
+    count: Annotated[int, Field(le=10)] = 1
+
+
+def _kind(**changes: Any) -> ProposalKind[Any]:
+    return ProposalKind(id="echo", label="Echo", describe=_describe, **changes)
+
+
 def _run(_: ToolContext, __: Any) -> ToolResult:
     return ToolResult(text="")
 
@@ -138,6 +148,22 @@ def _describe(_: ToolContext, args: Any) -> ProposalText:
         ({"step": " "}, "a description and a step"),
         ({"proposal": ProposalKind(id="Fact!", label="Fact", describe=_describe)}, "proposal"),
         ({"proposal": ProposalKind(id="fact", label=" ", describe=_describe)}, "proposal"),
+        # An editable field is a capped string field of the input, with a label.
+        ({"proposal": _kind(editable=Editable(field="nope", label="Text"))}, "editable field"),
+        ({"proposal": _kind(editable=Editable(field="text", label=" "))}, "editable field"),
+        (
+            {"input": _Uncapped, "proposal": _kind(editable=Editable(field="text", label="T"))},
+            "editable field",
+        ),
+        (
+            {"input": _Uncapped, "proposal": _kind(editable=Editable(field="count", label="N"))},
+            "editable field",
+        ),
+        # A second approve button has a word of its own.
+        ({"proposal": _kind(second="Approve")}, "second button"),
+        ({"proposal": _kind(second="Reject")}, "second button"),
+        ({"proposal": _kind(second=" ")}, "second button"),
+        ({"proposal": _kind(second="x" * 21)}, "second button"),
     ],
 )
 def test_an_unsafe_tool_definition_stops_qbot_starting(changes: dict[str, Any], words: str) -> None:
@@ -151,6 +177,20 @@ def test_an_unsafe_tool_definition_stops_qbot_starting(changes: dict[str, Any], 
     }
     with pytest.raises(ToolDefinitionError, match=words):
         GatewayTool(**(fields | changes))
+
+
+def test_a_kind_may_declare_an_editable_field_and_a_second_button() -> None:
+    tool = GatewayTool(
+        name="echo",
+        description="Echo.",
+        step="Echoing",
+        input=_Fine,
+        run=_run,
+        max_calls_per_task=5,
+        proposal=_kind(second="Keep", editable=Editable(field="text", label="Text")),
+    )
+    assert tool.edit_cap("text") == 10
+    assert tool.spec()["approval"] is True
 
 
 def test_two_tools_cant_share_a_name() -> None:

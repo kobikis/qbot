@@ -59,6 +59,13 @@ def send_call(
     return {"name": "send_message", "args": {"to": to, "text": text}, "id": call_id}
 
 
+def reply_call(
+    call_id: str = "call-r", to: str = "Dana", text: str = "Running late, start without me."
+) -> dict[str, Any]:
+    """A call to `draft_reply` (`support.approval_area.demo_reply`): an editable Proposal."""
+    return {"name": "draft_reply", "args": {"to": to, "text": text}, "id": call_id}
+
+
 def proposing(*calls: dict[str, Any]):
     """A model factory: each run gets a fresh model that makes `calls` (one send by default)."""
 

@@ -1,3 +1,19 @@
+/** Which approve button the Owner pressed: the kind's `approveLabel`, or its `secondLabel`. */
+export type Choice = "approve" | "second";
+
+/**
+ * A Proposal's editable field (qbot.inbox.store.EditView): the Owner may change its text before
+ * approving. The tool's strict input still checks what they leave there, up to `maxLength`.
+ */
+export interface Edit {
+  readonly label: string;
+  /** What the agent wrote: the text box starts with it. */
+  readonly agentText: string;
+  readonly maxLength: number;
+  /** What the Owner approved with (what ran); null until approved. */
+  readonly ownerText: string | null;
+}
+
 /**
  * A Proposal as the API sends it (qbot.inbox.store.ProposalView): one thing qbot would do, waiting
  * for the Owner's Approve or Reject. Its kind, title and detail are the app's words for the call,
@@ -10,6 +26,12 @@ export interface Proposal {
   readonly kindLabel: string;
   /** The Approve button's word for the kind ("Remember" for a Fact; "Approve" for most). */
   readonly approveLabel: string;
+  /** A second approve button's word ("Save as draft"), for a kind that has one. */
+  readonly secondLabel?: string | null;
+  /** Which approve button was pressed, once approved. */
+  readonly choice?: Choice | null;
+  /** The field the Owner may edit first, for a kind that has one. */
+  readonly edit?: Edit | null;
   readonly title: string;
   /** Exactly what would happen. */
   readonly detail: string;
@@ -48,4 +70,31 @@ export function shown(proposals: readonly Proposal[], kind: string): readonly Pr
 export function waitingSummary(proposals: readonly Proposal[]): string {
   const waiting = proposals.filter((proposal) => proposal.status === "waiting").length;
   return waiting === 0 ? "Nothing waiting" : `${waiting} waiting`;
+}
+
+/** The web Inbox's page for one Proposal (qbot.inbox.store.inbox_path): the link a chat gives. */
+export function inboxHref(id: string): string {
+  return `/inbox/${encodeURIComponent(id)}`;
+}
+
+/**
+ * What approving sends: nothing for a kind with neither a second button nor an editable field
+ * (as before), else the button pressed and, for an editable one, the Owner's text.
+ */
+export function approval(proposal: Proposal, choice: Choice, text: string): { choice: Choice; text?: string } | undefined {
+  if (proposal.edit == null && proposal.secondLabel == null) return undefined;
+  return proposal.edit == null ? { choice } : { choice, text };
+}
+
+/** How it was decided: "Approved", "Rejected", or "Approved (Save as draft)" for a kind with a second button. */
+export function outcome(proposal: Proposal): string {
+  if (proposal.status === "rejected") return "Rejected";
+  if (proposal.secondLabel == null) return "Approved";
+  return `Approved (${proposal.choice === "second" ? proposal.secondLabel : proposal.approveLabel})`;
+}
+
+/** "120 of 200 characters", and whether the text is past the field's cap. */
+export function charactersLeft(text: string, maxLength: number): { words: string; over: boolean } {
+  const length = [...text].length;
+  return { words: `${length.toLocaleString()} of ${maxLength.toLocaleString()} characters`, over: length > maxLength };
 }

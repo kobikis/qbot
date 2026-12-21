@@ -8,6 +8,14 @@ exporting `kinds = [AppProposalKind(id=, label=, decided=)]`, and open one with
 `decided(db, ref, approved, now)` in the same transaction as the decision. Their view has no
 `taskId` (nothing to resume) and a `see` link to the page that shows what it is about.
 
+**An editable Proposal** (qbot#55): a kind with `editable=` and `second=`
+(`qbot.gateway.tools.Editable`) keeps the agent's `arguments` as they were proposed, so the gateway
+still matches the call the agent makes, and keeps the Owner's decision beside them: which approve
+button (`choice`) and the text the Owner left in the field (`owner_text`), checked by the tool's
+strict input when they decide. The gateway runs the call with the Owner's text
+(`take_approval`); `approved` reads the decision back. Each Proposal has a page of its own in the
+web Inbox, `inbox_path(id)`.
+
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
 before the Owner sees it, and the model is told why when the thread resumes.
@@ -29,6 +37,8 @@ from pydantic import BaseModel, ValidationError
 from qbot.agent.protocol import Decision, PausedEvent
 from qbot.deps import Clock, timestamp
 from qbot.gateway.tools import (
+    Approved,
+    Choice,
     NotProposable,
     ToolContext,
     ToolRegistry,
@@ -58,6 +68,9 @@ TOO_MANY = (
     "Answer with what you have."
 )
 NO_SUCH_PROPOSAL = "There's no such Proposal."
+NO_SUCH_BUTTON = "This Proposal has no such button."
+NOTHING_TO_EDIT = "This Proposal has nothing to edit."
+TOOL_GONE = "qbot no longer has the tool this Proposal is for, so it can't run as you edited it."
 
 Status = Literal["waiting", "approved", "rejected"]
 
@@ -67,12 +80,29 @@ class SeeAlso(BaseModel):
     path: str
 
 
+class EditView(BaseModel):
+    """A Proposal's editable field (`qbot.gateway.tools.Editable`): the web Inbox's text box."""
+
+    label: str
+    # What the agent wrote: the text box starts with it.
+    agentText: str
+    # The field's cap, from the tool's strict input.
+    maxLength: int
+    # What the Owner left there when they approved (what ran); None until then.
+    ownerText: str | None
+
+
 class ProposalView(BaseModel):
     id: str
     kind: str
     kindLabel: str
     # The Approve button's word for this kind ("Remember" for a Fact).
     approveLabel: str
+    # A second approve button's word ("Save as draft"), for a kind that has one.
+    secondLabel: str | None = None
+    # Which approve button the Owner pressed, once approved.
+    choice: Choice | None = None
+    edit: EditView | None = None
     title: str
     detail: str
     status: Status
@@ -85,6 +115,25 @@ class ProposalView(BaseModel):
     conversationId: str | None
     # An app-made one's page ("See watch #1 on the Watches page").
     see: SeeAlso | None = None
+
+    def outcome(self) -> str:
+        """How it was decided, for a chat: "Approved", "Rejected", or for a kind with a second
+        button the one pressed, "Approved (Save as draft)"."""
+        if self.status == "rejected":
+            return "Rejected"
+        if self.status != "approved":
+            return ""
+        if self.secondLabel is None:
+            return "Approved"
+        pressed = self.secondLabel if self.choice == "second" else self.approveLabel
+        return f"Approved ({pressed})"
+
+    def edit_text(self) -> str | None:
+        """The editable field's text as a chat shows it: what ran, once approved; else what the
+        agent wrote."""
+        if self.edit is None:
+            return None
+        return self.edit.ownerText if self.edit.ownerText is not None else self.edit.agentText
 
 
 @dataclass(frozen=True)
@@ -118,6 +167,16 @@ class AlreadyDecided(Exception):
 
 class MalformedPause(Exception):
     """The agent's pause can't be followed (too large, or too many for one Task)."""
+
+
+class DecisionRefused(Exception):
+    """The decision can't be taken as asked (a button the Proposal hasn't, or the Owner's text
+    doesn't fit the tool's input): nothing was decided, and nothing runs."""
+
+
+def inbox_path(proposal_id: str) -> str:
+    """The web Inbox's page for one Proposal (prefix `Settings.origin` for a link from a chat)."""
+    return f"/inbox/{proposal_id}"
 
 
 def _no_tool(name: str) -> str:
@@ -168,6 +227,10 @@ def open_pause(
                 "kind": "",
                 "kind_label": "",
                 "approve_label": "Approve",
+                "second_label": None,
+                "edit_field": None,
+                "edit_label": None,
+                "edit_max": None,
                 "title": "",
                 "detail": "",
                 "arguments": "{}",
@@ -185,10 +248,15 @@ def open_pause(
                 if proposed >= MAX_PROPOSALS_PER_TASK:
                     raise NotProposable(TOO_MANY)
                 text = tool.proposal.describe(context, arguments)
+                editable = tool.proposal.editable
                 row |= {
                     "kind": tool.proposal.id,
                     "kind_label": tool.proposal.label,
                     "approve_label": tool.proposal.approve,
+                    "second_label": tool.proposal.second,
+                    "edit_field": None if editable is None else editable.field,
+                    "edit_label": None if editable is None else editable.label,
+                    "edit_max": None if editable is None else tool.edit_cap(editable.field),
                     "title": one_line(text.title, TITLE_LIMIT) or tool.proposal.label,
                     "detail": _detail(text.detail),
                     "arguments": arguments.model_dump_json(),
@@ -200,10 +268,11 @@ def open_pause(
                 row["refusal"] = one_line(refused.reason, 300)
             db.execute(
                 "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
-                "tool, kind, kind_label, approve_label, title, detail, arguments, status, refusal, "
-                "created_at) VALUES (:id, :task_id, :thread_id, :pause_id, :interrupt_id, "
-                ":position, :tool, :kind, :kind_label, :approve_label, :title, :detail, "
-                ":arguments, :status, :refusal, :created_at)",
+                "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
+                "edit_max, title, detail, arguments, status, refusal, created_at) VALUES (:id, "
+                ":task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, :kind, "
+                ":kind_label, :approve_label, :second_label, :edit_field, :edit_label, :edit_max, "
+                ":title, :detail, :arguments, :status, :refusal, :created_at)",
                 row
                 | {
                     "id": uuid.uuid4().hex,
@@ -252,12 +321,32 @@ _VIEW = (
 )
 
 
+def _agent_text(row: sqlite3.Row) -> str:
+    """What the agent wrote in the Proposal's editable field."""
+    value = json.loads(row["arguments"]).get(row["edit_field"])
+    return value if isinstance(value, str) else ""
+
+
+def _edit_view(row: sqlite3.Row) -> EditView | None:
+    if row["edit_field"] is None:
+        return None
+    return EditView(
+        label=row["edit_label"] or row["edit_field"],
+        agentText=_agent_text(row),
+        maxLength=row["edit_max"] or 0,
+        ownerText=row["owner_text"],
+    )
+
+
 def _view(row: sqlite3.Row) -> ProposalView:
     return ProposalView(
         id=row["id"],
         kind=row["kind"],
         kindLabel=row["kind_label"],
         approveLabel=row["approve_label"],
+        secondLabel=row["second_label"],
+        choice=row["choice"],
+        edit=_edit_view(row),
         title=row["title"],
         detail=row["detail"],
         status=row["status"],
@@ -402,22 +491,80 @@ def _decide_app(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now:
     kind.decided(db, row["ref"], approve, now)
 
 
-def decide(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str) -> ProposalView:
-    """Approves or rejects a waiting Proposal. LookupError if there's none; AlreadyDecided if
-    it was decided before (here, or on another Surface)."""
+def _edit_words(label: str, text: str, error: ValidationError) -> str:
+    """Why the Owner's text doesn't fit, in their words, never repeating it."""
+    for problem in error.errors(include_input=False, include_url=False):
+        context = problem.get("ctx") or {}
+        if problem["type"] == "string_too_long":
+            return (
+                f"{label} is too long: {len(text):,} characters, and the most it may be is "
+                f"{context.get('max_length', 0):,}. Nothing was done: shorten it and try again."
+            )
+        if problem["type"] == "string_too_short":
+            return f"{label} can't be empty. Nothing was done."
+    return f"{label} doesn't fit: {validation_words(error)} Nothing was done."
+
+
+def _owner_text(row: sqlite3.Row, text: str | None, tools: ToolRegistry | None) -> str | None:
+    """The text the call will run with: the Owner's, once the tool's strict input takes it."""
+    if row["edit_field"] is None:
+        if text is not None:
+            raise DecisionRefused(NOTHING_TO_EDIT)
+        return None
+    if text is None or text == _agent_text(row):
+        return _agent_text(row)
+    tool = None if tools is None else tools.get(row["tool"])
+    if tool is None:
+        raise DecisionRefused(TOOL_GONE)
+    arguments = json.loads(row["arguments"]) | {row["edit_field"]: text}
+    try:
+        tool.input.model_validate_json(json.dumps(arguments))
+    except ValidationError as error:
+        raise DecisionRefused(
+            _edit_words(row["edit_label"] or row["edit_field"], text, error)
+        ) from None
+    return text
+
+
+def decide(
+    db: sqlite3.Connection,
+    proposal_id: str,
+    *,
+    approve: bool,
+    now: str,
+    choice: Choice = "approve",
+    text: str | None = None,
+    tools: ToolRegistry | None = None,
+) -> ProposalView:
+    """Approves or rejects a waiting Proposal. To approve, `choice` is the button pressed (the
+    kind's second one is "second"), and `text` the Owner's text for its editable field (None: as
+    the agent wrote it), checked against the tool's input in `tools`. LookupError if there's no
+    such Proposal; AlreadyDecided if it was decided before (here, or on another Surface);
+    DecisionRefused if it can't be approved that way (nothing is decided)."""
     found = get(db, proposal_id)
     if found is None:
         raise LookupError(proposal_id)
     if found.taskId is None:
+        if approve and (choice != "approve" or text is not None):
+            raise DecisionRefused(NO_SUCH_BUTTON if choice != "approve" else NOTHING_TO_EDIT)
         _decide_app(db, proposal_id, approve=approve, now=now)
         view = get(db, proposal_id)
         if view is None:
             raise LookupError(proposal_id)
         return view
+    row = db.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    if found.status != "waiting":
+        raise AlreadyDecided(found.status)
+    owner_text: str | None = None
+    if approve:
+        if choice == "second" and row["second_label"] is None:
+            raise DecisionRefused(NO_SUCH_BUTTON)
+        owner_text = _owner_text(row, text, tools)
     status = "approved" if approve else "rejected"
     changed = db.execute(
-        "UPDATE proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'waiting'",
-        (status, now, proposal_id),
+        "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ? "
+        "WHERE id = ? AND status = 'waiting'",
+        (status, now, choice if approve else None, owner_text, proposal_id),
     ).rowcount
     if changed == 0:
         current = get(db, proposal_id)
@@ -428,21 +575,53 @@ def decide(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now: str)
     return view
 
 
+def _approved(row: sqlite3.Row) -> Approved:
+    return Approved(
+        proposal_id=row["id"],
+        choice=row["choice"] or "approve",
+        agent_text=None if row["edit_field"] is None else _agent_text(row),
+        owner_text=row["owner_text"],
+    )
+
+
+def approved(db: sqlite3.Connection, proposal_id: str) -> Approved | None:
+    """How the Owner approved a Proposal of a Task (the button, the agent's and their own text);
+    None unless it was approved."""
+    row = db.execute(
+        "SELECT * FROM proposals WHERE id = ? AND status = 'approved'", (proposal_id,)
+    ).fetchone()
+    return None if row is None else _approved(row)
+
+
+@dataclass(frozen=True)
+class Taken:
+    """An approval the gateway took: how it was approved, and the arguments to run (canonical
+    JSON: the agent's, with the Owner's text in the editable field)."""
+
+    approved: Approved
+    arguments: str
+
+
 def take_approval(
     db: sqlite3.Connection, *, task_id: str, thread_id: str, tool: str, arguments: str, now: str
-) -> str | None:
+) -> Taken | None:
     """For the gateway, as an approved call is about to run: marks one approved, not yet run
-    Proposal of this Task (on its thread) for exactly this call as run, and gives its id. None
-    if there's none: a later Task of the Conversation never runs an earlier one's approval."""
+    Proposal of this Task (on its thread) for exactly this call, as the agent proposed it, as run.
+    None if there's none: a later Task of the Conversation never runs an earlier one's
+    approval."""
     row = db.execute(
-        "SELECT id FROM proposals WHERE task_id = ? AND thread_id = ? AND tool = ? "
+        "SELECT * FROM proposals WHERE task_id = ? AND thread_id = ? AND tool = ? "
         "AND arguments = ? AND status = 'approved' AND ran_at IS NULL ORDER BY rowid LIMIT 1",
         (task_id, thread_id, tool, arguments),
     ).fetchone()
     if row is None:
         return None
     db.execute("UPDATE proposals SET ran_at = ? WHERE id = ?", (now, row["id"]))
-    return row["id"]
+    taken = _approved(row)
+    run = arguments
+    if row["edit_field"] is not None and taken.edited:
+        run = json.dumps(json.loads(arguments) | {row["edit_field"]: row["owner_text"]})
+    return Taken(approved=taken, arguments=run)
 
 
 def give_back_approval(db: sqlite3.Connection, proposal_id: str) -> None:

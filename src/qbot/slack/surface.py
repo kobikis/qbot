@@ -442,13 +442,14 @@ class SlackSurface:
     async def _click(
         self, action_id: str, value: str, where: Where, clicked: Posted | None
     ) -> None:
-        if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_REJECT):
+        if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_SECOND, render.PROPOSAL_REJECT):
             await actions.decide_proposal(
                 self._database,
                 self._tasks,
                 self._clock,
                 value,
-                approve=action_id == render.PROPOSAL_APPROVE,
+                approve=action_id != render.PROPOSAL_REJECT,
+                choice="second" if action_id == render.PROPOSAL_SECOND else "approve",
             )
             await self.deliver()
             return

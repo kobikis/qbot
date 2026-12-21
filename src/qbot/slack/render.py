@@ -24,6 +24,7 @@ type Rendered = tuple[str, list[Block]]
 """A message's text (its notification and fallback) and its blocks."""
 
 PROPOSAL_APPROVE = "proposal_approve"
+PROPOSAL_SECOND = "proposal_second"
 PROPOSAL_REJECT = "proposal_reject"
 OFFER_YES = "skill_offer_yes"
 OFFER_NO = "skill_offer_no"
@@ -42,6 +43,7 @@ TODO_ACTIONS: dict[str, Change] = {
 
 ACTIONS = (
     PROPOSAL_APPROVE,
+    PROPOSAL_SECOND,
     PROPOSAL_REJECT,
     OFFER_YES,
     OFFER_NO,
@@ -161,23 +163,23 @@ def answer(task: TaskView) -> Rendered:
 
 def proposal(view: ProposalView) -> Rendered:
     """A Proposal as its own message: what would happen, in plain text, with its kind's Approve
-    word and Reject while it waits, and how it was decided after."""
+    word (and its second button's) and Reject while it waits, and how it was decided after. An
+    editable field's text shows under the detail as it is: it is edited in the web Inbox."""
     heading = f"{view.kindLabel}: {view.title}"
-    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *_plain_sections(view.detail)[:40]]
+    sections = _plain_sections(view.detail)
+    edit_text = view.edit_text()
+    if view.edit is not None and edit_text is not None:
+        sections += _plain_sections(f"{view.edit.label}:\n{edit_text}")
+    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *sections[:45]]
     if view.status == "waiting":
         text = f"Waiting for your approval: {escape(heading)}"
-        blocks.append(
-            {
-                "type": "actions",
-                "block_id": f"proposal:{view.id}",
-                "elements": [
-                    _button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary"),
-                    _button(PROPOSAL_REJECT, "Reject", view.id),
-                ],
-            }
-        )
+        buttons = [_button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary")]
+        if view.secondLabel is not None:
+            buttons.append(_button(PROPOSAL_SECOND, view.secondLabel, view.id))
+        buttons.append(_button(PROPOSAL_REJECT, "Reject", view.id))
+        blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
         return text, blocks
-    outcome = "Approved" if view.status == "approved" else "Rejected"
+    outcome = view.outcome()
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*{outcome}*"}]})
     return f"{outcome}: {escape(heading)}", blocks
 

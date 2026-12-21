@@ -5,7 +5,9 @@ formatting or a link. Everything here fits one Telegram message (4096 characters
 cut and says so, while the lines under it stay whole; a list shortens its lines with "…"."""
 
 import re
+from dataclasses import dataclass
 
+from qbot.gateway.tools import Choice
 from qbot.inbox.store import ProposalView
 from qbot.lists.items import PlainItem, counts, in_order, item_line
 from qbot.notes.store import Note
@@ -115,30 +117,56 @@ TOO_LONG_HERE = (
 
 
 def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
-    """A Proposal waiting for the Owner, with its buttons. One too long to read whole here gets
-    no buttons: the Owner never approves what they couldn't read."""
+    """A Proposal waiting for the Owner, with its buttons (a kind's second approve button
+    beside its first). An editable field's text shows under the detail as it is: it is edited
+    in the web Inbox. One too long to read whole here gets no buttons: the Owner never approves
+    what they couldn't read."""
     head = f"{view.kindLabel}: {view.title}"
-    whole = f"{head}\n\n{view.detail}" if view.detail.strip() else head
+    body = view.detail.strip()
+    edit_text = view.edit_text()
+    if view.edit is not None and edit_text is not None:
+        body = f"{body}\n\n{view.edit.label}:\n{edit_text}".strip()
+    whole = f"{head}\n\n{body}" if body else head
     if len(whole) <= MAX_MESSAGE_LENGTH:
+        if view.secondLabel is None:
+            return whole, [
+                [(view.approveLabel, f"pa:{view.id}"), ("Reject", f"pr:{view.id}")],
+            ]
         return whole, [
-            [(view.approveLabel, f"pa:{view.id}"), ("Reject", f"pr:{view.id}")],
+            [(view.approveLabel, f"pa:{view.id}"), (view.secondLabel, f"ps:{view.id}")],
+            [("Reject", f"pr:{view.id}")],
         ]
     room = MAX_MESSAGE_LENGTH - len(head) - len(TOO_LONG_HERE) - 4
-    return f"{head}\n\n{ellipsized(view.detail, room)}\n\n{TOO_LONG_HERE}", None
+    return f"{head}\n\n{ellipsized(body, room)}\n\n{TOO_LONG_HERE}", None
 
 
 def proposal_decided(view: ProposalView) -> str:
-    outcome = {"approved": "Approved.", "rejected": "Rejected."}.get(view.status, "")
-    return f"{view.kindLabel}: {view.title}\n{outcome}".rstrip()
+    head = f"{view.kindLabel}: {view.title}"
+    outcome = view.outcome()
+    return f"{head}\n{outcome}." if outcome else head
 
 
-_PROPOSAL_DATA = re.compile(r"p([ar]):([0-9a-f]{32})")
+@dataclass(frozen=True)
+class ProposalPress:
+    """A Proposal button: approve (with which button) or reject, and the Proposal's id."""
+
+    approve: bool
+    choice: Choice
+    proposal_id: str
 
 
-def proposal_press(data: str) -> tuple[bool, str] | None:
-    """A Proposal button's decision (approve?) and Proposal id."""
+_PROPOSAL_DATA = re.compile(r"p([ars]):([0-9a-f]{32})")
+
+
+def proposal_press(data: str) -> ProposalPress | None:
     match = _PROPOSAL_DATA.fullmatch(data)
-    return None if match is None else (match[1] == "a", match[2])
+    if match is None:
+        return None
+    return ProposalPress(
+        approve=match[1] != "r",
+        choice="second" if match[1] == "s" else "approve",
+        proposal_id=match[2],
+    )
 
 
 # --- Skill offers ---
