@@ -59,6 +59,7 @@ class FakeAnthropic:
         self.expected_key = expected_key
         self.usage = usage or {"input_tokens": 10, "output_tokens": 5}
         self.keys: list[str | None] = []
+        self.betas: list[str | None] = []
         self.bodies: list[dict[str, Any]] = []
         self.classifications: list[dict[str, Any]] = []
         self.verdict = "routine"
@@ -118,6 +119,7 @@ class FakeAnthropic:
     async def _messages(self, request: Request) -> Response:
         key = request.headers.get("x-api-key")
         self.keys.append(key)
+        self.betas.append(request.headers.get("anthropic-beta"))
         refusal = self._refusal(key)
         if refusal is not None:
             return refusal

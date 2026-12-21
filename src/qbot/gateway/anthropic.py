@@ -10,6 +10,13 @@ Only the Messages API is forwarded (`/v1/messages`, `/v1/messages/count_tokens`)
 object, for the Task's own model, never with `mcp_servers` (MCP goes through the gateway,
 ADR-0004). Only a few headers cross; the agent's key never does. Redirects aren't followed, so the
 key can't be carried to another host.
+
+Each forwarded call also asks Claude to drop, not refuse, an earlier thinking block whose prefix
+changed (`with_thinking_binding`). qbot isn't append-only yet: each Task's system prompt says the
+time, and a private read takes closed tools out of the next call (ADR-0004). Either one changes
+what came before the thinking Claude did earlier, and the models with preserved thinking then
+answer 400 "bound to a different conversation". Until qbot keeps a Conversation's system prompt
+and tools as they were (qbot#47), the stale thinking is dropped instead.
 """
 
 import json
@@ -28,6 +35,7 @@ FORWARDED_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 FORWARDED_REQUEST_HEADERS = ("anthropic-version", "anthropic-beta", "accept")
 FORWARDED_RESPONSE_HEADERS = ("content-type", "request-id", "retry-after")
 MAX_BODY_BYTES = 32 * 1024 * 1024
+THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 
 NO_KEY = "qbot has no Anthropic API key. Paste one in Settings → Model."
 
@@ -132,6 +140,26 @@ def checked_body(raw: bytes, model: str) -> dict[str, Any]:
     return body  # pyright: ignore[reportUnknownVariableType]
 
 
+def with_thinking_binding(
+    body: dict[str, Any], beta: str | None
+) -> tuple[dict[str, Any], str | None]:
+    """The body and `anthropic-beta` header to forward: thinking that failed the prefix check is
+    dropped (`block_binding.prefix_mismatch_behavior: "drop_block"`, which needs the beta), not
+    refused with a 400. Adaptive thinking is what these models do anyway; a call with thinking
+    off is left as it is, since the setting is refused there."""
+    thinking: Any = body.get("thinking")
+    if thinking is None:
+        thinking = {"type": "adaptive"}
+    if not isinstance(thinking, dict) or cast(dict[str, Any], thinking).get("type") != "adaptive":
+        return body, beta
+    binding = {"prefix_mismatch_behavior": "drop_block"}
+    updated = {**body, "thinking": {**cast(dict[str, Any], thinking), "block_binding": binding}}
+    betas = [b.strip() for b in (beta or "").split(",") if b.strip()]
+    if THINKING_BINDING_BETA not in betas:
+        betas.append(THINKING_BINDING_BETA)
+    return updated, ",".join(betas)
+
+
 class AnthropicUpstream:
     def __init__(
         self, base: str = ANTHROPIC, *, transport: httpx.AsyncBaseTransport | None = None
@@ -150,6 +178,9 @@ class AnthropicUpstream:
         if path not in FORWARDED_PATHS:
             raise Refused(404, "The gateway forwards Anthropic's Messages API only.")
         out = {name: headers[name] for name in FORWARDED_REQUEST_HEADERS if name in headers}
+        body, beta = with_thinking_binding(body, out.get("anthropic-beta"))
+        if beta is not None:
+            out["anthropic-beta"] = beta
         out["content-type"] = "application/json"
         out["x-api-key"] = api_key
         request = self._client.build_request(
