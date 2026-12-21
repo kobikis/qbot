@@ -14,13 +14,18 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import support.approval_area
+from qbot.gateway.tools import discover_tools
 from qbot.mcp.service import McpNetwork
+from qbot.schedules.service import replaced_words
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.time_zone import owner_time_zone
+from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fake_mcp import FakeMcp, tool
+from support.proposing_model import proposing
 from support.schedule_agent import RecordingModel
 
 TZ = "Asia/Jerusalem"
@@ -752,6 +757,81 @@ class TestTrackedValues:
 
         assert task["lines"] == ["Tracked: fare $650 (first value)"]
         assert len(qbot.schedule(1)["tracked"][0]["points"]) == 1
+
+
+@pytest.fixture
+def asking(
+    settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Qbot]:
+    """qbot whose every run proposes sending a message, and waits for the Owner to decide."""
+    monkeypatch.setenv("QBOT_TIME_ZONE", TZ)
+    monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
+    SENT.clear()
+    clock = FakeClock()
+    clock.now = datetime(2026, 12, 3, 5, 0, tzinfo=UTC)
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, proposing()),
+        gateway_tools=discover_tools(support.approval_area),
+    ) as client:
+        register_owner(client, authenticator)
+        yield Qbot(client, clock, RecordingModel(), FakeMailCounter())
+    SENT.clear()
+
+
+def _proposals(qbot: Qbot, task_id: str) -> list[dict[str, Any]]:
+    proposals = qbot.client.get("/api/inbox").json()["proposals"]
+    return [p for p in proposals if p["taskId"] == task_id]
+
+
+class TestARunWaitingForTheOwner:
+    def test_says_so_on_its_schedule(self, asking: Qbot) -> None:
+        asking.create(text="tell Dana I'm late")
+        run = asking.run(HOUR)
+
+        assert run["status"] == "waiting"
+        assert asking.schedule(1)["lastResult"] == (
+            "Ran Thu 3 Dec, 08:00: waits for your approval in the Inbox"
+        )
+
+    def test_is_replaced_by_the_next_run_and_what_it_asked_never_runs(self, asking: Qbot) -> None:
+        asking.create(text="tell Dana I'm late")
+        first = asking.run(HOUR)
+        [asked] = _proposals(asking, first["id"])
+
+        second = asking.run(DAY)
+
+        replaced = asking.client.get(f"/api/tasks/{first['id']}").json()
+        assert (replaced["status"], replaced["failure"]) == ("failed", replaced_words(1))
+        assert [p["status"] for p in _proposals(asking, first["id"])] == ["rejected"]
+        late = asking.client.post(f"/api/inbox/{asked['id']}/approve")
+        assert late.status_code == 409
+        assert SENT == []
+        assert second["status"] == "waiting"
+        assert [p["status"] for p in _proposals(asking, second["id"])] == ["waiting"]
+
+    def test_the_owner_decided_in_time_goes_on_and_isnt_replaced(self, asking: Qbot) -> None:
+        asking.create(text="tell Dana I'm late")
+        first = asking.run(HOUR)
+        [asked] = _proposals(asking, first["id"])
+        assert asking.client.post(f"/api/inbox/{asked['id']}/approve").status_code == 200
+        assert asking.ended(first["id"])["status"] == "done"
+
+        asking.run(DAY)
+
+        assert asking.client.get(f"/api/tasks/{first['id']}").json()["status"] == "done"
+        assert SENT == ["Dana: Running late."]
+
+    def test_of_another_schedule_isnt_replaced(self, asking: Qbot) -> None:
+        asking.create(text="tell Dana I'm late", rule={"kind": "daily", "time": "08:00"})
+        asking.create(text="tell Sam I'm late", rule={"kind": "daily", "time": "09:00"})
+        first = asking.run(HOUR)
+
+        other = asking.run(HOUR)
+
+        assert other["text"] == "tell Sam I'm late"
+        assert asking.client.get(f"/api/tasks/{first['id']}").json()["status"] == "waiting"
 
 
 def test_the_owners_time_zone_is_qbot_time_zone_else_this_macs() -> None:

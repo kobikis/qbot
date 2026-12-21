@@ -355,6 +355,30 @@ class TestProposals:
         proposing_app.message("qbot: Approved: Sent to Dana.")
         assert SENT == ["Dana: Running late."]
 
+    def test_a_schedules_run_still_asking_when_the_next_starts_loses_its_buttons(
+        self, proposing_app: SlackApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        proposing_app.send(dm("schedule every day at 10:00 tell Dana I'm late", "1.0"))
+        assert proposing_app.client.post("/api/schedules/1/approve").status_code == 200
+
+        def tick(by: timedelta) -> None:
+            proposing_app.clock.advance(by)
+            proposing_app.client.portal.call(proposing_app.app.state.timer.tick)  # pyright: ignore[reportOptionalMemberAccess]
+
+        def asked() -> list[Sent]:
+            return [m for m in proposing_app.slack.messages if m.words.startswith("Message: Send")]
+
+        tick(timedelta(hours=1, minutes=1))
+        first = proposing_app.until(lambda: asked(), "the first run's Proposal")[0]
+        tick(timedelta(days=1))
+        proposing_app.until(lambda: len(asked()) == 2, "the next run's Proposal")
+        proposing_app.until(lambda: first.buttons() == [], "the first one's buttons to go")
+        assert first.words.endswith("*Rejected*")
+        proposing_app.message("qbot couldn't do that: Schedule #1's next run started while")
+        assert asked()[1].buttons() != []
+        assert SENT == []
+
     def test_a_proposal_waits_with_approve_and_reject_and_approve_runs_it(
         self, proposing_app: SlackApp
     ) -> None:

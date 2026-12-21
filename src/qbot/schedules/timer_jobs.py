@@ -1,4 +1,6 @@
-"""Schedules on the app's timer: each tick starts the runs that are due, as ordinary Tasks."""
+"""Schedules on the app's timer: each tick starts the runs that are due, as ordinary Tasks. A run
+that starts replaces the Schedule's earlier runs still waiting for the Owner's approval (qbot#44):
+they end, and what they asked is rejected, so stale work never runs late or piles up."""
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -58,8 +60,11 @@ async def run_due(ctx: TimerContext) -> None:
             continue
         with ctx.database.read() as db:
             still_there = service.exists(db, run.number)
+            waiting = service.waiting_runs(db, run.number) if still_there else []
         if not still_there:
             continue
+        for task_id in waiting:
+            await ctx.tasks.end_waiting(task_id, service.replaced_words(run.number))
         # Recorded with the Task, before its run begins: it calls track_value and reads its
         # prompt knowing which Schedule it is a run of.
         await ctx.tasks.start(

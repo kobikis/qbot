@@ -425,6 +425,25 @@ def record_ran(db: sqlite3.Connection, run: DueRun, task_id: str) -> None:
     )
 
 
+def replaced_words(number: int) -> str:
+    """Why a run that still waited for the Owner when the next one started ended (qbot#44)."""
+    return (
+        f"Schedule #{number}'s next run started while this one still waited for your approval, "
+        "so this one stopped, and what it asked was rejected."
+    )
+
+
+def waiting_runs(db: sqlite3.Connection, number: int) -> list[str]:
+    """The Schedule's runs still waiting for the Owner's decisions, oldest first."""
+    rows = db.execute(
+        "SELECT r.task_id FROM schedule_runs r JOIN tasks t ON t.id = r.task_id "
+        "WHERE r.schedule = ? AND t.status = 'working' AND t.paused_at IS NOT NULL "
+        "ORDER BY r.at",
+        (number,),
+    ).fetchall()
+    return [row["task_id"] for row in rows]
+
+
 @dataclass(frozen=True)
 class RunOf:
     """The Schedule a Task is a run of, and the day it ran."""
@@ -585,7 +604,7 @@ def schedule_last_result(db: sqlite3.Connection, schedule: Schedule) -> str:
         return f"Skipped {at}: {run.get('reason') or 'nothing to do.'}"
     ran = f"Ran{' late' if run.get('late') else ''} {at}"
     task = db.execute(
-        "SELECT status, answer, failure FROM tasks WHERE id = ?", (run.get("taskId"),)
+        "SELECT status, answer, failure, paused_at FROM tasks WHERE id = ?", (run.get("taskId"),)
     ).fetchone()
     if task is None:
         return ran
@@ -594,6 +613,8 @@ def schedule_last_result(db: sqlite3.Connection, schedule: Schedule) -> str:
             return f"{ran}: {_clip(task['answer'] or '')}"
         case "failed":
             return f"{ran}: failed: {_clip(task['failure'] or '')}"
+        case _ if task["paused_at"] is not None:
+            return f"{ran}: waits for your approval in the Inbox"
         case _:
             return f"{ran}: working…"
 

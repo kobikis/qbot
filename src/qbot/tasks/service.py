@@ -438,6 +438,32 @@ class TaskService:
         self._notify(task_id)
         return True
 
+    async def end_waiting(self, task_id: str, failure: str) -> bool:
+        """Ends a Task that waits for the Owner's decisions, as failed with `failure`: what it
+        proposed is rejected, so nothing of it runs, and it never resumes. For a Schedule's run
+        that a later run replaces (qbot#44). False, changing nothing, unless it still waits: one
+        the Owner decided meanwhile goes on."""
+        now = timestamp(self._clock())
+        async with self._database.transaction() as db:
+            row = db.execute(
+                "SELECT lines FROM tasks WHERE id = ? AND status = 'working' "
+                "AND paused_at IS NOT NULL",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            rejected = db.execute(
+                "UPDATE proposals SET status = 'rejected', decided_at = ? "
+                "WHERE task_id = ? AND status = 'waiting'",
+                (now, task_id),
+            ).rowcount
+            if rejected == 0:
+                return False  # Every decision is made: it resumes.
+            # No decision resumes it now (`after_decision` needs it paused).
+            db.execute("UPDATE tasks SET paused_at = NULL WHERE id = ?", (task_id,))
+        await self._end(task_id, answer=None, failure=failure, lines=json.loads(row["lines"]))
+        return True
+
     def get(self, task_id: str) -> TaskView | None:
         with self._database.read() as db:
             row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
