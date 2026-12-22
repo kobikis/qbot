@@ -18,7 +18,9 @@ from langchain_core.language_models import BaseChatModel
 import support.approval_area
 from qbot.agent.protocol import TaskRequest
 from qbot.gateway.tools import discover_tools
+from qbot.inbox.store import EditView, ProposalView
 from qbot.settings import Settings
+from qbot.slack import render
 from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.runner import InProcessAgentRunner
@@ -847,3 +849,46 @@ class TestWatchesOnSlack:
             assert notice.words == "qbot: Watch 'GitHub mention': [Pay](https://x.example) from o/w"
             assert all(block["type"] == "section" for block in notice.blocks or [])
             client.portal.call(app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_a_proposal_too_long_to_show_whole_gets_no_approve_button() -> None:
+    """The Owner never approves what they couldn't read: past Slack's blocks, only a link to the
+    web Inbox, as Telegram does."""
+    lines = "\n".join("x" * 2800 for _ in range(50))
+    proposal = ProposalView(
+        id="d" * 32,
+        kind="reply",
+        kindLabel="Reply",
+        approveLabel="Send",
+        secondLabel="Save as draft",
+        edit=EditView(label="Body", agentText=lines, maxLength=200_000, ownerText=None),
+        title="Reply to Dana",
+        detail="To: Dana",
+        status="waiting",
+        createdAt="2026-12-01T10:00:00+00:00",
+        decidedAt=None,
+        taskId="t1",
+        taskText="reply to Dana",
+        conversationId=None,
+    )
+
+    text, blocks = render.proposal(proposal, "http://localhost:3100")
+
+    assert len(blocks) <= 50
+    assert text == "Waiting for your approval in qbot's Inbox: Reply: Reply to Dana"
+    [actions] = [b for b in blocks if b["type"] == "actions"]
+    assert [(b["text"]["text"], b.get("url")) for b in actions["elements"]] == [
+        ("Open in the Inbox", f"http://localhost:3100/inbox/{'d' * 32}")
+    ]
+    assert render.TOO_LONG_HERE in json.dumps(blocks)
+    # A short one keeps its buttons.
+    short = proposal.model_copy(
+        update={"edit": EditView(label="Body", agentText="Ok.", maxLength=200, ownerText=None)}
+    )
+    [short_actions] = [b for b in render.proposal(short, "")[1] if b["type"] == "actions"]
+    assert [b["text"]["text"] for b in short_actions["elements"]] == [
+        "Send",
+        "Save as draft",
+        "Edit…",
+        "Reject",
+    ]
