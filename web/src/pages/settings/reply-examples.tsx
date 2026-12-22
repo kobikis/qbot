@@ -28,10 +28,21 @@ type Loaded = { readonly page: ReplyExamplesPage } | { readonly error: string } 
 
 /**
  * Settings → Memory's Reply examples (qbot#61): what the Owner changed in qbot's Replies before Send,
- * newest first, which the agent reads (`reply_examples`) to draft in their voice. Forget one or all;
+ * newest first, which the agent reads (`reply_examples`) to draft in their voice. Forget one or all
+ * (Memory's Forget everything forgets them too);
  * Memory's pause (`paused`, from the Memory section) keeps new ones from being kept.
  */
-export function ReplyExamples({ paused }: { paused: boolean | undefined }) {
+export function ReplyExamples({
+  paused,
+  refresh = 0,
+  onCount,
+}: {
+  paused: boolean | undefined;
+  /** Changes when the Memory section changed something (Forget everything): read them again. */
+  refresh?: number;
+  /** How many there are, each time they are read. */
+  onCount?: (count: number) => void;
+}) {
   const [loaded, setLoaded] = useState<Loaded>(undefined);
   const [reloads, setReloads] = useState(0);
   const [confirmingAll, setConfirmingAll] = useState(false);
@@ -39,13 +50,17 @@ export function ReplyExamples({ paused }: { paused: boolean | undefined }) {
   useEffect(() => {
     let current = true;
     api<ReplyExamplesPage>("/api/replies/examples").then(
-      (page) => current && setLoaded({ page }),
+      (page) => {
+        if (!current) return;
+        setLoaded({ page });
+        onCount?.(page.examples.length);
+      },
       (caught: unknown) => current && setLoaded({ error: problem(caught) }),
     );
     return () => {
       current = false;
     };
-  }, [reloads]);
+  }, [reloads, refresh, onCount]);
 
   const change = useCallback(async (run: () => Promise<unknown>) => {
     try {

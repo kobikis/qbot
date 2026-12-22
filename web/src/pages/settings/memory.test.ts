@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { memoryPageSummary, memoryTitle, type MemoryEntry, type MemoryPage } from "./memory";
+import { forgottenWords, memoryPageSummary, memoryTitle, type MemoryEntry, type MemoryPage } from "./memory";
 
 function entry(overrides: Partial<MemoryEntry> = {}): MemoryEntry {
   return {
@@ -50,5 +50,13 @@ describe("memoryTitle", () => {
     expect(memoryTitle(entry())).toBe("Which TOML parsers does Python have?");
     expect(memoryTitle(entry({ request: " ", attachments: ["a.png", "b.ogg"] }))).toBe("a.png, b.ogg");
     expect(memoryTitle(entry({ request: "" }))).toBe("A Task");
+  });
+});
+
+describe("forgottenWords", () => {
+  it("names the Reply examples only when there were any", () => {
+    expect(forgottenWords(1, 0)).toBe("Forgot 1 memory");
+    expect(forgottenWords(3, 1)).toBe("Forgot 3 memories and 1 Reply example");
+    expect(forgottenWords(0, 2)).toBe("Forgot 0 memories and 2 Reply examples");
   });
 });

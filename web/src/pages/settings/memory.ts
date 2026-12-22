@@ -55,3 +55,10 @@ export function memoryPageSummary(page: MemoryPage, search = ""): string {
   else line = words ? `${memories(page.total)} ${page.total === 1 ? "matches" : "match"} “${words}”.` : `${memories(page.total)}.`;
   return page.paused ? `${line} Memory is paused: nothing new is remembered.` : line;
 }
+
+/** The toast after Forget everything: the memories, and the Reply examples when there were any. */
+export function forgottenWords(memories: number, replyExamples: number): string {
+  const forgot = memories === 1 ? "Forgot 1 memory" : `Forgot ${memories} memories`;
+  if (replyExamples === 0) return forgot;
+  return `${forgot} and ${replyExamples === 1 ? "1 Reply example" : `${replyExamples} Reply examples`}`;
+}

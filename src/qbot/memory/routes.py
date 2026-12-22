@@ -1,5 +1,5 @@
 """Settings → Memory: what qbot remembers of its past Tasks, newest first, with search; forget one
-entry or everything, and pause memory."""
+entry, or everything (the Reply examples too), and pause memory."""
 
 from typing import Annotated
 
@@ -10,6 +10,7 @@ from qbot.db import Database
 from qbot.deps import ClockDep
 from qbot.memory import store
 from qbot.memory.store import PAGE_LIMIT, PAGE_SIZE, Entry, NotRemembered
+from qbot.replies import examples
 
 router = APIRouter(prefix="/memory")
 
@@ -41,6 +42,12 @@ class Paused(BaseModel):
 
 class Forgotten(BaseModel):
     forgotten: int
+
+
+class ForgottenEverything(BaseModel):
+    # Memory's entries, and the Reply examples kept with them (qbot#61).
+    forgotten: int
+    replyExamples: int
 
 
 def _database(request: Request) -> Database:
@@ -91,9 +98,12 @@ def forget(entry_id: Annotated[str, Path(max_length=64)], database: DatabaseDep)
 
 
 @router.delete("")
-def forget_everything(database: DatabaseDep) -> Forgotten:
+def forget_everything(database: DatabaseDep) -> ForgottenEverything:
+    """Every entry, and every Reply example, in one transaction."""
     with database.connect() as db:
-        return Forgotten(forgotten=store.forget_all(db))
+        return ForgottenEverything(
+            forgotten=store.forget_all(db), replyExamples=examples.forget_all(db)
+        )
 
 
 @router.put("/paused")

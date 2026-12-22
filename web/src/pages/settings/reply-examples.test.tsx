@@ -100,3 +100,36 @@ test("Forget all asks first, then removes every one", async () => {
   expect(await screen.findByText("No examples yet.")).toBeTruthy();
   expect(calls).toContain("DELETE /api/replies/examples");
 });
+
+test("Memory's Forget everything forgets the examples too, even with no memories", async () => {
+  let listed = [rent, lunch];
+  const calls = serve({
+    ...memory(),
+    "GET /api/replies/examples": () => [200, { examples: listed, paused: false }],
+    "DELETE /api/memory": () => {
+      listed = [];
+      return [200, { forgotten: 0, replyExamples: 2 }];
+    },
+  });
+  render(<Memory />, { wrapper: MemoryRouter });
+  await screen.findByRole("list", { name: "Reply examples" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Forget everything…" }));
+  const form = screen.getByRole("form", { name: "Forget everything" });
+  expect(form.textContent).toContain("qbot forgets every Task it remembers and every Reply example");
+  fireEvent.change(within(form).getByLabelText("Type forget to confirm"), { target: { value: "forget" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Forget everything" }));
+
+  expect(await screen.findByText("No examples yet.")).toBeTruthy();
+  expect(calls).toContain("DELETE /api/memory");
+  expect(calls).not.toContain("DELETE /api/replies/examples");
+});
+
+test("with no memories and no examples, Forget everything has nothing to do", async () => {
+  serve({ ...memory(), "GET /api/replies/examples": () => [200, { examples: [], paused: false }] });
+  render(<Memory />, { wrapper: MemoryRouter });
+
+  await screen.findByText("No examples yet.");
+
+  expect((screen.getByRole("button", { name: "Forget everything…" }) as HTMLButtonElement).disabled).toBe(true);
+});

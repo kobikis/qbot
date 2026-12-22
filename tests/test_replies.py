@@ -483,6 +483,19 @@ def test_forget_removes_one_and_forgetting_all_removes_every_one(
     assert oldest["sent"] == "First rewrite."
 
 
+def test_memorys_forget_everything_forgets_the_examples_too(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+    app.send("First rewrite.")
+    app.send("Second rewrite.")
+
+    forgotten = app.client.delete("/api/memory")
+
+    assert forgotten.status_code == 200, forgotten.text
+    assert forgotten.json() == {"forgotten": 2, "replyExamples": 2}
+    assert app.examples() == []
+    assert app.client.get("/api/memory").json()["total"] == 0
+
+
 def test_reply_examples_returns_the_newest_first_and_is_a_private_read(
     gmail: Callable[..., Gmail],
 ) -> None:
