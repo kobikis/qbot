@@ -7,8 +7,11 @@ own middleware (`qbot.agent.private_reads`) only keeps the model from seeing wha
 
 **What counts as a private read:** a successful call of a gateway tool with `private_read=True`
 (a Note, a List, recalled Memory, mail or calendar through MCP, GitHub). Facts are the Owner's
-instructions, not a private read. A Task whose Conversation read something private starts as
-having read it (`Grant.read_private`, qbot#7), as the Owner's own data.
+instructions, not a private read. A call that found nothing of the Owner's
+(`ToolResult.found_nothing`: no Note or earlier Task matched) handed the model nothing private,
+so it isn't one (qbot#72): a Task that looked and found nothing keeps the Browser and its
+searches. A Task whose Conversation read something private starts as having read it
+(`Grant.read_private`, qbot#7), as the Owner's own data.
 
 **Who holds it:** the Owner's own data is held by nobody outside qbot (`OWNER_DATA`). A private
 read by an outbound tool (an MCP read) is held by that tool's operator, which already has it.

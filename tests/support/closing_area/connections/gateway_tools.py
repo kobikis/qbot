@@ -1,5 +1,6 @@
 """Gateway tools as #16's MCP connections and a web-page fetch will make them, for the private-read
-closing tests (see `qbot.gateway.private_reads`): qbot's own private read (`read_notes`), a mail
+closing tests (see `qbot.gateway.private_reads`): qbot's own private reads (`read_notes`, and
+`look_up_notes`, which may find nothing), a mail
 read through Gmail (a private read held by googleapis.com), On tools of Slack and Calendar, a
 connection the Owner let receive what qbot read, an Ask tool, and a web-page fetch. `CALLS`
 records each run."""
@@ -33,6 +34,14 @@ def _ran(name: str):
     return run
 
 
+def _look_up(_: ToolContext, args: Text) -> ToolResult:
+    """A private read that finds nothing for "nothing", as search_notes does with no match."""
+    CALLS.append(f"look_up_notes: {args.text}")
+    if args.text == "nothing":
+        return ToolResult(text="No Notes match.", found_nothing=True)
+    return ToolResult(text=f"A Note about {args.text}.")
+
+
 def _describe(_: ToolContext, args: Text) -> ProposalText:
     return ProposalText(title="Send a Slack DM", detail=args.text)
 
@@ -56,6 +65,15 @@ def _tool(name: str, **extra: object) -> GatewayTool[Text]:
 
 tools = [
     _tool("read_notes", private_read=True),
+    GatewayTool(
+        name="look_up_notes",
+        description="look_up_notes, for the closing tests.",
+        step="Running look_up_notes",
+        input=Text,
+        run=_look_up,
+        max_calls_per_task=5,
+        private_read=True,
+    ),
     _tool("search_mail", private_read=True, outbound=GMAIL),
     _tool("post_message", outbound=SLACK),
     _tool("create_event", outbound=CALENDAR),

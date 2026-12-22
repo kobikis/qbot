@@ -46,6 +46,9 @@ arguments after it already ran (qbot#6). Make a write idempotent, or check for w
   (`may_receive_reads=True`), or it is an Ask tool (`proposal=`: the Owner sees every call).
 - A private read by an outbound tool is held by its operator: it doesn't close that operator's
   other tools.
+- A private-read call that found nothing of the Owner's (no Note matched) answers
+  `ToolResult(..., found_nothing=True)`: nothing private reached the model, so it isn't a private
+  read and closes nothing.
 
 A tool's `run` gets a `ToolContext`: the Task, the app's database connection, the clock, and
 `add_answer_line` for a line the app shows under the answer. A sync `run` runs in a worker thread
@@ -142,10 +145,13 @@ class ToolImage:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """What the model gets back: text, and any images (as image content for the model)."""
+    """What the model gets back: text, and any images (as image content for the model).
+    `found_nothing`: a private-read tool found nothing of the Owner's to hand back, so this call
+    is no private read (`qbot.gateway.private_reads`)."""
 
     text: str
     images: tuple[ToolImage, ...] = ()
+    found_nothing: bool = False
 
 
 type Choice = Literal["approve", "second"]

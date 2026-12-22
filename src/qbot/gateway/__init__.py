@@ -441,9 +441,10 @@ class Gateway:
                 call_id=call.call_id,
             )
 
-        def read_after(db: sqlite3.Connection) -> set[str]:
-            # Once the call worked: a private read is recorded before its result goes back.
-            if tool.private_read:
+        def read_after(db: sqlite3.Connection, result: ToolResult) -> set[str]:
+            # Once the call worked: a private read is recorded before its result goes back. One
+            # that found nothing of the Owner's handed nothing private to the model.
+            if tool.private_read and not result.found_nothing:
                 private_reads.record(db, grant, tool)
             return private_reads.sources(db, grant)
 
@@ -464,7 +465,7 @@ class Gateway:
                             inbox.give_back_approval(db, approval.approved.proposal_id)
                     raise
                 async with self.database.transaction() as db:
-                    read = read_after(db)
+                    read = read_after(db, result)
             else:
 
                 def run_sync() -> tuple[ToolResult, set[str]]:
@@ -476,7 +477,7 @@ class Gateway:
                                 raise TypeError(
                                     f"Gateway tool {tool.name} awaits: make it `async def`."
                                 )
-                            return outcome, read_after(db)
+                            return outcome, read_after(db, outcome)
                         except Exception:
                             uncounted()  # Its approval is given back as the write rolls back.
                             raise
@@ -505,7 +506,7 @@ class Gateway:
         ]
         return {
             "content": content,
-            "private_read": tool.private_read,
+            "private_read": tool.private_read and not result.found_nothing,
             "closed": private_reads.closed(self.tools.all(), read),
         }
 

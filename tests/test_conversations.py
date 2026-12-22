@@ -358,6 +358,15 @@ def test_the_system_prompt_says_a_follow_up_may_refer_to_earlier_turns() -> None
     assert "a follow-up may refer to them" in prompt
 
 
+def test_the_system_prompt_says_to_look_things_up_or_ask_first() -> None:
+    # qbot#72: a trip request was answered from general knowledge after reading the Notes first.
+    prompt = system_prompt(datetime(2026, 12, 19, 9, 0, tzinfo=UTC))
+
+    assert "never from general knowledge alone" in prompt
+    assert "ask for all of it in one short message and do nothing else yet" in prompt
+    assert "do the web research first" in prompt
+
+
 def test_the_system_prompts_today_is_in_the_owners_time_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

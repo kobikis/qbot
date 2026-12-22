@@ -92,3 +92,21 @@ definition as every call is; an Off tool, or no Gmail connection, refuses the Re
 reaches the Inbox. `read_on`, for model-free reads with no Owner in the loop, stays On only. The
 agent never calls those tools through a Reply: its `propose_reply` is a gateway tool with its own
 strict input, and what the app sends Gmail is built from that input (`qbot.replies.gmail`).
+
+## Amendment (qbot#72): a search that found nothing is no private read
+
+A private-read call that found nothing of the Owner's (`search_notes` with no matching Note,
+`recall` with no matching earlier Task) answers `found_nothing`. The gateway doesn't record it
+for the Task and tells the agent it was no private read, so nothing closes. Before this, a Task
+that only checked the Notes for something useful, as the model often does first, lost the Browser
+and every search for itself and the rest of its Conversation, though it had read nothing.
+
+What a hijacked agent can still learn this way is whether a search of its choosing matches: at
+most one bit a call, with the calls capped per Task, and the first search that does match closes
+the Task as before. That is far less than the read itself would carry, and it was judged worth
+it.
+
+The system prompt and the tools' descriptions also tell the model to read Notes and Memory only
+when the request refers to something the Owner saved or asked before, and to do the web research
+first when a request needs both. That only changes what the model does: the gateway enforces the
+closing whatever it does.
