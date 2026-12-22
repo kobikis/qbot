@@ -1,0 +1,6 @@
+# What the Browser image's build may see (BuildKit reads this file for docker/browser.Dockerfile).
+# Everything is out, then only the Browser's own folder comes back: no env file, no key, no data
+# folder, no web/ and none of the app's code can reach the build.
+*
+!docker/browser
+docker/browser/**/__pycache__

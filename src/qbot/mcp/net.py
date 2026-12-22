@@ -41,18 +41,24 @@ def is_public_address(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def host_problem(host: str) -> str | None:
-    """Why `host` can't be an MCP server's by its name alone, if it can't."""
+def could_be_public(host: str) -> bool:
+    """Whether `host` could be on the public internet by its name alone: a public address, or a
+    dotted name that isn't this Mac's, the LAN's or the tailnet's (`.local`, `.ts.net`…). The
+    Browser's proxy checks names the same way (`qbot.browser.proxy`)."""
     host = host.lower().removesuffix(".")
     try:
         ipaddress.ip_address(host)
     except ValueError:
         pass
     else:
-        return None if is_public_address(host) else f"{host} {NOT_PUBLIC}"
-    if host == "localhost" or "." not in host or host.endswith(_LOCAL_SUFFIXES):
-        return f"{host} {NOT_PUBLIC}"
-    return None
+        return is_public_address(host)
+    return not (host == "localhost" or "." not in host or host.endswith(_LOCAL_SUFFIXES))
+
+
+def host_problem(host: str) -> str | None:
+    """Why `host` can't be an MCP server's by its name alone, if it can't."""
+    host = host.lower().removesuffix(".")
+    return None if could_be_public(host) else f"{host} {NOT_PUBLIC}"
 
 
 def url_problem(url: str, what: str = "The connection's address") -> str | None:

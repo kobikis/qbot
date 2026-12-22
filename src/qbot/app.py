@@ -12,6 +12,8 @@ from starlette.datastructures import State
 
 from qbot.auth.ceremonies import Ceremonies
 from qbot.auth.guard import local_only
+from qbot.browser.driver import BrowserDriver
+from qbot.browser.service import Browser, browser_from_env
 from qbot.db import Database
 from qbot.deps import Clock, utc_now
 from qbot.gateway import Gateway, gateway_port
@@ -59,6 +61,7 @@ def create_app(
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
+    browser: BrowserDriver | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -81,6 +84,10 @@ def create_app(
 
     `app.state.telegram` is the Telegram bot (`qbot.telegram`), started on the token the Keychain
     holds, if any. Tests pass `telegram_api`, a fake Bot API; otherwise it is Telegram's own.
+
+    `app.state.browser` is the Browser (`qbot.browser`): one fresh browser per Task, through
+    `browser`, a driver. Tests pass a fake serving fixture pages; otherwise it is a locked-down
+    container per Task, behind the app's filtering proxy (`qbot.browser.container`).
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -124,6 +131,11 @@ def create_app(
             database, ollama, anthropic=gateway.anthropic, secret_store=store, clock=now
         ),
     )
+    # The Browser's tools reach it as `ctx.state.browser`; it discards a Task's browser as the
+    # Task ends.
+    the_browser = Browser(browser if browser is not None else browser_from_env())
+    the_browser.follow(tasks)
+    state.browser = the_browser
     slack_web = HttpSlackWeb(slack_transport)
     slack = SlackService(
         database=database,
@@ -162,6 +174,7 @@ def create_app(
         if http_telegram is not None:
             await http_telegram.aclose()
         await tasks.aclose()
+        await the_browser.aclose()
         await ollama.aclose()
         await mcp.aclose()
         await github_api.aclose()

@@ -21,23 +21,33 @@ IMAGE_FILES = (
 IMAGE_FOLDERS = ("src/qbot/agent",)
 
 
-def image_files(root: Path = REPO_ROOT) -> list[str]:
-    """The image's files, relative to the repo with `/`, sorted. Bytecode caches are left out."""
-    files: set[str] = set(IMAGE_FILES)
-    for folder in IMAGE_FOLDERS:
+def image_files(
+    root: Path = REPO_ROOT,
+    files: tuple[str, ...] = IMAGE_FILES,
+    folders: tuple[str, ...] = IMAGE_FOLDERS,
+) -> list[str]:
+    """The image's files, relative to the repo with `/`, sorted. Bytecode caches are left out.
+    The agent's by default; the Browser's image names its own (`qbot.browser.container`)."""
+    found: set[str] = set(files)
+    for folder in folders:
         for path in (root / folder).rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-                files.add(path.relative_to(root).as_posix())
-    return sorted(files)
+                found.add(path.relative_to(root).as_posix())
+    return sorted(found)
 
 
-def agent_code_hash(root: Path = REPO_ROOT) -> str:
-    """A SHA-256 over each image file's path and contents: the same files, the same hash."""
+def files_hash(names: list[str], root: Path = REPO_ROOT) -> str:
+    """A SHA-256 over each file's path and contents: the same files, the same hash."""
     digest = hashlib.sha256()
-    for name in image_files(root):
+    for name in names:
         contents = hashlib.sha256((root / name).read_bytes()).hexdigest()
         digest.update(f"{name}\0{contents}\n".encode())
     return digest.hexdigest()
+
+
+def agent_code_hash(root: Path = REPO_ROOT) -> str:
+    """A SHA-256 over each agent image file's path and contents."""
+    return files_hash(image_files(root), root)
 
 
 if __name__ == "__main__":

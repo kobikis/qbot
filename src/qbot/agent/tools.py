@@ -1,10 +1,10 @@
 """qbot's own tools, as the agent sees them: each one is served by the gateway.
 
 At the start of a Task the agent asks the gateway which tools it may use (`/tools/list`) and
-builds a LangChain tool for each from the JSON schema it is given. A call is `/tools/call`; the
-gateway checks the arguments against its strict schema and its caps, runs the tool in the app, and
-answers with content blocks. So the agent holds no tool code of its own, and an area adds a tool
-without the agent's image changing (see `qbot.gateway.tools`).
+builds a LangChain tool for each from the JSON schema it is given. A call is `/tools/call`, with
+the model's id for it; the gateway checks the arguments against its strict schema and its caps,
+runs the tool in the app, and answers with content blocks. So the agent holds no tool code of
+its own, and an area adds a tool without the agent's image changing (see `qbot.gateway.tools`).
 
 The gateway also says which tools are closed after a private read (ADR-0004): at the start, and
 after each call (with whether that call was a private read). That reaches the agent's middleware
@@ -14,6 +14,7 @@ as the tool message's artifact (`qbot.agent.private_reads`); the model never see
 from dataclasses import dataclass
 from typing import Any
 
+from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 
 from qbot.agent.gateway_client import GatewayClient, GatewayRefused
@@ -39,9 +40,16 @@ def _content(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _tool(gateway: GatewayClient, spec: dict[str, Any]) -> BaseTool:
     name = str(spec["name"])
 
-    async def call(**arguments: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    async def call(
+        runtime: ToolRuntime[None, dict[str, Any]], **arguments: Any
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        # The model's id for the call goes with it: a resumed Task re-runs the step under way
+        # with the same id, and a tool that mustn't act twice answers as it did the first time.
+        payload: dict[str, Any] = {"name": name, "arguments": arguments}
+        if isinstance(runtime.tool_call_id, str) and runtime.tool_call_id:
+            payload["call_id"] = runtime.tool_call_id
         try:
-            answer = await gateway.call("/tools/call", {"name": name, "arguments": arguments})
+            answer = await gateway.call("/tools/call", payload)
         except GatewayRefused as refused:
             raise ToolException(f"Refused: {refused.detail}") from refused
         reads = {

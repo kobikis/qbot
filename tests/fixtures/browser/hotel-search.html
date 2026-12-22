@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><title>Stays by the Sea: find a hotel</title></head>
+<body>
+<nav><a href="/">Stays by the Sea</a> <a href="/help">Help</a></nav>
+<main>
+<h1>Find a stay</h1>
+<form action="/results" method="get">
+  <label for="where">Where</label> <input id="where" name="where" type="search" placeholder="City or hotel">
+  <label for="in">Check-in</label> <input id="in" name="checkin" type="date">
+  <label for="out">Check-out</label> <input id="out" name="checkout" type="date">
+  <label for="guests">Guests</label>
+  <select id="guests" name="guests"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+  <button type="submit">Search</button>
+</form>
+<p>Prices include taxes. Free cancellation on most stays.</p>
+</main>
+</body>
+</html>
