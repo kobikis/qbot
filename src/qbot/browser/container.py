@@ -465,10 +465,17 @@ class DockerBrowserDriver:
         self._code_hash = code_hash
         self._relay_started = False
         self._sessions: set[ContainerSession] = set()
+        # One Task at a time makes sure of Docker, the networks, the relay and the proxy: two
+        # first pages at once mustn't each remove the relay the other just started.
+        self._preparing = asyncio.Lock()
 
     async def prepare(self) -> None:
         """Docker running, today's image, the proxy listening, the internal network and the
-        relay; or `PageFailed` saying what to do."""
+        relay; or `PageFailed` saying what to do. One call at a time."""
+        async with self._preparing:
+            await self._prepare()
+
+    async def _prepare(self) -> None:
         docker = self._docker
         try:
             await docker(["version", "--format", "{{.Server.Version}}"])

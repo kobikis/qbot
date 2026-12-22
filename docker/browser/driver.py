@@ -67,7 +67,8 @@ SNAPSHOT_JS = r"""
   const nodes = [];
   let chars = 0, n = 0, depth = 0, text = [];
   const words = (s) => (s || "").replace(/\s+/g, " ").trim();
-  const cut = (s, limit) => (s.length <= limit ? s : s.slice(0, limit));
+  // Cut by whole characters: never half of an emoji's surrogate pair.
+  const cut = (s, limit) => (s.length <= limit ? s : Array.from(s).slice(0, limit).join(""));
   const add = (node) => {
     if (nodes.length >= MAX_NODES || chars >= MAX_CHARS) return false;
     node.depth = Math.min(depth, MAX_DEPTH);
@@ -277,7 +278,8 @@ _ANSWERS = sys.stdout.buffer
 
 
 def _say(answer: dict[str, Any]) -> None:
-    _ANSWERS.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
+    # A page's own lone surrogates can't be UTF-8: they are replaced, never fatal.
+    _ANSWERS.write(json.dumps(answer, ensure_ascii=False).encode(errors="replace") + b"\n")
     _ANSWERS.flush()
 
 
@@ -305,6 +307,13 @@ class Tab:
         # What the page tried during this request and didn't get: "form", "download", "popup",
         # "upload".
         self.blocked: set[str] = set()
+        # When this request's time is up (`timeout_ms`): every wait in it fits before then, so
+        # the app's own limit (its load time and a grace) is never passed by a slow but live step.
+        self.deadline = 0.0
+
+    def left_ms(self, cap: int | None = None) -> int:
+        left = int((self.deadline - asyncio.get_running_loop().time()) * 1000)
+        return max(1, left if cap is None else min(cap, left))
 
     async def snapshot(self) -> dict[str, Any]:
         found = await self.page.evaluate(SNAPSHOT_JS)
@@ -312,7 +321,7 @@ class Tab:
 
     async def settle(self) -> None:
         with contextlib.suppress(PlaywrightError):
-            await self.page.wait_for_load_state("networkidle", timeout=SETTLE_MS)
+            await self.page.wait_for_load_state("networkidle", timeout=self.left_ms(SETTLE_MS))
 
     async def only_gets(self, route: Route, request: Request) -> None:
         # A navigation that isn't a GET is a form being submitted: the Browser never submits.
@@ -326,7 +335,7 @@ class Tab:
         url = request.get("url")
         if not isinstance(url, str) or not url.startswith("https://"):
             raise Refused("refused")
-        await self.page.goto(url, wait_until="load", timeout=timeout_ms)
+        await self.page.goto(url, wait_until="load", timeout=self.left_ms())
 
     async def element(self, request: dict[str, Any]) -> tuple[Locator, dict[str, Any]]:
         n = request.get("n")
@@ -374,7 +383,7 @@ class Tab:
                 await asyncio.sleep(0.1)
             if navigations:
                 try:
-                    await asyncio.wait_for(ended.wait(), timeout_ms / 1000)
+                    await asyncio.wait_for(ended.wait(), self.left_ms() / 1000)
                 except TimeoutError:
                     raise Refused("timeout") from None
         finally:
@@ -388,7 +397,7 @@ class Tab:
         href = found["href"]
         if href is not None and not href.startswith(("https://", "javascript:")):
             raise Refused("refused")
-        await self.acted(lambda: element.click(timeout=ACT_MS), timeout_ms)
+        await self.acted(lambda: element.click(timeout=self.left_ms(ACT_MS)), timeout_ms)
 
     async def fill(self, request: dict[str, Any], timeout_ms: int) -> None:
         text = request.get("text")
@@ -401,7 +410,7 @@ class Tab:
 
         async def fill() -> None:
             try:
-                await element.fill(text, timeout=ACT_MS)
+                await element.fill(text, timeout=self.left_ms(ACT_MS))
             except PlaywrightTimeout:
                 raise
             except PlaywrightError as error:
@@ -421,8 +430,10 @@ class Tab:
         labels: list[str] = await element.evaluate(OPTIONS_JS)
         if option.strip() not in labels:
             raise Refused("no_option")
+        # By its place: its real label may hold spaces the snapshot's words don't.
+        index = labels.index(option.strip())
         await self.acted(
-            lambda: element.select_option(label=option.strip(), timeout=ACT_MS), timeout_ms
+            lambda: element.select_option(index=index, timeout=self.left_ms(ACT_MS)), timeout_ms
         )
 
     async def answer(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -431,16 +442,17 @@ class Tab:
         self.blocked = set()
         if not isinstance(timeout_ms, int) or not 0 < timeout_ms <= 60_000:
             return {"ok": False, "error": "failed"}
+        self.deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
         steps = {"goto": self.goto, "click": self.click, "fill": self.fill, "select": self.select}
         try:
             if op in steps:
                 await steps[op](request, timeout_ms)
                 await self.settle()
-                if self.page.url.startswith("chrome-error:"):
+                if self.page.url.startswith("chrome-error:") and self.left_ms() > 1:
                     # A navigation the browser aborted (a form posted past the page's guard)
                     # leaves an error page: back to the page it left.
                     with contextlib.suppress(PlaywrightError):
-                        await self.page.go_back(wait_until="load", timeout=timeout_ms)
+                        await self.page.go_back(wait_until="load", timeout=self.left_ms())
             elif op != "snapshot":
                 return {"ok": False, "error": "failed"}
             return {"ok": True, "page": await self.snapshot(), "blocked": sorted(self.blocked)}

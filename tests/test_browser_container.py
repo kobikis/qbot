@@ -329,6 +329,20 @@ async def test_two_tasks_get_two_containers_and_one_relay() -> None:
     await driver.aclose()
 
 
+async def test_two_first_pages_at_once_start_one_relay_and_one_proxy() -> None:
+    containers = Containers(FakeDocker(relay_listens_after=2))
+    driver = containers.driver()
+
+    await asyncio.gather(driver.start("task-1"), driver.start("task-2"))
+
+    calls = containers.docker.calls
+    assert len([c for c in calls if c[:2] == ["run", "--detach"]]) == 1
+    assert len([c for c in calls if c[:3] == ["rm", "-f", "qbot-browser-relay"]]) == 1
+    assert len([c for c in calls if c[:2] == ["network", "create"]]) == 2
+    assert len(containers.processes) == 2
+    await driver.aclose()
+
+
 @pytest.mark.parametrize(
     ("docker", "words"),
     [
