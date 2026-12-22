@@ -174,8 +174,10 @@ class TestOneMessageWhole:
         assert text == "Reply: Reply to Dana\n\nTo: Dana\n\nMessage:\nOn my way."
         assert buttons == [
             [("Send", f"pa:{'d' * 32}"), ("Save as draft", f"ps:{'d' * 32}")],
-            [("Reject", f"pr:{'d' * 32}")],
+            [("Edit…", f"pe:{'d' * 32}"), ("Reject", f"pr:{'d' * 32}")],
         ]
+        assert words.edit_press(f"pe:{'d' * 32}") == "d" * 32
+        assert words.proposal_press(f"pe:{'d' * 32}") is None
         assert decided == "Reply: Reply to Dana\nApproved (Save as draft)."
         assert words.proposal_press(f"ps:{'d' * 32}") == words.ProposalPress(
             approve=True, choice="second", proposal_id="d" * 32

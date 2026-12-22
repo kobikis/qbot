@@ -132,6 +132,7 @@ def create_app(
         secret_store=store,
         web=slack_web,
         data_dir=settings.data_dir,
+        origin=settings.origin,
         **({"connect": slack_connect} if slack_connect is not None else {}),
     )
     http_telegram: HttpBotApi | None = None
@@ -144,6 +145,7 @@ def create_app(
         secret_store=store,
         api=telegram_api,
         data_dir=settings.data_dir,
+        origin=settings.origin,
     )
 
     @asynccontextmanager

@@ -9,7 +9,7 @@ link or mention could hide in; the message's `text` (the notification) has them 
 
 from typing import Any
 
-from qbot.inbox.store import ProposalView
+from qbot.inbox.store import ProposalView, inbox_path
 from qbot.lists.items import PlainItem, in_order, item_line, list_lines
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
@@ -26,6 +26,10 @@ type Rendered = tuple[str, list[Block]]
 PROPOSAL_APPROVE = "proposal_approve"
 PROPOSAL_SECOND = "proposal_second"
 PROPOSAL_REJECT = "proposal_reject"
+# A link button: Slack opens its URL, and the click it sends is acknowledged and ignored (it is
+# not in `ACTIONS`).
+PROPOSAL_EDIT = "proposal_edit"
+EDIT_BUTTON = "Edit…"
 OFFER_YES = "skill_offer_yes"
 OFFER_NO = "skill_offer_no"
 TODO_DONE = "todo_done"
@@ -161,10 +165,11 @@ def answer(task: TaskView) -> Rendered:
 # --- A Proposal, with Approve and Reject ---
 
 
-def proposal(view: ProposalView) -> Rendered:
+def proposal(view: ProposalView, origin: str) -> Rendered:
     """A Proposal as its own message: what would happen, in plain text, with its kind's Approve
     word (and its second button's) and Reject while it waits, and how it was decided after. An
-    editable field's text shows under the detail as it is: it is edited in the web Inbox."""
+    editable field's text shows under the detail as it is: Edit… opens the Proposal's page in
+    the web Inbox at `origin` (`Settings.origin`), where it is edited."""
     heading = f"{view.kindLabel}: {view.title}"
     sections = _plain_sections(view.detail)
     edit_text = view.edit_text()
@@ -176,6 +181,10 @@ def proposal(view: ProposalView) -> Rendered:
         buttons = [_button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary")]
         if view.secondLabel is not None:
             buttons.append(_button(PROPOSAL_SECOND, view.secondLabel, view.id))
+        if view.edit is not None:
+            edit = _button(PROPOSAL_EDIT, EDIT_BUTTON, view.id)
+            edit["url"] = f"{origin}{inbox_path(view.id)}"
+            buttons.append(edit)
         buttons.append(_button(PROPOSAL_REJECT, "Reject", view.id))
         blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
         return text, blocks

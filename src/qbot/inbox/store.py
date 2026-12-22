@@ -33,6 +33,7 @@ from importlib.util import find_spec
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
+from starlette.datastructures import State
 
 from qbot.agent.protocol import Decision, PausedEvent
 from qbot.deps import Clock, timestamp
@@ -196,9 +197,12 @@ def open_pause(
     paused: PausedEvent,
     tools: ToolRegistry,
     clock: Clock,
+    state: State | None = None,
 ) -> int:
     """Records a paused run's calls: a waiting Proposal for each one the Owner can decide, a
-    refusal for the rest. Returns how many wait for the Owner (0: resume at once)."""
+    refusal for the rest. Returns how many wait for the Owner (0: resume at once). `describe`
+    gets the app's `state` (`ToolContext.state`), to ask an area's service whether the call
+    could run (a Reply asks whether Gmail is connected)."""
     if (
         not paused.interrupts
         or len(paused.interrupts) > MAX_INTERRUPTS
@@ -215,7 +219,12 @@ def open_pause(
         "SELECT COUNT(*) FROM proposals WHERE task_id = ? AND status != 'refused'", (task_id,)
     ).fetchone()
     context = ToolContext(
-        task_id=task_id, thread_id=thread_id, db=db, clock=clock, add_answer_line=lambda _: None
+        task_id=task_id,
+        thread_id=thread_id,
+        db=db,
+        clock=clock,
+        add_answer_line=lambda _: None,
+        state=state if state is not None else State(),
     )
     now = timestamp(clock())
     pause_id = uuid.uuid4().hex

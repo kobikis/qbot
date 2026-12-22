@@ -146,6 +146,7 @@ class TelegramBot:
         data_dir: Path,
         owner: Callable[[], int | None],
         pair: Callable[[str, int], Awaitable[bool]],
+        origin: str,
         album_wait: float = ALBUM_WAIT,
         retry_delay: float = RETRY_DELAY,
     ) -> None:
@@ -156,6 +157,8 @@ class TelegramBot:
         self._data_dir = data_dir
         self._owner = owner
         self._pair = pair
+        # Where the web UI is (`Settings.origin`), for a link to a page of it.
+        self._origin = origin
         self._album_wait = album_wait
         self._retry_delay = retry_delay
         self._stopped = False
@@ -568,6 +571,11 @@ class TelegramBot:
         now = self._clock()
         if (decision := words.proposal_press(data)) is not None:
             await self._decide(decision, answer, edit)
+        elif (editing := words.edit_press(data)) is not None:
+            await answer(words.EDIT_ANSWER)
+            if chat_id is not None:
+                link = words.edit_link(f"{self._origin}{inbox.inbox_path(editing)}")
+                await self.send(chat_id, link, "a Proposal's Edit… link")
         elif (change := words.todo_press(data)) is not None:
             what, todo_id = change
             try:

@@ -464,6 +464,7 @@ class TestEditableProposals:
         assert [b["text"]["text"] for b in proposal.buttons()] == [
             "Send",
             "Save as draft",
+            "Edit…",
             "Reject",
         ]
 
@@ -477,6 +478,25 @@ class TestEditableProposals:
         assert proposal.words.endswith("*Approved (Save as draft)*")
         [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
         assert (shown["status"], shown["choice"]) == ("approved", "second")
+
+    def test_edit_opens_it_in_the_web_inbox_and_decides_nothing(
+        self, replying_app: SlackApp, settings: Settings
+    ) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        proposal_id = proposal.button("Send")["value"]
+
+        edit = proposal.button("Edit…")
+
+        assert edit["url"] == f"{settings.origin}/inbox/{proposal_id}"
+        # Slack still sends the click of a link button: it is acknowledged, and changes nothing.
+        posted = len(replying_app.slack.messages)
+        replying_app.press(click(proposal, "Edit…"))
+        assert len(replying_app.slack.messages) == posted
+        assert [b["text"]["text"] for b in proposal.buttons()][:2] == ["Send", "Save as draft"]
+        [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
+        assert shown["status"] == "waiting"
+        assert REPLIES == []
 
     def test_one_edited_in_the_web_inbox_shows_what_ran(self, replying_app: SlackApp) -> None:
         replying_app.send(dm("reply to Dana", "5.0"))

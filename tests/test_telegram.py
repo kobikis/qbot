@@ -561,7 +561,7 @@ class TestEditableProposals:
         )
         assert [[b["text"] for b in row] for row in proposal.buttons or []] == [
             ["Send", "Save as draft"],
-            ["Reject"],
+            ["Edit…", "Reject"],
         ]
 
         press = replier.telegram.press(OWNER, proposal.message_id, proposal.data("Save as draft"))
@@ -575,6 +575,29 @@ class TestEditableProposals:
         # The web Inbox shows it decided, with the button pressed.
         [shown] = replier.client.get("/api/inbox").json()["proposals"]
         assert (shown["status"], shown["choice"]) == ("approved", "second")
+
+    def test_edit_answers_with_the_link_to_it_in_the_web_inbox(
+        self, replier: Phone, settings: Settings
+    ) -> None:
+        proposal = self._proposal(replier)
+        [waiting] = replier.client.get("/api/inbox").json()["proposals"]
+
+        press = replier.telegram.press(OWNER, proposal.message_id, proposal.data("Edit…"))
+
+        eventually(lambda: replier.telegram.answers() == [(press, "Its link is below.")])
+        link = eventually(
+            lambda: next(
+                (m for m in replier.telegram.messages(OWNER["id"]) if "/inbox/" in m.text), None
+            )
+        )
+        assert link.text == (
+            "Edit it in qbot's Inbox, then choose there (on the Mac qbot runs on):\n"
+            f"{settings.origin}/inbox/{waiting['id']}"
+        )
+        # Nothing was decided: it still waits, here and in the web Inbox.
+        assert self._now(replier, proposal).buttons is not None
+        assert replier.client.get("/api/inbox").json()["proposals"][0]["status"] == "waiting"
+        assert REPLIES == []
 
     def test_one_decided_in_the_web_inbox_shows_decided_here(self, replier: Phone) -> None:
         proposal = self._proposal(replier)

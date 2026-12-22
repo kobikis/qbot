@@ -116,11 +116,15 @@ TOO_LONG_HERE = (
 )
 
 
+EDIT_BUTTON = "Edit…"
+
+
 def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
     """A Proposal waiting for the Owner, with its buttons (a kind's second approve button
-    beside its first). An editable field's text shows under the detail as it is: it is edited
-    in the web Inbox. One too long to read whole here gets no buttons: the Owner never approves
-    what they couldn't read."""
+    beside its first). An editable field's text shows under the detail as it is: Edit… answers
+    with the link to its page in the web Inbox, where it is edited (Telegram refuses a button
+    that opens a localhost address). One too long to read whole here gets no buttons: the Owner
+    never approves what they couldn't read."""
     head = f"{view.kindLabel}: {view.title}"
     body = view.detail.strip()
     edit_text = view.edit_text()
@@ -128,13 +132,14 @@ def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
         body = f"{body}\n\n{view.edit.label}:\n{edit_text}".strip()
     whole = f"{head}\n\n{body}" if body else head
     if len(whole) <= MAX_MESSAGE_LENGTH:
+        last = [("Reject", f"pr:{view.id}")]
+        if view.edit is not None:
+            last.insert(0, (EDIT_BUTTON, f"pe:{view.id}"))
         if view.secondLabel is None:
-            return whole, [
-                [(view.approveLabel, f"pa:{view.id}"), ("Reject", f"pr:{view.id}")],
-            ]
+            return whole, [[(view.approveLabel, f"pa:{view.id}"), *last]]
         return whole, [
             [(view.approveLabel, f"pa:{view.id}"), (view.secondLabel, f"ps:{view.id}")],
-            [("Reject", f"pr:{view.id}")],
+            last,
         ]
     room = MAX_MESSAGE_LENGTH - len(head) - len(TOO_LONG_HERE) - 4
     return f"{head}\n\n{ellipsized(body, room)}\n\n{TOO_LONG_HERE}", None
@@ -156,6 +161,7 @@ class ProposalPress:
 
 
 _PROPOSAL_DATA = re.compile(r"p([ars]):([0-9a-f]{32})")
+_EDIT_DATA = re.compile(r"pe:([0-9a-f]{32})")
 
 
 def proposal_press(data: str) -> ProposalPress | None:
@@ -167,6 +173,19 @@ def proposal_press(data: str) -> ProposalPress | None:
         choice="second" if match[1] == "s" else "approve",
         proposal_id=match[2],
     )
+
+
+def edit_press(data: str) -> str | None:
+    """The Proposal whose Edit… was pressed."""
+    match = _EDIT_DATA.fullmatch(data)
+    return None if match is None else match[1]
+
+
+EDIT_ANSWER = "Its link is below."
+
+
+def edit_link(url: str) -> str:
+    return f"Edit it in qbot's Inbox, then choose there (on the Mac qbot runs on):\n{url}"
 
 
 # --- Skill offers ---

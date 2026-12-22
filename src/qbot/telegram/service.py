@@ -118,6 +118,7 @@ class TelegramService:
         secret_store: SecretStore,
         api: BotApi,
         data_dir: Path,
+        origin: str,
     ) -> None:
         self._database = database
         self._clock = clock
@@ -125,6 +126,7 @@ class TelegramService:
         self._secrets = secret_store
         self.api = api
         self._data_dir = data_dir
+        self._origin = origin
         self._pairing = OneTimeCode(PAIRING_CODE, clock)
         self._lock = asyncio.Lock()
         self._bot: TelegramBot | None = None
@@ -223,6 +225,7 @@ class TelegramService:
             data_dir=self._data_dir,
             owner=lambda: self._owner,
             pair=self._redeem,
+            origin=self._origin,
             album_wait=self.album_wait,
             retry_delay=self.retry_delay,
         )

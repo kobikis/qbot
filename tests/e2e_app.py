@@ -32,6 +32,9 @@ Every MCP connection reaches one fake MCP server with its own OAuth (tests/suppo
 whatever its address, and the browser reaches its consent page at `/fake-mcp/<host>/…` on this
 app. "MCP call: <connection> <title>" calls `<connection>__create_task` with that title, an Ask
 call whose Proposal waits in the Inbox (web/e2e/connections.spec.ts).
+A connection at gmailmcp.googleapis.com lists a fake Gmail's tools instead (`gmail_tools()`, with
+`reply` and `create_draft`). "Draft a reply: <body>" calls `propose_reply` with that body, a Reply
+to Dana whose body the Owner edits in the Inbox before Send (web/e2e/replies.spec.ts).
 
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
@@ -72,7 +75,7 @@ from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_ga
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_github import FakeGitHub
-from support.fake_mcp import FakeMcp
+from support.fake_mcp import GMAIL_HOST, FakeMcp, gmail_tools
 from support.fake_ollama import FakeOllama
 from support.fake_slack import FakeSlack, FakeSocketMode
 from support.fake_slack import web_transport as slack_transport
@@ -96,6 +99,7 @@ TIMER_SECONDS = 1.0
 _demo = recall_memory_or(recall_or(demo_model(delay=MODEL_DELAY)))
 SEND = "Send a message:"
 MCP_CALL = "MCP call:"
+REPLY = "Draft a reply:"
 # A question with this in it takes longer: long enough to write a follow-up while it works.
 SLOW = "(slow)"
 _slow = demo_model(delay=2.5)
@@ -126,6 +130,16 @@ def _model(request: TaskRequest) -> BaseChatModel:
         connection, _, title = request.text.removeprefix(MCP_CALL).strip().partition(" ")
         call = {"name": f"{connection}__create_task", "args": {"title": title[:200]}, "id": "mcp-1"}
         return ProposingChatModel(calls=[call])
+    if request.text.startswith(REPLY):
+        body = request.text.removeprefix(REPLY).strip()[:2000] or "Thursday works."
+        args = {
+            "thread_id": "thread-1",
+            "to": "Dana <dana@example.com>",
+            "subject": "Re: Lunch",
+            "answering": "Dana asks whether lunch on Thursday works.",
+            "body": body,
+        }
+        return ProposingChatModel(calls=[{"name": "propose_reply", "args": args, "id": "reply-1"}])
     if SLOW in request.text:
         return _slow(request)
     github = github_script(request)
@@ -191,7 +205,7 @@ def create_e2e_app() -> FastAPI:
         raise SystemExit("The e2e app needs its own QBOT_DATA_DIR.")
     shutil.rmtree(settings.data_dir, ignore_errors=True)
     Path(settings.data_dir).mkdir(parents=True)
-    fake_mcp = FakeMcp()
+    fake_mcp = FakeMcp(host_tools={GMAIL_HOST: gmail_tools()})
     origin = settings.origin
 
     def browser_url(url: str) -> str:
