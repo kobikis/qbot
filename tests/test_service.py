@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 INSTALL = REPO / "scripts" / "install-service.sh"
 
 
-def test_the_launch_agent_runs_qbot_from_the_repo_and_keeps_it_alive(tmp_path: Path) -> None:
+def test_the_launch_agent_runs_qbot_keeps_it_alive_and_the_mac_awake(tmp_path: Path) -> None:
     agent = plistlib.loads(
         render_launch_agent(
             repo=Path("/Users/o/qbot"), path="/usr/bin:/bin", log_file=tmp_path / "q.log"
@@ -20,7 +20,15 @@ def test_the_launch_agent_runs_qbot_from_the_repo_and_keeps_it_alive(tmp_path: P
     )
 
     assert agent["Label"] == LABEL == "local.qbot"
-    assert agent["ProgramArguments"] == ["/Users/o/qbot/.venv/bin/python", "-m", "qbot"]
+    # Through caffeinate: the Mac stays awake on power while qbot runs (qbot#74).
+    assert agent["ProgramArguments"] == [
+        "/usr/bin/caffeinate",
+        "-i",
+        "-s",
+        "/Users/o/qbot/.venv/bin/python",
+        "-m",
+        "qbot",
+    ]
     assert agent["WorkingDirectory"] == "/Users/o/qbot"
     assert agent["RunAtLoad"] is True
     assert agent["KeepAlive"] is True
