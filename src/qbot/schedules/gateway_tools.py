@@ -107,7 +107,8 @@ def _read(words: str, now: datetime) -> _Asked:
     """The words as the Owner's chat words after `schedule` (a leading `schedule` is allowed),
     read at `now` in the Owner's time zone. Raises `ScheduleError` in the parser's words."""
     after = schedule_words(words)
-    said = (after if after is not None else words).strip()
+    # On one line, as the parser reads them: a line break can't fake a line of the Inbox's.
+    said = " ".join((after if after is not None else words).split())
     zone = owner_time_zone()
     asked = parse_schedule_words(said, now, zone)
     service.check_text(asked.text)

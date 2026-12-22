@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel
 
 import support.approval_area
 from qbot.agent.protocol import TaskRequest
+from qbot.db import Database
 from qbot.gateway.tools import discover_tools
 from qbot.inbox.store import EditView, ProposalView
 from qbot.settings import Settings
@@ -390,6 +391,10 @@ class TestProposedSchedulesAndWatches:
         rule_app.until(lambda: rule_app.client.get("/api/schedules").json()["schedules"])
         [schedule] = rule_app.client.get("/api/schedules").json()["schedules"]
         assert schedule["answersOn"] == "slack"
+        # Asked in a DM: its runs arrive at the DM's top level, as the Owner's own would.
+        with Database(rule_app.app.state.settings.db_path).read() as db:
+            (thread,) = db.execute("SELECT thread FROM schedules").fetchone()
+        assert thread == f'slack:{{"channel":"D{OWNER}"}}'
 
 
 class TestProposals:

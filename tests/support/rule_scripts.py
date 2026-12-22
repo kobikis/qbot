@@ -5,6 +5,7 @@
   Owner decides it answers "Approved: …" or "Rejected: …" (`ProposingChatModel`).
 - "After reading a page, propose: …" first reads a web page (`support.outside_area`), which marks
   the Task as having read external content, then proposes.
+- "Read a page" only reads one (and is marked external).
 - Anything else is answered "Done: <text>".
 """
 
@@ -21,6 +22,7 @@ from support.outside_area.outside_page.gateway_tools import read_call
 from support.proposing_model import ProposingChatModel
 
 PROPOSE = "Propose:"
+READ = "Read a page"
 AFTER_READING = "After reading a page, propose:"
 
 
@@ -43,6 +45,8 @@ def rule_script(request: TaskRequest) -> BaseChatModel | None:
     if request.text.startswith(AFTER_READING):
         calls = proposal_calls(request.text.removeprefix(AFTER_READING))
         return ProposingChatModel(calls=calls, before=[read_call()])
+    if request.text.startswith(READ):
+        return ProposingChatModel(calls=[read_call()])
     if request.text.startswith(PROPOSE):
         return ProposingChatModel(calls=proposal_calls(request.text.removeprefix(PROPOSE)))
     return None

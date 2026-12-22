@@ -59,9 +59,13 @@ class RuleApp:
             time.sleep(0.02)
         raise AssertionError("Timed out.")
 
-    def ask(self, text: str) -> dict[str, Any]:
-        """Asks qbot, and waits for the Task to settle (done, failed or waiting)."""
-        response = self.client.post("/api/tasks", json={"text": text})
+    def ask(self, text: str, conversation: str | None = None) -> dict[str, Any]:
+        """Asks qbot (in `conversation`, or a new one), and waits for the Task to settle (done,
+        failed or waiting)."""
+        body: dict[str, Any] = {"text": text}
+        if conversation is not None:
+            body["conversation"] = conversation
+        response = self.client.post("/api/tasks", json=body)
         assert response.status_code == 201, response.text
         return self.settled(response.json()["id"])
 

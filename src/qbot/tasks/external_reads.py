@@ -34,7 +34,21 @@ PROPOSED_AFTER = (
 content (qbot#52): it starts the Proposal's detail, so Telegram and Slack show it too."""
 
 
+def conversation_has_read(db: sqlite3.Connection, task_id: str) -> bool:
+    """The Task, or another Task of its Conversation, read external content: its thread holds
+    those words, so they may speak through this Task too."""
+    if has_read(db, task_id):
+        return True
+    row = db.execute(
+        "SELECT 1 FROM conversation_tasks mine JOIN conversation_tasks other "
+        "ON other.conversation_id = mine.conversation_id "
+        "JOIN task_external_reads r ON r.task_id = other.task_id WHERE mine.task_id = ? LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row is not None
+
+
 def proposed_after(db: sqlite3.Connection, task_id: str) -> list[str]:
-    """`[PROPOSED_AFTER]` for a Task that read external content, else nothing: the lines to put
-    first in a Proposal's detail."""
-    return [PROPOSED_AFTER] if has_read(db, task_id) else []
+    """`[PROPOSED_AFTER]` when the Task or its Conversation read external content, else
+    nothing: the lines to put first in a Proposal's detail."""
+    return [PROPOSED_AFTER] if conversation_has_read(db, task_id) else []

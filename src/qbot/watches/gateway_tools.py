@@ -35,6 +35,7 @@ from qbot.watches.rules import (
     WatchRefused,
     describe_source,
     describe_then,
+    one_line,
     parse_watch_words,
     watch_chat_command,
     watch_key,
@@ -75,7 +76,8 @@ def _read(words: str) -> tuple[str, ParsedWatch]:
     """The words as the Owner's chat words after `watch` (a leading `watch` is allowed), parsed.
     Raises `WatchRefused` in the parser's words."""
     command = watch_chat_command(words)
-    said = command.words if isinstance(command, MakeWatch) else words.strip()
+    # On one line, as the parser reads them: a line break can't fake a line of the Inbox's.
+    said = one_line(command.words if isinstance(command, MakeWatch) else words)
     return said, parse_watch_words(said)
 
 

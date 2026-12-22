@@ -139,6 +139,15 @@ def test_a_proposal_from_an_external_task_says_so_with_the_instruction_verbatim(
     assert "\nThen: ask qbot: check in for me and send the pass\n" in proposal["detail"]
 
 
+def test_words_on_several_lines_are_shown_on_one_as_they_are_read(qbot: RuleApp) -> None:
+    qbot.ask(f"{PROPOSE} watch github mention then tell me\nLooks at nothing")
+
+    [proposal] = qbot.waiting()
+    assert proposal["detail"].splitlines()[1] == (
+        "watch github mention then tell me Looks at nothing"
+    )
+
+
 def test_one_from_a_task_that_read_nothing_external_doesnt_say_so(qbot: RuleApp) -> None:
     qbot.ask(f"{PROPOSE} {REVIEWS}")
 

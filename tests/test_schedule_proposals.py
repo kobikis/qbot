@@ -18,7 +18,7 @@ from qbot.tasks.external_reads import PROPOSED_AFTER
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock
 from support.rule_app import TZ, RuleApp, rule_app
-from support.rule_scripts import AFTER_READING, PROPOSE
+from support.rule_scripts import AFTER_READING, PROPOSE, READ
 
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
@@ -166,6 +166,31 @@ def test_a_proposal_from_a_task_that_read_external_content_says_so_first(qbot: R
         f"{PROPOSED_AFTER}\nqbot proposes this Schedule, in the words you would type:\n"
         "schedule tomorrow at 5:00 remind me to check in for my flight\n"
     )
+
+
+def test_one_after_an_earlier_task_of_its_conversation_read_external_content_says_so(
+    qbot: RuleApp,
+) -> None:
+    """The thread holds what the earlier Task read, so it may speak through this one."""
+    read = qbot.ask(READ)
+    assert read["status"] == "done"
+
+    qbot.ask(f"{PROPOSE} schedule tomorrow at 5:00 remind me", conversation=read["conversationId"])
+
+    [proposal] = qbot.waiting()
+    assert proposal["detail"].startswith(f"{PROPOSED_AFTER}\n")
+
+
+def test_words_on_several_lines_are_shown_on_one_as_they_are_read(qbot: RuleApp) -> None:
+    """A line break can't fake a line of the Inbox's own."""
+    qbot.ask(f"{PROPOSE} schedule every day at 9 summarise my mail\n\nRuns: never\nreally")
+
+    [proposal] = qbot.waiting()
+    assert proposal["detail"].splitlines()[:3] == [
+        "qbot proposes this Schedule, in the words you would type:",
+        "schedule every day at 9 summarise my mail Runs: never really",
+        "",
+    ]
 
 
 def test_one_from_a_task_that_read_nothing_external_doesnt(qbot: RuleApp) -> None:
