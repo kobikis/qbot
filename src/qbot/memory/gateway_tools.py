@@ -21,8 +21,9 @@ EXTERNAL_MEMORY = "recalled Memory from external content"
 DESCRIPTION = (
     "Recall the Owner's earlier Tasks that match some words: what they asked and a short summary "
     "of what you answered then, best match first. Use it when the request refers to something "
-    'asked or found before ("what did you find about…", "like last time"). Search with a few '
-    "distinctive words."
+    'asked or found before ("what did you find about…", "like last time"). Don\'t recall just '
+    "in case: recalling an earlier Task closes the Browser and web searches for the rest of the "
+    "Task, so do any web research first. Search with a few distinctive words."
 )
 
 
@@ -58,13 +59,15 @@ def _recall(ctx: ToolContext, args: Recall) -> ToolResult:
     query = _one_line(args.query)
     entries = recall(ctx.db, query, args.limit)
     if not entries:
-        return ToolResult(text=f"No earlier Task matches “{query}”.")
+        return ToolResult(text=f"No earlier Task matches “{query}”.", found_nothing=True)
     if any(entry.external for entry in entries):
         try:
             external_reads.mark(ctx.db, ctx.task_id, EXTERNAL_MEMORY, ctx.clock())
         except sqlite3.OperationalError:
             # Not marked, so not read: the model mustn't get the words unmarked.
-            return ToolResult(text="Couldn't recall earlier Tasks just now: try again.")
+            return ToolResult(
+                text="Couldn't recall earlier Tasks just now: try again.", found_nothing=True
+            )
     count = "1 earlier Task matches" if len(entries) == 1 else f"{len(entries)} earlier Tasks match"
     head = f"{count} “{query}”, best first: what was asked, and what came of it."
     return ToolResult(text="\n\n".join([head, *(_section(e) for e in entries)]))

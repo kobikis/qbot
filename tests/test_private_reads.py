@@ -89,6 +89,40 @@ def test_after_a_read_of_the_owners_data_other_operators_on_tools_are_refused(
     assert skipped_line("post_message", "Slack") == SKIPPED_SLACK
 
 
+def test_a_private_read_that_found_nothing_closes_nothing(gateway: Gateway) -> None:
+    # qbot#72: checking the Notes first and finding nothing mustn't cost the Task its searches.
+    grant = open_task(gateway)
+    with agent_client(gateway, grant) as client:
+        missed = _call(client, "look_up_notes", "nothing")
+        page = _call(client, "fetch_page", "https://example.com/?q=Rome")
+        found = _call(client, "look_up_notes", "passport")
+        page_after = _call(client, "fetch_page", "https://example.com/?q=Rome")
+
+    assert (missed.status_code, missed.json()["private_read"], missed.json()["closed"]) == (
+        200,
+        False,
+        [],
+    )
+    assert page.status_code == 200
+    # A search that does find something closes as any private read.
+    assert found.json()["private_read"] is True
+    assert "fetch_page" in found.json()["closed"]
+    assert page_after.status_code == 403
+    assert CALLS == [
+        "look_up_notes: nothing",
+        "fetch_page: https://example.com/?q=Rome",
+        "look_up_notes: passport",
+    ]
+
+
+def test_a_task_that_found_nothing_leaves_its_conversation_open(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+    with agent_client(gateway, grant) as client:
+        _call(client, "look_up_notes", "nothing")
+
+    assert grant.read_private is False
+
+
 def test_a_read_held_by_one_operator_leaves_that_operators_tools_open(gateway: Gateway) -> None:
     with agent_client(gateway, open_task(gateway)) as client:
         mail = _call(client, "search_mail", "flights")
