@@ -14,11 +14,13 @@ a file input get nothing (`Page.blocked`), and a date field takes 2027-01-10 onl
 
 Its calls are recorded (`calls`), so a test sees what reached the browser. `slow` pages take 60
 seconds to load (past any timeout given, so `goto` raises `PageTimedOut` at once); `hang` pages
-never answer; `lose()` stops every browser started so far, as containers that die.
+never answer; `lose()` stops every browser started so far, as containers that die; `hooks`
+run as a call reaches the browser (a test stops the agent mid-click).
 """
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from html import escape
 from html.parser import HTMLParser
@@ -359,6 +361,7 @@ class FakeSession:
     async def click(self, n: int, *, timeout: float) -> Page:
         self._alive()
         self.browser.calls.append((self.task_id, "click", str(n)))
+        await self.browser.hook("click")
         found = self._field(n)
         reader = self.tab.reader
         assert reader is not None
@@ -433,6 +436,13 @@ class FakeBrowser:
         self.calls: list[tuple[str, str, str]] = []
         self.timeouts: list[float] = []
         self.closed = False
+        # Run as a call of that kind ("click"…) reaches the browser, before it acts.
+        self.hooks: dict[str, Callable[[], Awaitable[None]]] = {}
+
+    async def hook(self, op: str) -> None:
+        run = self.hooks.get(op)
+        if run is not None:
+            await run()
 
     def html(self, url: str) -> str | None:
         found = self.pages.get(url)

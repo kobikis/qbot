@@ -65,6 +65,8 @@ NOT_SERVED = "The gateway doesn't serve that."
 NOT_ON_CLAUDE = "This Task runs on Ollama, not Claude."
 NOT_ON_OLLAMA = "This Task runs on Claude, not Ollama."
 MAX_OLLAMA_BODY_BYTES = 8 * 1024 * 1024
+# A tool call's id, as Claude, Ollama and the fakes make them ("toolu_01…", a uuid, "c1").
+CALL_ID = r"^[A-Za-z0-9_.:-]+$"
 
 
 def budget_words(budget_usd: float) -> str:
@@ -146,6 +148,9 @@ class _ToolCall(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str
     arguments: dict[str, Any]
+    # The model's id for this tool call, as the agent's checkpoint holds it: a resumed Task
+    # re-runs a step under the same id (`ToolContext.call_id`).
+    call_id: Annotated[str, Field(min_length=1, max_length=200, pattern=CALL_ID)] | None = None
 
 
 def _cut(text: str, limit: int) -> str:
@@ -433,6 +438,7 @@ class Gateway:
                 database=self.database,
                 state=self.state,
                 approved=None if approval is None else approval.approved,
+                call_id=call.call_id,
             )
 
         def read_after(db: sqlite3.Connection) -> set[str]:

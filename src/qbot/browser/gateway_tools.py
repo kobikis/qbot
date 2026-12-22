@@ -11,6 +11,9 @@ runs a site's scripts, signed in nowhere, in a container of its own (`qbot.brows
   browser aborts a posted form, a download, a pop-up and a file chooser, and says so.
 - **Capped:** `MAX_STEPS` page actions a Task, opens and reads included (`qbot.browser.store`),
   `fill` text of at most 500 characters.
+- **Never twice:** each call is recorded by its tool-call id with what it answered; a resumed
+  Task re-running the step under way gets that answer back, nothing clicked or counted again.
+  A Task whose browser was lost is told to open the page again.
 - **Everything a page says is external content**: each tool marks the Task
   (`qbot.tasks.external_reads`) before it answers, with the page as text
   (`qbot.browser.snapshot`), never a screenshot.
@@ -19,6 +22,7 @@ runs a site's scripts, signed in nowhere, in a container of its own (`qbot.brows
   earlier one too (ADR-0004), and the line under the answer says a new Conversation opens it.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
@@ -63,6 +67,7 @@ CAP = (
 )
 NO_UPLOADS = "The Browser never uploads a file: leave that to the Owner."
 NO_PASSWORDS = "The Browser is signed in nowhere: it never types into a password field."
+CALL_ID_TAKEN = "That tool-call id was used for another Browser call in this Task."
 
 
 def not_numbered(n: int) -> str:
@@ -159,6 +164,16 @@ def refusal(browser: Browser, error: Exception) -> ToolRefused:
             raise error
 
 
+async def _gone(ctx: ToolContext) -> ToolRefused:
+    """No browser for the Task: lost, if it ever opened a page (its container stopped, it sat
+    idle, the app restarted), else never opened."""
+    if ctx.database is None:
+        return ToolRefused(NOT_AVAILABLE)
+    with ctx.database.read() as db:
+        had = store.had_page(db, ctx.task_id)
+    return ToolRefused(LOST if had else NO_PAGE)
+
+
 async def _run(
     ctx: ToolContext,
     browser: Browser,
@@ -169,16 +184,18 @@ async def _run(
     await _take_step(ctx, tool)
     try:
         shown = await step(browser)
-    except (PageTimedOut, PageLost, PageFailed, NoPage) as error:
+    except NoPage:
+        raise await _gone(ctx) from None
+    except (PageTimedOut, PageLost, PageFailed) as error:
         raise refusal(browser, error) from None
     return await _answer(ctx, shown)
 
 
-def _numbered(ctx: ToolContext, browser: Browser, n: int) -> Node:
+async def _numbered(ctx: ToolContext, browser: Browser, n: int) -> Node:
     """The element numbered `n` in the Task's last snapshot."""
     last = browser.last(ctx.task_id)
     if last is None:
-        raise ToolRefused(NO_PAGE)
+        raise await _gone(ctx)
     node = next((node for node in last.page.nodes if node.n == n), None)
     if node is None:
         raise ToolRefused(not_numbered(n))
@@ -193,8 +210,82 @@ def link_problem(href: str) -> str | None:
     return url_problem(href)
 
 
-async def _open(ctx: ToolContext, args: OpenPage) -> ToolResult:
-    browser = _browser(ctx)
+# --- Each call, recorded by its id (qbot#63) ---
+
+# What a call answered: a refusal's words (True) or the page (False).
+type Outcome = tuple[bool, str]
+type Body[I] = Callable[[ToolContext, Browser, I], Awaitable[ToolResult]]
+
+
+def _replayed(outcome: Outcome) -> ToolResult:
+    refused, words = outcome
+    if refused:
+        raise ToolRefused(words)
+    return ToolResult(text=words)
+
+
+async def _recorded[I: ToolInput](
+    ctx: ToolContext, browser: Browser, tool: str, args: I, body: Body[I]
+) -> ToolResult:
+    """Runs `body` once per tool-call id, recording what it answered; the same id again (a
+    resumed Task re-running the step under way) gets that answer back, and the browser, and the
+    page-action count, are left alone. The step and its recording finish even if the agent stops
+    mid-call."""
+    database = ctx.database
+    call_id = ctx.call_id
+    if call_id is None or database is None:
+        return await body(ctx, browser, args)
+    task_id = ctx.task_id
+    arguments = args.model_dump_json()
+    async with database.transaction() as db:
+        found = store.recorded(db, task_id, call_id)
+        if found is None:
+            store.start_call(db, task_id, call_id, tool, arguments, ctx.clock())
+    if found is not None:
+        if (found.tool, found.arguments) != (tool, arguments):
+            raise ToolRefused(CALL_ID_TAKEN)
+        if found.answer is not None:
+            return _replayed((found.refused, found.answer))
+        under_way = browser.in_flight.get((task_id, call_id))
+        if under_way is None:
+            # Under way when the app stopped: what it did to the page isn't known.
+            await browser.discard(task_id)
+            raise ToolRefused(LOST)
+        return _replayed(await asyncio.shield(under_way))
+
+    async def run_and_record() -> Outcome:
+        try:
+            outcome: Outcome = (False, (await body(ctx, browser, args)).text)
+        except ToolRefused as refused:
+            outcome = (True, refused.detail)
+        except BaseException:
+            async with database.transaction() as db:
+                store.drop_call(db, task_id, call_id)
+            raise
+        async with database.transaction() as db:
+            store.end_call(db, task_id, call_id, outcome[1], refused=outcome[0])
+        return outcome
+
+    job = asyncio.get_running_loop().create_task(run_and_record())
+    browser.in_flight[(task_id, call_id)] = job
+    job.add_done_callback(lambda _: browser.in_flight.pop((task_id, call_id), None))
+    return _replayed(await asyncio.shield(job))
+
+
+def _recording[I: ToolInput](
+    tool: str, body: Body[I]
+) -> Callable[[ToolContext, I], Awaitable[ToolResult]]:
+    async def run(ctx: ToolContext, args: I) -> ToolResult:
+        browser = _browser(ctx)
+        return await _recorded(ctx, browser, tool, args, body)
+
+    return run
+
+
+# --- The tools ---
+
+
+async def _open(ctx: ToolContext, browser: Browser, args: OpenPage) -> ToolResult:
     problem = url_problem(args.url)
     if problem is not None:
         raise ToolRefused(problem)
@@ -202,13 +293,12 @@ async def _open(ctx: ToolContext, args: OpenPage) -> ToolResult:
     return await _run(ctx, browser, "open_page", lambda b: b.open_page(ctx.task_id, url))
 
 
-async def _read(ctx: ToolContext, args: ReadPage) -> ToolResult:
-    browser = _browser(ctx)
+async def _read(ctx: ToolContext, browser: Browser, args: ReadPage) -> ToolResult:
     if args.offset > 0:
         # Reading on in the last snapshot: the browser isn't asked, so it isn't a page action.
         last = browser.last(ctx.task_id)
         if last is None:
-            raise ToolRefused(NO_PAGE)
+            raise await _gone(ctx)
         if args.offset >= len(last.text):
             raise ToolRefused(
                 f"The last snapshot has {len(last.text):,} characters: read from an offset "
@@ -216,13 +306,12 @@ async def _read(ctx: ToolContext, args: ReadPage) -> ToolResult:
             )
         return await _answer(ctx, last, args.offset)
     if not browser.has_tab(ctx.task_id):
-        raise ToolRefused(NO_PAGE)
+        raise await _gone(ctx)
     return await _run(ctx, browser, "read_page", lambda b: b.read_page(ctx.task_id))
 
 
-async def _click(ctx: ToolContext, args: Click) -> ToolResult:
-    browser = _browser(ctx)
-    node = _numbered(ctx, browser, args.n)
+async def _click(ctx: ToolContext, browser: Browser, args: Click) -> ToolResult:
+    node = await _numbered(ctx, browser, args.n)
     if node.role == "file":
         raise ToolRefused(NO_UPLOADS)
     if node.href is not None:
@@ -238,9 +327,8 @@ async def _click(ctx: ToolContext, args: Click) -> ToolResult:
     )
 
 
-async def _fill(ctx: ToolContext, args: Fill) -> ToolResult:
-    browser = _browser(ctx)
-    node = _numbered(ctx, browser, args.n)
+async def _fill(ctx: ToolContext, browser: Browser, args: Fill) -> ToolResult:
+    node = await _numbered(ctx, browser, args.n)
     takes_text = node.role in ("textbox", "searchbox") or (
         node.role == "combobox" and not node.options
     )
@@ -259,9 +347,8 @@ async def _fill(ctx: ToolContext, args: Fill) -> ToolResult:
     )
 
 
-async def _select(ctx: ToolContext, args: Select) -> ToolResult:
-    browser = _browser(ctx)
-    node = _numbered(ctx, browser, args.n)
+async def _select(ctx: ToolContext, browser: Browser, args: Select) -> ToolResult:
+    node = await _numbered(ctx, browser, args.n)
     if node.role != "combobox" or not node.options:
         raise ToolRefused(not_a_select(args.n, node.role))
     wanted = one_line(args.option, MAX_OPTION)
@@ -296,7 +383,7 @@ tools = [
         ),
         step="Opening a web page",
         input=OpenPage,
-        run=_open,
+        run=_recording("open_page", _open),
         max_calls_per_task=MAX_STEPS,
         max_result_chars=RESULT_CHARS,
         outbound=BROWSER,
@@ -311,7 +398,7 @@ tools = [
         ),
         step="Reading the page",
         input=ReadPage,
-        run=_read,
+        run=_recording("read_page", _read),
         max_calls_per_task=READ_CALLS,
         max_result_chars=RESULT_CHARS,
         outbound=BROWSER,
@@ -325,7 +412,7 @@ tools = [
         ),
         step="Clicking on the page",
         input=Click,
-        run=_click,
+        run=_recording("click", _click),
         max_calls_per_task=MAX_STEPS,
         max_result_chars=RESULT_CHARS,
         outbound=BROWSER,
@@ -340,7 +427,7 @@ tools = [
         ),
         step="Filling in a field",
         input=Fill,
-        run=_fill,
+        run=_recording("fill", _fill),
         max_calls_per_task=MAX_STEPS,
         max_result_chars=RESULT_CHARS,
         outbound=BROWSER,
@@ -353,7 +440,7 @@ tools = [
         ),
         step="Picking an option",
         input=Select,
-        run=_select,
+        run=_recording("select", _select),
         max_calls_per_task=MAX_STEPS,
         max_result_chars=RESULT_CHARS,
         outbound=BROWSER,

@@ -30,6 +30,8 @@ IDLE_SECONDS = 600.0
 # Past a call's own load time, how long the app waits before it takes the browser as stuck.
 GRACE_SECONDS = 10.0
 REAP_EVERY = 60.0
+# How long the app, stopping, waits for Browser calls under way to end.
+STOP_SECONDS = 5.0
 
 
 class TaskFollower(Protocol):
@@ -74,6 +76,9 @@ class Browser:
         self.grace_seconds = grace_seconds
         self._monotonic = monotonic
         self._tabs: dict[str, _Tab] = {}
+        # Browser calls under way, by Task and tool-call id: a resumed Task's replay of one waits
+        # for it (`qbot.browser.gateway_tools`).
+        self.in_flight: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._starting: dict[str, asyncio.Lock] = {}
         self._jobs: set[asyncio.Task[None]] = set()
         self._reaper: asyncio.Task[None] | None = None
@@ -125,6 +130,14 @@ class Browser:
         await asyncio.gather(*[j for j in jobs if j.get_loop() is loop], return_exceptions=True)
         for task_id in list(self._tabs):
             await self.discard(task_id)
+        # Calls under way end with their browsers (lost), and are recorded so; one that still
+        # hangs is given up on.
+        under_way = [job for job in self.in_flight.values() if job.get_loop() is loop]
+        if under_way:
+            _, hanging = await asyncio.wait(under_way, timeout=STOP_SECONDS)
+            for job in hanging:
+                job.cancel()
+            await asyncio.gather(*hanging, return_exceptions=True)
         await self.driver.aclose()
 
     async def _tab(self, task_id: str, *, start: bool) -> _Tab:

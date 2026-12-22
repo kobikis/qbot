@@ -186,6 +186,10 @@ class ToolContext:
     state: State = field(default_factory=State)
     # For a call that runs an approved Proposal: how the Owner approved it. None otherwise.
     approved: Approved | None = None
+    # The model's id for this call, when the agent sent one: the same when a resumed Task
+    # re-runs the step that was under way, so a tool that mustn't act twice (the Browser's
+    # click) can answer with what it did the first time.
+    call_id: str | None = None
 
 
 class ToolRefused(Refused):

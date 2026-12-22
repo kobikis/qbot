@@ -4,6 +4,7 @@ Task. The app runs with a fake driver serving fixture pages (`support.fake_brows
 `create_app(browser=...)`; the container and the proxy have tests of their own
 (`tests/test_browser_container.py`, `tests/test_browser_proxy.py`)."""
 
+import asyncio
 import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 import support.closing_area
 from qbot.agent.fake_model import scripted
@@ -25,6 +26,7 @@ from qbot.browser import store
 from qbot.browser.container import BAD_VALUE
 from qbot.browser.driver import PageTimedOut
 from qbot.browser.gateway_tools import (
+    CALL_ID_TAKEN,
     CAP,
     CLOSED_LINE,
     LOST,
@@ -49,6 +51,7 @@ from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from qbot.tasks import external_reads
 from qbot.tasks.runner import InProcessAgentRunner
+from support.agents import DyingAgent, Script
 from support.authenticator import SoftAuthenticator
 from support.browser_model import ANSWER, browsing_or
 from support.clients import FakeClock, local_client, register_owner
@@ -112,8 +115,14 @@ class App:
     def grant(self, task_id: str = "task-1", *, read_private: bool = False) -> Grant:
         return self.gateway.open(task_id, f"thread-{task_id}", MODEL, read_private=read_private)
 
-    def use(self, grant: Grant, tool: str, **arguments: Any) -> tuple[int, str]:
-        """Calls a tool as the agent does, on the app's own event loop (as in the service)."""
+    def use(
+        self, grant: Grant, tool: str, *, call_id: str | None = None, **arguments: Any
+    ) -> tuple[int, str]:
+        """Calls a tool as the agent does, on the app's own event loop (as in the service),
+        with the model's id for the call if given."""
+        payload: dict[str, Any] = {"name": tool, "arguments": arguments}
+        if call_id is not None:
+            payload["call_id"] = call_id
 
         async def post() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.gateway.app, client=("127.0.0.1", 40000))
@@ -121,7 +130,7 @@ class App:
             async with httpx.AsyncClient(
                 transport=transport, base_url=GATEWAY_URL, headers=headers
             ) as client:
-                return await client.post("/tools/call", json={"name": tool, "arguments": arguments})
+                return await client.post("/tools/call", json=payload)
 
         portal = self.client.portal
         assert portal is not None
@@ -667,7 +676,11 @@ def test_a_task_takes_at_most_30_page_actions_opens_and_reads_included(qbot: App
 
     # Held in the database: a later run of the Task (a new grant) is past it too.
     again = qbot.grant()
-    for tool, arguments in [*steps, ("click", {"n": 1}), ("select", {"n": 6, "option": "1"})]:
+    actions: list[tuple[str, dict[str, Any]]] = [
+        ("click", {"n": 1}),
+        ("select", {"n": 6, "option": "1"}),
+    ]
+    for tool, arguments in [*steps, *actions]:
         assert qbot.use(again, tool, **arguments) == (502, CAP)
     assert len([c for c in qbot.fake.calls if c[1] != "close"]) == MAX_STEPS
 
@@ -751,3 +764,148 @@ def test_a_checkbox_is_ticked_with_a_click(qbot: App) -> None:
     _, text = qbot.use(grant, "click", n=numbers["Send me news"])
 
     assert f'[{numbers["Send me news"]}] checkbox "Send me news" value "checked"' in body(text)
+
+
+# --- Never a step twice (qbot#63) ---
+
+
+def recorded_calls(qbot: App, task_id: str = "task-1") -> int:
+    with qbot.gateway.database.read() as db:
+        row = db.execute("SELECT COUNT(*) FROM browser_calls WHERE task_id = ?", (task_id,))
+        return int(row.fetchone()[0])
+
+
+def steps(qbot: App, task_id: str = "task-1") -> int:
+    with qbot.gateway.database.read() as db:
+        return store.steps_used(db, task_id)
+
+
+def test_a_replayed_call_id_gets_the_recorded_answer_and_the_browser_isnt_asked_again(
+    qbot: App,
+) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", call_id="c1", url=SEARCH)
+    qbot.use(grant, "fill", call_id="c2", n=3, text="Haifa")
+    first = qbot.use(grant, "click", call_id="c3", n=7)
+
+    # The Task resumes (a new run, a new grant) and re-runs the step that was under way.
+    again = qbot.grant()
+    assert qbot.use(again, "click", call_id="c3", n=7) == first
+    assert first[1].startswith(f"The Browser's page: {RESULTS}?where=Haifa&")
+
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto", "fill", "click"]
+    assert steps(qbot) == 3  # Not counted twice against the cap.
+
+
+def test_a_replayed_refusal_is_refused_again_without_the_browser(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", call_id="c1", url=SEARCH)
+    refused = qbot.use(grant, "fill", call_id="c2", n=4, text="10 January")
+    assert refused == (502, BAD_VALUE)
+
+    assert qbot.use(qbot.grant(), "fill", call_id="c2", n=4, text="10 January") == refused
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto", "fill"]
+
+
+def test_another_call_under_a_known_id_is_refused(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", call_id="c1", url=SEARCH)
+
+    assert qbot.use(grant, "click", call_id="c1", n=7) == (502, CALL_ID_TAKEN)
+    assert qbot.use(grant, "open_page", call_id="c1", url=RESULTS) == (502, CALL_ID_TAKEN)
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto"]
+
+
+def test_ids_are_per_task(qbot: App) -> None:
+    qbot.turn_on()
+    qbot.use(qbot.grant("task-1"), "open_page", call_id="c1", url=SEARCH)
+
+    status, text = qbot.use(qbot.grant("task-2"), "open_page", call_id="c1", url=RESULTS)
+
+    assert status == 200
+    assert text.startswith(f"The Browser's page: {RESULTS}")
+
+
+def test_a_lost_browser_says_so_and_the_next_open_page_starts_a_fresh_one(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", call_id="c1", url=SEARCH)
+    qbot.fake.lose()  # Its container stopped.
+
+    assert qbot.use(grant, "fill", call_id="c2", n=3, text="Haifa") == (502, LOST)
+    # Gone now: every later step hears it was lost, until a page is opened again.
+    assert qbot.use(grant, "click", call_id="c3", n=7) == (502, LOST)
+    assert qbot.use(grant, "read_page", call_id="c4") == (502, LOST)
+    assert qbot.use(grant, "open_page", call_id="c5", url=SEARCH)[0] == 200
+    assert len(qbot.fake.sessions) == 2
+    assert qbot.use(grant, "fill", call_id="c6", n=3, text="Haifa")[0] == 200
+
+
+def test_a_step_under_way_when_the_app_stopped_is_taken_as_lost(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", call_id="c1", url=SEARCH)
+    # As the app restarted: a call recorded as started, its answer never written.
+    with qbot.gateway.database.connect() as db:
+        store.start_call(db, "task-1", "c2", "click", '{"n":7}', datetime.now(UTC))
+
+    assert qbot.use(qbot.grant(), "click", call_id="c2", n=7) == (502, LOST)
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto", "close"]
+    assert not qbot.browser.has_tab("task-1")
+
+
+def test_a_task_stopped_mid_click_resumes_with_the_recorded_answer_and_clicks_once(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    script = Script(
+        call("open_page", "c1", url=SEARCH),
+        call("fill", "c2", n=3, text="Haifa"),
+        call("click", "c3", n=7),
+        "Port Inn is $240 for 2 nights.",
+    )
+    fake = FakeBrowser(PAGES)
+
+    async def stop_the_agent() -> None:
+        if not script.dead.is_set() and len(agents) == 1 and len(agents[0].requests) == 1:
+            script.dead.set()  # The agent dies here, as a killed container does.
+            await asyncio.sleep(0.05)
+
+    fake.hooks["click"] = stop_the_agent
+    agents: list[DyingAgent] = []
+
+    def runner(gateway: Gateway) -> DyingAgent:
+        agents.append(DyingAgent(gateway, script))
+        return agents[0]
+
+    with local_client(settings, browser=fake, agent_runner=runner) as client:
+        register_owner(client, authenticator)
+        qbot = App(client=client, fake=fake)
+        qbot.app.state.tasks.retry_every = 0.02
+        qbot.turn_on()
+        task = qbot.ask("Find me a stay in Haifa")
+
+        assert task["status"] == "done", task
+        assert task["answer"] == "Port Inn is $240 for 2 nights."
+        first, resumed = agents[0].requests
+        assert (first.resume, resumed.resume) == (False, True)
+        assert [op for _, op, _ in fake.calls if op != "close"] == ["goto", "fill", "click"]
+        # The resumed run got the click's answer as it was recorded.
+        last = script.seen[-1]
+        [answered] = [m for m in last if isinstance(m, ToolMessage) and m.tool_call_id == "c3"]
+        assert f"{RESULTS}?where=Haifa&" in str(answered.content)
+        # The recording and the count go when the Task ends.
+        assert recorded_calls(qbot, task["id"]) == 0
+        assert steps(qbot, task["id"]) == 0
+
+
+def test_a_call_id_is_the_shape_models_give_them(qbot: App) -> None:
+    qbot.turn_on()
+
+    status, words = qbot.use(qbot.grant(), "open_page", call_id="c1; DROP TABLE", url=SEARCH)
+
+    assert status == 422
+    assert qbot.fake.calls == []
+    assert words

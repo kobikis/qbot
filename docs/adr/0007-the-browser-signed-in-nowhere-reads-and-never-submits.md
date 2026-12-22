@@ -84,3 +84,27 @@ numbered, and each answers with the page as it then is.
   restart, and forgotten when it ends. Reading on in the last snapshot (`read_page` with an
   offset) asks the browser nothing and isn't counted. `fill` takes at most 500 characters.
   A field that takes something other than any text is shown with its kind (`textbox (date)`).
+
+## Amendment (qbot#63): a resumed Task never repeats a Browser step
+
+A click can't be undone, so "safe to run twice" (ADR-0002) means the Browser answers a re-run
+step as it did the first time, without acting again.
+
+- **The tool-call id reaches the tool.** The agent sends the model's id for each call with it
+  (`/tools/call` `call_id`, from LangChain's `ToolRuntime`); the checkpoint holds the call, so a
+  resumed Task re-runs the step under way under the same id. Every gateway tool gets it as
+  `ToolContext.call_id`; only the Browser uses it so far. The id is the agent's word, so it is
+  only ever looked up within its own Task, and checked to be the shape models give them.
+- **Each Browser call is recorded** by (Task, id) before it runs, with its tool and arguments,
+  and its answer once it has one, a refusal's words included (`browser_calls`). The same id
+  again gets that answer back: the browser isn't asked and the 30-action count doesn't move.
+  The same id with another tool or other arguments is refused.
+- **A step finishes even if the agent stops mid-call:** it and its recording run apart from the
+  agent's request, so a replay that arrives while the step is still under way waits for it. One
+  recorded as started but never answered was under way when the app stopped: what it did to the
+  page isn't known, so the Task's browser (if any) is discarded and the Task is told the page
+  was lost.
+- **A lost browser** (its container stopped, it sat idle, the app restarted) answers "The page
+  was lost, open it again with open_page." for every step until the Task opens a page, which
+  starts a fresh browser. A Task that never opened one is told to open one.
+- The recording and the count go when the Task ends.
