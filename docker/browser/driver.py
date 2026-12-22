@@ -5,8 +5,16 @@ stdin and reads one JSON answer a line on stdout (qbot.browser.container):
 
     {"op": "goto", "url": "https://…", "timeout_ms": 20000}
     {"op": "snapshot"}
-    → {"ok": true, "page": {"url", "title", "nodes": [{"role", "name", "depth", "n"?, …}]}}
-    → {"ok": false, "error": "timeout" | "unreachable" | "failed" | "no_element" | "refused"}
+    {"op": "click", "n": 7, "timeout_ms": 20000}
+    {"op": "fill", "n": 3, "text": "Haifa", "timeout_ms": 20000}
+    {"op": "select", "n": 6, "option": "3", "timeout_ms": 20000}
+    → {"ok": true, "page": {"url", "title", "nodes": [{"role", "name", "depth", "n"?, …}]},
+       "blocked": ["download" | "form" | "popup" | "upload"…]}
+    → {"ok": false, "error": "timeout" | "unreachable" | "failed" | "no_element" | "refused" |
+       "download" | "bad_value" | "no_option" | "not_actionable"}
+
+`click`, `fill` and `select` act on an element the last snapshot numbered; each answers with the
+page as it then is, and what the page tried that the Browser didn't let it (`blocked`).
 
 The app parses every answer strictly and never passes this script's own words to the model: an
 error is one of those words, nothing more.
@@ -29,10 +37,11 @@ import contextlib
 import json
 import sys
 import traceback
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, Request, Route, async_playwright
+from playwright.async_api import Locator, Page, Request, Route, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 MAX_LINE = 64 * 1024
@@ -52,6 +61,8 @@ SNAPSHOT_JS = r"""
     "DETAILS", "SUMMARY", "DIALOG"]);
   const TEXT_INPUTS = new Set(["", "text", "date", "datetime-local", "month", "week", "time",
     "number", "email", "tel", "url"]);
+  const KINDS = new Set(["date", "datetime-local", "month", "week", "time", "number", "email",
+    "tel", "url", "password"]);
   const BUTTON_ROLES = new Set(["button", "menuitem", "tab", "option", "switch"]);
   const nodes = [];
   let chars = 0, n = 0, depth = 0, text = [];
@@ -180,15 +191,21 @@ SNAPSHOT_JS = r"""
     if (role !== null) {  // textbox, searchbox, combobox (not a select)
       const value = "value" in el ? String(el.value) : words(el.innerText);
       const name = cut(nameOf(el, false), MAX_NAME);
-      add(number(el, { role, name, value: cut(value, MAX_VALUE) }));
+      const node = { role, name, value: cut(value, MAX_VALUE) };
+      // What a field takes, when it isn't any text: "date" takes 2027-01-10.
+      const type = el.tagName === "INPUT" ? (el.getAttribute("type") || "").toLowerCase() : "";
+      if (KINDS.has(type)) node.kind = type;
+      add(number(el, node));
       return;
     }
     const list = el.tagName === "UL" || el.tagName === "OL";
     if (list) depth += 1;
     const shadow = el.shadowRoot ? [...el.shadowRoot.childNodes] : [];
     const children = [...shadow, ...el.childNodes];
+    // A label's words are its field's name, read out there: not twice.
+    const named = el.tagName === "LABEL" && el.control && !hidden(el.control);
     for (const child of children) {
-      if (child.nodeType === Node.TEXT_NODE) text.push(child.textContent);
+      if (child.nodeType === Node.TEXT_NODE) { if (!named) text.push(child.textContent); }
       else if (child.nodeType === Node.ELEMENT_NODE) visit(child);
     }
     if (list) depth -= 1;
@@ -201,8 +218,58 @@ SNAPSHOT_JS = r"""
 }
 """
 
-# Pop-ups and new windows never open: the Task keeps its one tab.
-INIT_JS = "window.open = () => null;"
+# In every page, before its own scripts: pop-ups and new windows never open (the Task keeps its
+# one tab), and a form that would be posted isn't (the Browser never submits). Each says so
+# through `__qbotBlocked`. A page that undoes this still meets the browser's own guards (`main`).
+INIT_JS = r"""
+(() => {
+  const blocked = (what) => { try { window.__qbotBlocked(what); } catch (e) {} };
+  window.open = () => { blocked("popup"); return null; };
+  const posts = (form, submitter) => {
+    const own = submitter && submitter.getAttribute("formmethod");
+    const method = (own || form.getAttribute("method") || "get").toLowerCase();
+    return method !== "get" && method !== "dialog";
+  };
+  document.addEventListener("submit", (event) => {
+    if (posts(event.target, event.submitter)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      blocked("form");
+    }
+  }, true);
+  const submit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function () {
+    if (posts(this, null)) { blocked("form"); return; }
+    return submit.call(this);
+  };
+})();
+"""
+BLOCKED = {"download", "form", "popup", "upload"}
+
+# What an element is, before it is acted on. A link or a form is kept in the one tab.
+ELEMENT_JS = r"""
+(el) => {
+  if (el.tagName === "A" || el.tagName === "AREA") el.removeAttribute("target");
+  if (el.form) el.form.removeAttribute("target");
+  return {
+    tag: el.tagName,
+    type: (el.getAttribute("type") || "").toLowerCase(),
+    href: el.tagName === "A" && el.hasAttribute("href") ? String(el.href) : null,
+    editable: !!el.isContentEditable,
+  };
+}
+"""
+OPTIONS_JS = (
+    "(el) => Array.from(el.options).map((o) => (o.label || o.text).replace(/\\s+/g, ' ').trim())"
+)
+TEXT_TYPES = {
+    "", "text", "search", "date", "datetime-local", "month", "week", "time", "number", "email",
+    "tel", "url", "password",
+}  # fmt: skip
+# How long an element may take to be ready to click or type into.
+ACT_MS = 5000
+# How long after a click qbot waits for a navigation to start, if it is going to.
+NAVIGATION_START_S = 0.5
 
 
 # Answers only: everything else that writes to stdout is sent to stderr (`main`).
@@ -217,14 +284,27 @@ def _say(answer: dict[str, Any]) -> None:
 def _error(error: BaseException) -> str:
     if isinstance(error, PlaywrightTimeout):
         return "timeout"
+    if isinstance(error, PlaywrightError) and "Download is starting" in str(error):
+        return "download"
     if isinstance(error, PlaywrightError) and "net::ERR_" in str(error):
         return "unreachable"
     return "failed"
 
 
+class Refused(Exception):
+    """A request answered with one of the protocol's words."""
+
+    def __init__(self, error: str) -> None:
+        super().__init__(error)
+        self.error = error
+
+
 class Tab:
     def __init__(self, page: Page) -> None:
         self.page = page
+        # What the page tried during this request and didn't get: "form", "download", "popup",
+        # "upload".
+        self.blocked: set[str] = set()
 
     async def snapshot(self) -> dict[str, Any]:
         found = await self.page.evaluate(SNAPSHOT_JS)
@@ -234,35 +314,141 @@ class Tab:
         with contextlib.suppress(PlaywrightError):
             await self.page.wait_for_load_state("networkidle", timeout=SETTLE_MS)
 
-    async def goto(self, request: dict[str, Any]) -> dict[str, Any]:
-        url, timeout_ms = request.get("url"), request.get("timeout_ms")
+    async def only_gets(self, route: Route, request: Request) -> None:
+        # A navigation that isn't a GET is a form being submitted: the Browser never submits.
+        if request.is_navigation_request() and request.method != "GET":
+            self.blocked.add("form")
+            await route.abort("blockedbyclient")
+        else:
+            await route.continue_()
+
+    async def goto(self, request: dict[str, Any], timeout_ms: int) -> None:
+        url = request.get("url")
         if not isinstance(url, str) or not url.startswith("https://"):
-            return {"ok": False, "error": "refused"}
-        if not isinstance(timeout_ms, int) or not 0 < timeout_ms <= 60_000:
-            return {"ok": False, "error": "failed"}
+            raise Refused("refused")
         await self.page.goto(url, wait_until="load", timeout=timeout_ms)
-        await self.settle()
-        return {"ok": True, "page": await self.snapshot()}
+
+    async def element(self, request: dict[str, Any]) -> tuple[Locator, dict[str, Any]]:
+        n = request.get("n")
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 < n <= 100_000:
+            raise Refused("no_element")
+        found = self.page.locator(f'[data-qbot-n="{n}"]')
+        if await found.count() != 1:
+            raise Refused("no_element")
+        return found, await found.evaluate(ELEMENT_JS)
+
+    async def acted(self, act: Callable[[], Awaitable[None]], timeout_ms: int) -> None:
+        """Runs `act` (a click, a fill…), then waits for any navigation it started to load."""
+        page = self.page
+        navigations: list[Request] = []
+        ended = asyncio.Event()
+
+        def on_request(request: Request) -> None:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                navigations.append(request)
+
+        def on_failed(request: Request) -> None:
+            if request in navigations:
+                ended.set()
+
+        def on_download(_download: object) -> None:
+            self.blocked.add("download")
+            ended.set()
+
+        listeners: list[tuple[str, Callable[..., None]]] = [
+            ("request", on_request),
+            ("requestfailed", on_failed),
+            ("load", lambda _page: ended.set()),
+            ("download", on_download),
+        ]
+        for event, listener in listeners:
+            page.on(event, listener)
+        try:
+            try:
+                await act()
+            except PlaywrightTimeout:
+                raise Refused("not_actionable") from None
+            for _ in range(int(NAVIGATION_START_S / 0.1)):
+                if navigations:
+                    break
+                await asyncio.sleep(0.1)
+            if navigations:
+                try:
+                    await asyncio.wait_for(ended.wait(), timeout_ms / 1000)
+                except TimeoutError:
+                    raise Refused("timeout") from None
+        finally:
+            for event, listener in listeners:
+                page.remove_listener(event, listener)
+
+    async def click(self, request: dict[str, Any], timeout_ms: int) -> None:
+        element, found = await self.element(request)
+        if found["type"] == "file":
+            raise Refused("refused")  # Nothing is ever uploaded.
+        href = found["href"]
+        if href is not None and not href.startswith(("https://", "javascript:")):
+            raise Refused("refused")
+        await self.acted(lambda: element.click(timeout=ACT_MS), timeout_ms)
+
+    async def fill(self, request: dict[str, Any], timeout_ms: int) -> None:
+        text = request.get("text")
+        if not isinstance(text, str) or len(text) > 500:
+            raise Refused("bad_value")
+        element, found = await self.element(request)
+        typed = found["tag"] == "INPUT" and found["type"] in TEXT_TYPES
+        if not (typed or found["tag"] == "TEXTAREA" or found["editable"]):
+            raise Refused("refused")
+
+        async def fill() -> None:
+            try:
+                await element.fill(text, timeout=ACT_MS)
+            except PlaywrightTimeout:
+                raise
+            except PlaywrightError as error:
+                if "Malformed value" in str(error) or "Cannot type" in str(error):
+                    raise Refused("bad_value") from None
+                raise
+
+        await self.acted(fill, timeout_ms)
+
+    async def select(self, request: dict[str, Any], timeout_ms: int) -> None:
+        option = request.get("option")
+        if not isinstance(option, str) or len(option) > 500:
+            raise Refused("no_option")
+        element, found = await self.element(request)
+        if found["tag"] != "SELECT":
+            raise Refused("refused")
+        labels: list[str] = await element.evaluate(OPTIONS_JS)
+        if option.strip() not in labels:
+            raise Refused("no_option")
+        await self.acted(
+            lambda: element.select_option(label=option.strip(), timeout=ACT_MS), timeout_ms
+        )
 
     async def answer(self, request: dict[str, Any]) -> dict[str, Any]:
         op = request.get("op")
-        try:
-            if op == "goto":
-                return await self.goto(request)
-            if op == "snapshot":
-                return {"ok": True, "page": await self.snapshot()}
+        timeout_ms = request.get("timeout_ms", 20_000)
+        self.blocked = set()
+        if not isinstance(timeout_ms, int) or not 0 < timeout_ms <= 60_000:
             return {"ok": False, "error": "failed"}
+        steps = {"goto": self.goto, "click": self.click, "fill": self.fill, "select": self.select}
+        try:
+            if op in steps:
+                await steps[op](request, timeout_ms)
+                await self.settle()
+                if self.page.url.startswith("chrome-error:"):
+                    # A navigation the browser aborted (a form posted past the page's guard)
+                    # leaves an error page: back to the page it left.
+                    with contextlib.suppress(PlaywrightError):
+                        await self.page.go_back(wait_until="load", timeout=timeout_ms)
+            elif op != "snapshot":
+                return {"ok": False, "error": "failed"}
+            return {"ok": True, "page": await self.snapshot(), "blocked": sorted(self.blocked)}
+        except Refused as refused:
+            return {"ok": False, "error": refused.error}
         except Exception as error:
             traceback.print_exc()  # To stderr, which the app never reads: for `docker run` by hand.
             return {"ok": False, "error": _error(error)}
-
-
-async def _only_gets(route: Route, request: Request) -> None:
-    # A navigation that isn't a GET is a form being submitted: the Browser never submits.
-    if request.is_navigation_request() and request.method != "GET":
-        await route.abort("blockedbyclient")
-    else:
-        await route.continue_()
 
 
 async def main(proxy: str) -> None:
@@ -286,18 +472,30 @@ async def main(proxy: str) -> None:
             viewport=VIEWPORT,
             locale="en-US",
         )
+        tabs: list[Tab] = []
+
+        def page_blocked(_source: object, what: object) -> None:
+            if tabs and isinstance(what, str) and what in BLOCKED:
+                tabs[0].blocked.add(what)
+
+        await context.expose_binding("__qbotBlocked", page_blocked)
         await context.add_init_script(INIT_JS)
-        await context.route("**/*", _only_gets)
         page = await context.new_page()
+        tab = Tab(page)
+        tabs.append(tab)
+        await context.route("**/*", tab.only_gets)
 
         async def no_more_pages(extra: Page) -> None:
             if extra is not page:
+                tab.blocked.add("popup")
                 with contextlib.suppress(PlaywrightError):
                     await extra.close()
 
+        def no_file(_chooser: object) -> None:
+            tab.blocked.add("upload")  # Chosen by no one: nothing is uploaded.
+
         context.on("page", no_more_pages)
-        page.on("filechooser", lambda _chooser: None)  # Chosen by no one: nothing is uploaded.
-        tab = Tab(page)
+        page.on("filechooser", no_file)
         while True:
             line = await asyncio.to_thread(sys.stdin.buffer.readline, MAX_LINE)
             if not line:

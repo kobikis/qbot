@@ -41,3 +41,13 @@ test("the Browser is off until the Owner turns it on, then a Task reads a page i
   await expect(answer).toContainText('[3] searchbox "Where"');
   await expect(answer).toContainText("the page's own text");
 });
+
+test("the Browser fills in a hotel search and answers with a link that carries it (qbot#60)", async ({ page }) => {
+  const toggle = await browserSwitch(page);
+  if ((await toggle.getAttribute("aria-checked")) !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  const answer = await ask(page, "browse: https://stays.example/ | fill 3 Haifa | fill 4 2027-01-10 | fill 5 2027-01-12 | select 6 3 | click 7");
+  await expect(answer).toContainText("From 2027-01-10 to 2027-01-12, 3 guests.");
+  await expect(answer).toContainText("https://stays.example/stay/port-inn?checkin=2027-01-10&checkout=2027-01-12&guests=3");
+});

@@ -21,11 +21,27 @@ from langchain_core.messages import AIMessage
 import support.closing_area
 from qbot.agent.fake_model import scripted
 from qbot.agent.protocol import GATEWAY_URL, TaskRequest
+from qbot.browser import store
+from qbot.browser.container import BAD_VALUE
 from qbot.browser.driver import PageTimedOut
-from qbot.browser.gateway_tools import CLOSED_LINE, LOST, NO_PAGE, OFF
+from qbot.browser.gateway_tools import (
+    CAP,
+    CLOSED_LINE,
+    LOST,
+    NO_PAGE,
+    NO_PASSWORDS,
+    NO_UPLOADS,
+    OFF,
+    no_such_option,
+    not_a_field,
+    not_a_select,
+    not_numbered,
+)
 from qbot.browser.gateway_tools import tools as browser_tools
 from qbot.browser.service import Browser
-from qbot.browser.snapshot import SITE_WORDS, SNAPSHOT_CHARS
+from qbot.browser.snapshot import BLOCKED, SITE_WORDS, SNAPSHOT_CHARS
+from qbot.browser.store import MAX_STEPS
+from qbot.browser.urls import HTTPS_ONLY, not_public
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.private_reads import closed_words
@@ -34,6 +50,7 @@ from qbot.settings import Settings
 from qbot.tasks import external_reads
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
+from support.browser_model import ANSWER, browsing_or
 from support.clients import FakeClock, local_client, register_owner
 from support.closing_area.connections.gateway_tools import CALLS
 from support.fake_browser import FakeBrowser
@@ -46,6 +63,8 @@ SET_COOKIE = "https://cookies.example/set"
 SHOW_COOKIES = "https://cookies.example/show"
 BIG = "https://big.example/"
 SLOW = "https://slow.example/"
+TRICKS = "https://tricky.example/"
+NEXT = "https://tricky.example/next"
 
 PAGES = {
     SEARCH: "hotel-search.html",
@@ -53,6 +72,8 @@ PAGES = {
     INJECTION: "injection.html",
     SET_COOKIE: '<title>Hello</title><meta name="set-cookie" content="visitor=42"><p>Welcome.</p>',
     SHOW_COOKIES: "<title>Cookies</title><p>Cookies: {cookies}</p>",
+    TRICKS: "tricks.html",
+    NEXT: "<title>Next</title><p>The next page.</p>",
     BIG: "<title>Big</title>"
     + "".join(f"<p>Paragraph {i} of a long page about Haifa's hotels.</p>" for i in range(900)),
 }
@@ -252,13 +273,9 @@ def test_open_page_reads_a_search_form_as_numbered_text_of_the_sites_own_words(
         '[1] link "Stays by the Sea" → https://stays.example/',
         '[2] link "Help" → https://stays.example/help',
         'heading "Find a stay"',
-        "Where",
         '[3] searchbox "Where" value ""',
-        "Check-in",
-        '[4] textbox "Check-in" value ""',
-        "Check-out",
-        '[5] textbox "Check-out" value ""',
-        "Guests",
+        '[4] textbox (date) "Check-in" value ""',
+        '[5] textbox (date) "Check-out" value ""',
         '[6] combobox "Guests" value "2" options: 1 | 2 | 3 | 4',
         '[7] button "Search"',
         "Prices include taxes. Free cancellation on most stays.",
@@ -532,3 +549,205 @@ def test_the_app_discards_every_browser_as_it_stops(
         fake = qbot.fake
     assert fake.sessions[0].closed
     assert fake.closed
+
+
+# --- Working a search form (qbot#60) ---
+
+
+def body(text: str) -> list[str]:
+    return text.split("\n---\n", 1)[1].split("\n")
+
+
+def test_the_browser_fills_in_a_hotel_search_and_answers_with_a_link_carrying_it(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    def models(request: TaskRequest) -> BaseChatModel:
+        return browsing_or(lambda _: scripted("Not a browse."))(request)
+
+    with _app(settings, authenticator, models=models) as qbot:
+        qbot.turn_on()
+        task = qbot.ask(
+            f"browse: {SEARCH} | fill 3 Haifa | fill 4 2027-01-10 | fill 5 2027-01-12 "
+            "| select 6 3 | click 7"
+        )
+
+        assert task["status"] == "done", task
+        answer = task["answer"]
+        assert answer.startswith(ANSWER)
+        query = "checkin=2027-01-10&checkout=2027-01-12&guests=3"
+        assert f"The Browser's page: {RESULTS}?where=Haifa&{query}" in answer
+        assert f"→ https://stays.example/stay/port-inn?{query}" in answer
+        assert "From 2027-01-10 to 2027-01-12, 3 guests." in answer
+        assert [op for _, op, _ in qbot.fake.calls if op != "close"] == [
+            "goto",
+            "fill",
+            "fill",
+            "fill",
+            "select",
+            "click",
+        ]
+        assert qbot.external(task["id"])
+        # The Task's page actions are forgotten as it ends.
+        with qbot.gateway.database.read() as db:
+            assert store.steps_used(db, task["id"]) == 0
+
+
+def test_each_action_answers_with_the_page_as_it_then_is(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", url=SEARCH)
+
+    status, text = qbot.use(grant, "fill", n=3, text="Haifa")
+    assert status == 200, text
+    assert '[3] searchbox "Where" value "Haifa"' in body(text)
+
+    status, text = qbot.use(grant, "select", n=6, option="4")
+    assert status == 200, text
+    assert '[6] combobox "Guests" value "4" options: 1 | 2 | 3 | 4' in body(text)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "words"),
+    [
+        ("click", {"n": 99}, not_numbered(99)),
+        ("fill", {"n": 99, "text": "Haifa"}, not_numbered(99)),
+        ("select", {"n": 99, "option": "2"}, not_numbered(99)),
+        ("fill", {"n": 7, "text": "Haifa"}, not_a_field(7, "button")),
+        ("fill", {"n": 6, "text": "2"}, not_a_field(6, "combobox")),
+        ("select", {"n": 3, "option": "Haifa"}, not_a_select(3, "searchbox")),
+        ("select", {"n": 6, "option": "9"}, no_such_option(6, ("1", "2", "3", "4"))),
+    ],
+)
+def test_an_action_on_something_the_last_snapshot_doesnt_have_is_refused_in_words(
+    qbot: App, tool: str, arguments: dict[str, Any], words: str
+) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", url=SEARCH)
+
+    assert qbot.use(grant, tool, **arguments) == (502, words)
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto"]
+    with qbot.gateway.database.read() as db:
+        assert store.steps_used(db, "task-1") == 1  # A refused action isn't counted.
+
+
+def test_an_action_before_any_page_is_open_says_to_open_one(qbot: App) -> None:
+    qbot.turn_on()
+
+    assert qbot.use(qbot.grant(), "click", n=1) == (502, NO_PAGE)
+
+
+def test_fill_takes_at_most_500_characters_and_a_date_field_takes_a_date(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", url=SEARCH)
+
+    status, words = qbot.use(grant, "fill", n=3, text="x" * 501)
+    assert status == 422
+    assert words.startswith("Those arguments don't fit: text:")
+    assert qbot.use(grant, "fill", n=3, text="x" * 500)[0] == 200
+
+    assert qbot.use(grant, "fill", n=4, text="10 January") == (502, BAD_VALUE)
+
+
+def test_a_task_takes_at_most_30_page_actions_opens_and_reads_included(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    steps: list[tuple[str, dict[str, Any]]] = [
+        ("open_page", {"url": SEARCH}),
+        ("read_page", {}),
+        ("fill", {"n": 3, "text": "x"}),
+    ]
+    for step in range(MAX_STEPS):
+        tool, arguments = steps[step % 3]
+        assert qbot.use(grant, tool, **arguments)[0] == 200, (step, tool)
+
+    assert qbot.use(grant, "select", n=6, option="1") == (502, CAP)
+    assert CAP.startswith("This Task has used its 30 page actions (opens and reads included).")
+
+    # Held in the database: a later run of the Task (a new grant) is past it too.
+    again = qbot.grant()
+    for tool, arguments in [*steps, ("click", {"n": 1}), ("select", {"n": 6, "option": "1"})]:
+        assert qbot.use(again, tool, **arguments) == (502, CAP)
+    assert len([c for c in qbot.fake.calls if c[1] != "close"]) == MAX_STEPS
+
+
+def test_reading_on_in_the_last_snapshot_isnt_a_page_action(qbot: App) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+    _, first = qbot.use(grant, "open_page", url=BIG)
+    offset = int(first.split("read_page with offset ", 1)[1].split(".", 1)[0])
+
+    assert qbot.use(grant, "read_page", offset=offset)[0] == 200
+
+    with qbot.gateway.database.read() as db:
+        assert store.steps_used(db, "task-1") == 1
+
+
+def _tricks(qbot: App) -> tuple[Grant, dict[str, int]]:
+    qbot.turn_on()
+    grant = qbot.grant()
+    _, text = qbot.use(grant, "open_page", url=TRICKS)
+    numbers: dict[str, int] = {}
+    for line in body(text):
+        if line.startswith("["):
+            n, _, rest = line[1:].partition("] ")
+            numbers[rest.split('"')[1] if '"' in rest else rest] = int(n)
+    return grant, numbers
+
+
+def test_a_link_meant_for_a_new_window_opens_in_the_tasks_one_tab(qbot: App) -> None:
+    grant, numbers = _tricks(qbot)
+
+    status, text = qbot.use(grant, "click", n=numbers["Open in a new window"])
+
+    assert status == 200
+    assert text.startswith(f"The Browser's page: {NEXT}\n")
+    assert len(qbot.fake.sessions) == 1
+
+
+@pytest.mark.parametrize(
+    ("element", "blocked"),
+    [
+        ("Download the brochure", "download"),
+        ("See the deal", "popup"),
+        ("Book now", "form"),
+    ],
+)
+def test_a_page_that_tries_a_download_a_pop_up_or_a_posted_form_gets_nothing_and_qbot_says_so(
+    qbot: App, element: str, blocked: str
+) -> None:
+    grant, numbers = _tricks(qbot)
+
+    status, text = qbot.use(grant, "click", n=numbers[element])
+
+    assert status == 200
+    head = text.split("\n---\n", 1)[0]
+    assert BLOCKED[blocked] in head  # pyright: ignore[reportArgumentType]
+    assert f"The Browser's page: {TRICKS}" in head  # It stayed where it was.
+
+
+def test_a_file_input_and_a_password_field_are_refused_before_the_browser_is_asked(
+    qbot: App,
+) -> None:
+    grant, numbers = _tricks(qbot)
+
+    assert qbot.use(grant, "click", n=numbers["Your CV"]) == (502, NO_UPLOADS)
+    assert qbot.use(grant, "fill", n=numbers["Password"], text="hunter2") == (502, NO_PASSWORDS)
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto"]
+
+
+def test_a_click_on_a_link_to_a_refused_address_is_refused_like_open_page(qbot: App) -> None:
+    grant, numbers = _tricks(qbot)
+
+    assert qbot.use(grant, "click", n=numbers["Plain http"]) == (502, HTTPS_ONLY)
+    assert qbot.use(grant, "click", n=numbers["Router"]) == (502, not_public("192.168.1.1"))
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto"]
+
+
+def test_a_checkbox_is_ticked_with_a_click(qbot: App) -> None:
+    grant, numbers = _tricks(qbot)
+
+    _, text = qbot.use(grant, "click", n=numbers["Send me news"])
+
+    assert f'[{numbers["Send me news"]}] checkbox "Send me news" value "checked"' in body(text)

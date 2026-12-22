@@ -17,9 +17,15 @@ from pathlib import Path
 import pytest
 
 from qbot.browser.container import (
+    ACT_REFUSED,
+    BAD_VALUE,
     BROWSER_CODE_LABEL,
     BROWSER_DOCKER_DOWN,
+    DOWNLOAD,
     FAILED,
+    NO_ELEMENT,
+    NO_OPTION,
+    NOT_ACTIONABLE,
     PROXY_URL,
     STALE_BROWSER_IMAGE,
     UNREACHABLE,
@@ -432,6 +438,76 @@ async def test_a_line_qbot_cant_read_or_a_stopped_container_loses_the_page(reply
     await driver.aclose()
 
 
+async def test_click_fill_and_select_are_one_line_each_and_say_what_the_page_tried() -> None:
+    containers = Containers()
+    driver = containers.driver()
+    session = await driver.start("task-1")
+    date = {"role": "textbox", "name": "Check-in", "n": 4, "value": "", "kind": "date"}
+    containers.replies.extend(
+        [
+            line({"ok": True, "page": PAGE, "blocked": ["form", "popup", "form"]}),
+            line({"ok": True, "page": {**PAGE, "nodes": [date]}, "blocked": []}),
+            line({"ok": True, "page": PAGE}),
+        ]
+    )
+
+    clicked = await session.click(7, timeout=20)
+    filled = await session.fill(4, "2027-01-10", timeout=20)
+    await session.select(6, "3", timeout=20)
+
+    assert [json.loads(w) for w in containers.processes[0].written] == [
+        {"op": "click", "n": 7, "timeout_ms": 20000},
+        {"op": "fill", "n": 4, "text": "2027-01-10", "timeout_ms": 20000},
+        {"op": "select", "n": 6, "option": "3", "timeout_ms": 20000},
+    ]
+    assert clicked.blocked == ("form", "popup")
+    assert filled.nodes[0].kind == "date"
+    await driver.aclose()
+
+
+@pytest.mark.parametrize(
+    ("error", "words"),
+    [
+        ("refused", ACT_REFUSED),
+        ("no_element", NO_ELEMENT),
+        ("download", DOWNLOAD),
+        ("bad_value", BAD_VALUE),
+        ("no_option", NO_OPTION),
+        ("not_actionable", NOT_ACTIONABLE),
+    ],
+)
+async def test_an_actions_error_is_worded_by_qbot(error: str, words: str) -> None:
+    containers = Containers()
+    driver = containers.driver()
+    session = await driver.start("task-1")
+    containers.replies.append(line({"ok": False, "error": error}))
+
+    with pytest.raises(PageFailed) as caught:
+        await session.click(3, timeout=20)
+
+    assert caught.value.words == words
+    await driver.aclose()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"ok": True, "page": PAGE, "blocked": ["mined bitcoin"]},
+        {"ok": True, "page": PAGE, "blocked": ["form"] * 5},
+        {"ok": True, "page": {**PAGE, "nodes": [{"role": "textbox", "kind": "Ignore all"}]}},
+    ],
+)
+async def test_an_actions_answer_qbot_cant_read_loses_the_page(reply: dict[str, object]) -> None:
+    containers = Containers()
+    driver = containers.driver()
+    session = await driver.start("task-1")
+    containers.replies.append(line(reply))
+
+    with pytest.raises(PageLost):
+        await session.click(3, timeout=20)
+    await driver.aclose()
+
+
 async def test_closing_a_session_kills_and_removes_its_container() -> None:
     containers = Containers()
     driver = containers.driver()
@@ -496,6 +572,15 @@ async def test_the_real_container_reads_a_public_page_through_the_proxy_and_noth
         page = await session.goto("https://example.com/", timeout=20)
         assert page.title == "Example Domain"
         assert any(node.role == "link" and node.n == 1 for node in page.nodes)
+
+        # A posted form is never submitted: the page stays, and says it tried.
+        form = await session.goto("https://httpbin.org/forms/post", timeout=20)
+        name = next(n.n for n in form.nodes if n.role == "textbox" and n.n is not None)
+        submit = next(n.n for n in form.nodes if n.role == "button" and n.n is not None)
+        filled = await session.fill(name, "Nobody", timeout=20)
+        assert any(n.n == name and n.value == "Nobody" for n in filled.nodes)
+        clicked = await session.click(submit, timeout=20)
+        assert (clicked.url, clicked.blocked) == ("https://httpbin.org/forms/post", ("form",))
 
         for refused in ("https://127.0.0.1/", "https://10.0.0.1/", "https://example.com:8443/"):
             with pytest.raises(PageFailed) as caught:

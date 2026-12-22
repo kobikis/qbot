@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qbot.agent.protocol import GATEWAY_CONTAINER_PORT
-from qbot.browser.driver import Node, Page, PageFailed, PageLost, PageTimedOut
+from qbot.browser.driver import Blocked, Node, Page, PageFailed, PageLost, PageTimedOut
 from qbot.browser.proxy import DEFAULT_PROXY_PORT, BrowserProxy
 from qbot.container.code_hash import files_hash, image_files
 from qbot.container.docker import DockerError, docker_cli_env, real_docker
@@ -228,6 +228,7 @@ class _Node(_Strict):
     href: Annotated[str, Field(max_length=4000)] | None = None
     value: Annotated[str, Field(max_length=4000)] | None = None
     options: Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=500)] = []
+    kind: Annotated[str, Field(pattern=r"^[a-z-]{1,20}$")] | None = None
 
 
 class _Page(_Strict):
@@ -236,14 +237,51 @@ class _Page(_Strict):
     nodes: Annotated[list[_Node], Field(max_length=5000)]
 
 
+type _Error = Literal[
+    "timeout",
+    "unreachable",
+    "failed",
+    "no_element",
+    "refused",
+    "download",
+    "bad_value",
+    "no_option",
+    "not_actionable",
+]
+
+
 class _Reply(_Strict):
     ok: bool
     page: _Page | None = None
+    blocked: Annotated[
+        list[Literal["download", "form", "popup", "upload"]], Field(max_length=4)
+    ] = []
     # What went wrong, as one of these words; the container's own words are never kept.
-    error: Literal["timeout", "unreachable", "failed", "no_element", "refused"] | None = None
+    error: _Error | None = None
 
 
-def page_of(reply: _Page) -> Page:
+NO_ELEMENT = "That element isn't on the page any more: read_page again for the page as it is now."
+ACT_REFUSED = (
+    "The Browser won't do that: it opens public https:// pages only and never uploads a file."
+)
+DOWNLOAD = "That is a file to download: the Browser never downloads. Give the Owner the link."
+BAD_VALUE = "The field didn't take that text: a date field takes 2027-01-10, a number field digits."
+NO_OPTION = "The select has no such option: pick one of its options as the snapshot words it."
+NOT_ACTIONABLE = (
+    "The element couldn't be reached: something on the page covers it (a cookie banner, a "
+    "dialog) or it is disabled. read_page to see the page as it is now."
+)
+_WORDS: dict[str, str] = {
+    "unreachable": UNREACHABLE,
+    "no_element": NO_ELEMENT,
+    "download": DOWNLOAD,
+    "bad_value": BAD_VALUE,
+    "no_option": NO_OPTION,
+    "not_actionable": NOT_ACTIONABLE,
+}
+
+
+def page_of(reply: _Page, blocked: tuple[Blocked, ...] = ()) -> Page:
     return Page(
         url=reply.url,
         title=reply.title,
@@ -256,9 +294,11 @@ def page_of(reply: _Page) -> Page:
                 href=n.href,
                 value=n.value,
                 options=tuple(n.options),
+                kind=n.kind,
             )
             for n in reply.nodes
         ),
+        blocked=blocked,
     )
 
 
@@ -324,6 +364,10 @@ async def spawn_browser(args: Sequence[str]) -> BrowserProcess:
     return _Subprocess(process)
 
 
+def _ms(seconds: float) -> int:
+    return int(seconds * 1000)
+
+
 class ContainerSession:
     """One Task's browser in its container: one request at a time."""
 
@@ -357,22 +401,33 @@ class ContainerSession:
                 log.warning("%s wrote a line qbot can't read; its browser is discarded", self._name)
                 raise PageLost from None
         if reply.ok and reply.page is not None:
-            return page_of(reply.page)
+            return page_of(reply.page, tuple(dict.fromkeys(reply.blocked)))
         match reply.error:
             case "timeout":
                 raise PageTimedOut
-            case "unreachable" | "refused":
-                raise PageFailed(UNREACHABLE)
-            case "no_element":
-                raise PageFailed("That element isn't on the page any more: read_page again.")
+            case "refused":
+                acted = request.get("op") in ("click", "fill", "select")
+                raise PageFailed(ACT_REFUSED if acted else UNREACHABLE)
+            case str(error) if error in _WORDS:
+                raise PageFailed(_WORDS[error])
             case _:
                 raise PageFailed(FAILED)
 
     async def goto(self, url: str, *, timeout: float) -> Page:
-        return await self.call({"op": "goto", "url": url, "timeout_ms": int(timeout * 1000)})
+        return await self.call({"op": "goto", "url": url, "timeout_ms": _ms(timeout)})
 
     async def snapshot(self) -> Page:
         return await self.call({"op": "snapshot"})
+
+    async def click(self, n: int, *, timeout: float) -> Page:
+        return await self.call({"op": "click", "n": n, "timeout_ms": _ms(timeout)})
+
+    async def fill(self, n: int, text: str, *, timeout: float) -> Page:
+        return await self.call({"op": "fill", "n": n, "text": text, "timeout_ms": _ms(timeout)})
+
+    async def select(self, n: int, option: str, *, timeout: float) -> Page:
+        request = {"op": "select", "n": n, "option": option, "timeout_ms": _ms(timeout)}
+        return await self.call(request)
 
     async def close(self) -> None:
         self._forget(self)

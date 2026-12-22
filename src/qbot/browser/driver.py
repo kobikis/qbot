@@ -12,14 +12,15 @@ site's own words (`qbot.browser.snapshot`).
 """
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 @dataclass(frozen=True)
 class Node:
     """One thing on the page as its accessibility tree names it: a `role` ("heading", "link",
     "textbox", "text"…), its `name` (or text), how deep it sits, and for an element the agent may
-    act on, its number `n` in this snapshot. A link has its `href`; a field its `value`; a
+    act on, its number `n` in this snapshot. A link has its `href`; a field its `value`, and its
+    `kind` when it takes something other than any text ("date", "number", "password"…); a
     combobox (a select) its `options`."""
 
     role: str
@@ -29,15 +30,23 @@ class Node:
     href: str | None = None
     value: str | None = None
     options: tuple[str, ...] = ()
+    kind: str | None = None
+
+
+# What a page tried during a call that the Browser didn't let it do.
+type Blocked = Literal["download", "form", "popup", "upload"]
 
 
 @dataclass(frozen=True)
 class Page:
-    """The page as it is after a call: where it is (after any redirect), its title, its nodes."""
+    """The page as it is after a call: where it is (after any redirect), its title, its nodes,
+    and what it tried during the call and didn't get (`blocked`: a form posted, a download, a
+    pop-up, a file chooser)."""
 
     url: str
     title: str
     nodes: tuple[Node, ...]
+    blocked: tuple[Blocked, ...] = ()
 
 
 class PageTimedOut(Exception):
@@ -66,6 +75,19 @@ class BrowserSession(Protocol):
 
     async def snapshot(self) -> Page:
         """The tab's page as it is now, freshly numbered."""
+        ...
+
+    async def click(self, n: int, *, timeout: float) -> Page:
+        """Clicks the element numbered `n` in the last snapshot; waits at most `timeout` for a
+        page it opens to load."""
+        ...
+
+    async def fill(self, n: int, text: str, *, timeout: float) -> Page:
+        """Types `text` into the field numbered `n`, in place of what it held."""
+        ...
+
+    async def select(self, n: int, option: str, *, timeout: float) -> Page:
+        """Picks `option` (by its words) in the select numbered `n`."""
         ...
 
     async def close(self) -> None:

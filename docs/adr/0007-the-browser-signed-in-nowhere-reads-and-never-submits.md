@@ -57,3 +57,30 @@ profile. No env, no mount, no published port. Chromium runs without its own inne
 - **Closing.** Every Browser tool shares one line under the answer when the gateway closes them
   after a private read (`Outbound.closed_line`): "Skipped the Browser: closed after a private
   read. Start a new Conversation to use the Browser."
+
+## Amendment (qbot#60): working a search form, still never submitting
+
+`click(n)`, `fill(n, text)` and `select(n, option)` act on what the Task's last snapshot
+numbered, and each answers with the page as it then is.
+
+- **Checked against the last snapshot first**, in the app: a number it doesn't have, `fill` on
+  anything but a text field, `select` on anything but a select or with an option it doesn't
+  list, are refused in words, and the browser is never asked. A file input and a password field
+  are refused outright (the Browser never uploads and is signed in nowhere). A click on a link
+  to an address `open_page` would refuse (`http:`, the LAN) is refused the same way; a
+  `javascript:` link runs the page's own script, like a button.
+- **Never submits.** A form that would be posted is stopped in the page before it goes (a guard
+  that runs before the page's own scripts, on the submit event and `form.submit()`), and any
+  navigation that isn't a GET is still aborted by the browser itself. A GET form (a search)
+  goes, so a results page carries the search in its address: that is the deep link the Owner
+  gets. Requests a page's scripts make (`fetch`, often a POST to a search API) are not stopped:
+  the Browser holds nothing of the Owner's to send, and blocking them would break most search
+  pages. A posted form, a download, a pop-up or a file chooser gets nothing, and the answer says
+  the page tried (`Page.blocked`), so the model gives the Owner the link instead.
+- **One tab.** A link or form meant for a new window opens in the Task's tab; `window.open`
+  gives nothing; any other page is closed.
+- **Caps:** 30 page actions a Task, opens and reads included, counted in the database
+  (`browser_steps`) before each reaches the browser, so they hold across the Task's runs and a
+  restart, and forgotten when it ends. Reading on in the last snapshot (`read_page` with an
+  offset) asks the browser nothing and isn't counted. `fill` takes at most 500 characters.
+  A field that takes something other than any text is shown with its kind (`textbox (date)`).

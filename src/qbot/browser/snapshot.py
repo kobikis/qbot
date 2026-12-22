@@ -11,7 +11,7 @@ say whose words they are.
 import unicodedata
 from dataclasses import dataclass
 
-from qbot.browser.driver import Node, Page
+from qbot.browser.driver import Blocked, Node, Page
 
 SNAPSHOT_CHARS = 15_000
 MAX_NAME = 300
@@ -47,6 +47,8 @@ def node_line(node: Node) -> str:
         parts.append(name)
     else:
         parts.append(one_line(node.role, 30) or "element")
+        if node.kind is not None:
+            parts.append(f"({one_line(node.kind, 20)})")
         if name:
             parts.append(f'"{name}"')
     if node.value is not None:
@@ -86,9 +88,20 @@ def window(text: str, offset: int = 0, limit: int = SNAPSHOT_CHARS) -> Window:
     return Window(text=text[start:end], start=start, end=end, total=len(text))
 
 
+BLOCKED: dict[Blocked, str] = {
+    "form": (
+        "The page tried to submit a form, and the Browser didn't let it: it never submits. Give "
+        "the Owner the link to finish there."
+    ),
+    "download": "The page tried to download a file, and the Browser didn't let it.",
+    "popup": "The page tried to open another window, and the Browser kept to its one tab.",
+    "upload": "The page asked for a file to upload, and the Browser gave it none.",
+}
+
+
 def answer(page: Page, text: str, offset: int = 0) -> str:
-    """What a Browser tool returns: where the page is, whose words follow, and one window of
-    them, saying how to read on."""
+    """What a Browser tool returns: where the page is, what it tried and didn't get, whose words
+    follow, and one window of them, saying how to read on."""
     shown = window(text, offset)
     if shown.total == 0:
         where = "The page has no text."
@@ -103,6 +116,7 @@ def answer(page: Page, text: str, offset: int = 0) -> str:
         [
             f"The Browser's page: {one_line(page.url, MAX_URL)}",
             f"Title: {one_line(page.title, MAX_TITLE)}",
+            *[BLOCKED[blocked] for blocked in page.blocked if offset == 0],
             SITE_WORDS,
             where,
             "---",

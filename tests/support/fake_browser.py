@@ -7,24 +7,34 @@ label and value, selects with their options, and the text between, numbering wha
 on. Hidden elements are left out. Each Task gets a session of its own, with its own cookies: a
 page with `<meta name="set-cookie" content="k=v">` sets one, and `{cookies}` in a page shows them.
 
+It clicks, fills and selects as the real one does: a link opens in the same tab, a GET form's
+submit button goes to its action with the fields as its query (a page reads its query as
+`{q:name}`), a posted form, a `download` link, a `data-popup` button (a script's window.open) and
+a file input get nothing (`Page.blocked`), and a date field takes 2027-01-10 only.
+
 Its calls are recorded (`calls`), so a test sees what reached the browser. `slow` pages take 60
 seconds to load (past any timeout given, so `goto` raises `PageTimedOut` at once); `hang` pages
 never answer; `lose()` stops every browser started so far, as containers that die.
 """
 
 import asyncio
+import re
 from dataclasses import dataclass, field
+from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from qbot.browser.container import UNREACHABLE
-from qbot.browser.driver import Node, Page, PageFailed, PageLost, PageTimedOut
+from qbot.browser.container import ACT_REFUSED, BAD_VALUE, NO_ELEMENT, NO_OPTION, UNREACHABLE
+from qbot.browser.driver import Blocked, Node, Page, PageFailed, PageLost, PageTimedOut
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "browser"
 SLOW_SECONDS = 60.0
 
 _TEXT_FIELDS = {"text", "search", "date", "number", "email", "tel", "url", "password", ""}
+_KINDS = {"date", "number", "email", "tel", "url", "password"}
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_QUERY = re.compile(r"\{q:([a-z]+)\}")
 _BLOCKS = {
     "p", "div", "li", "td", "th", "tr", "section", "article", "main", "header", "footer", "nav",
     "form", "ul", "ol", "table", "label", "body", "dl", "dt", "dd", "br",
@@ -50,6 +60,7 @@ class _Raw:
     options: list[str] = field(default_factory=list[str])
     picked: bool = False
     placeholder: str = ""
+    kind: str | None = None
 
 
 @dataclass
@@ -62,6 +73,7 @@ class _Field:
     name: str = ""
     id: str = ""
     form: int | None = None
+    attrs: dict[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass
@@ -112,6 +124,7 @@ class _Reader(HTMLParser):
                 name=attrs.get("name", ""),
                 id=attrs.get("id", ""),
                 form=self._form,
+                attrs=attrs,
             )
         )
 
@@ -120,8 +133,11 @@ class _Reader(HTMLParser):
         label = attrs.get("aria-label", "")
         if kind in ("submit", "button", "reset"):
             return _Raw(role="button", name=attrs.get("value", "Submit"), depth=self._depth)
-        if kind in ("file", "checkbox", "radio"):
+        if kind == "file":
             return _Raw(role=kind, name=label, depth=self._depth)
+        if kind in ("checkbox", "radio"):
+            value = "checked" if "checked" in attrs else "not checked"
+            return _Raw(role=kind, name=label, value=value, depth=self._depth)
         if kind in _TEXT_FIELDS:
             return _Raw(
                 role="searchbox" if kind == "search" else "textbox",
@@ -129,6 +145,7 @@ class _Reader(HTMLParser):
                 value=attrs.get("value", ""),
                 placeholder=attrs.get("placeholder", ""),
                 depth=self._depth,
+                kind=kind if kind in _KINDS else None,
             )
         return None
 
@@ -225,7 +242,8 @@ class _Reader(HTMLParser):
             self._option.append(data)
             return
         if self._label_for is not None:
-            self._label_text.append(data)
+            self._label_text.append(data)  # Its field's name, read out there: not twice.
+            return
         self._text.append(data)
 
     def close(self) -> None:
@@ -259,10 +277,10 @@ class FakeSession:
         if self.closed or self.dead:
             raise PageLost
 
-    def _page(self) -> Page:
+    def _page(self, blocked: tuple[Blocked, ...] = ()) -> Page:
         reader = self.tab.reader
         if reader is None:
-            return Page(url=self.tab.url, title="", nodes=())
+            return Page(url=self.tab.url, title="", nodes=(), blocked=blocked)
         numbers = {f.node: i + 1 for i, f in enumerate(reader.fields)}
         nodes: list[Node] = []
         for index, raw in enumerate(reader.nodes):
@@ -277,9 +295,11 @@ class FakeSession:
                     href=raw.href,
                     value=value,
                     options=tuple(raw.options),
+                    kind=raw.kind,
                 )
             )
-        return Page(url=self.tab.url, title=" ".join(reader.title.split()), nodes=tuple(nodes))
+        title = " ".join(reader.title.split())
+        return Page(url=self.tab.url, title=title, nodes=tuple(nodes), blocked=blocked)
 
     async def _load(self, url: str, timeout: float) -> Page:
         self.browser.timeouts.append(timeout)
@@ -291,6 +311,8 @@ class FakeSession:
         if html is None:
             raise PageFailed(UNREACHABLE)
         cookies = "; ".join(f"{k}={v}" for k, v in sorted(self.tab.cookies.items())) or "none"
+        query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        html = _QUERY.sub(lambda m: escape(query.get(m.group(1), "")), html)
         reader = _Reader(url)
         reader.feed(html.replace("{cookies}", cookies))
         reader.close()
@@ -308,6 +330,85 @@ class FakeSession:
     async def snapshot(self) -> Page:
         self._alive()
         self.browser.calls.append((self.task_id, "snapshot", self.tab.url))
+        return self._page()
+
+    def _field(self, n: int) -> _Field:
+        reader = self.tab.reader
+        if reader is None or not 0 < n <= len(reader.fields):
+            raise PageFailed(NO_ELEMENT)
+        return reader.fields[n - 1]
+
+    def _value(self, n: int) -> str:
+        reader = self.tab.reader
+        assert reader is not None
+        raw = reader.nodes[reader.fields[n - 1].node]
+        return self.tab.values.get(n, raw.value or "")
+
+    def _submitted(self, form: int) -> str:
+        """The address a GET form goes to, carrying its fields."""
+        reader = self.tab.reader
+        assert reader is not None
+        pairs = [
+            (f.name, self._value(i + 1))
+            for i, f in enumerate(reader.fields)
+            if f.form == form and f.name and f.tag in ("input", "select", "textarea")
+            and f.kind not in ("submit", "button", "reset", "file")
+        ]  # fmt: skip
+        return reader.forms[form].action.split("?")[0] + "?" + urlencode(pairs)
+
+    async def click(self, n: int, *, timeout: float) -> Page:
+        self._alive()
+        self.browser.calls.append((self.task_id, "click", str(n)))
+        found = self._field(n)
+        reader = self.tab.reader
+        assert reader is not None
+        raw = reader.nodes[found.node]
+        if found.kind == "file":
+            raise PageFailed(ACT_REFUSED)
+        if "data-popup" in found.attrs:
+            return self._page(blocked=("popup",))  # Its script's window.open gave nothing.
+        if found.tag == "a" and raw.href is not None:
+            if "download" in found.attrs:
+                return self._page(blocked=("download",))
+            if not raw.href.startswith("https://"):
+                raise PageFailed(ACT_REFUSED)
+            return await self._load(raw.href, timeout)  # In this tab, whatever its target.
+        if found.kind in ("checkbox", "radio"):
+            self.tab.values[n] = "not checked" if self._value(n) == "checked" else "checked"
+            return self._page()
+        submits = found.tag == "button" and found.kind == "submit"
+        submits = submits or (found.tag == "input" and found.kind == "submit")
+        if submits and found.form is not None:
+            if reader.forms[found.form].method != "get":
+                return self._page(blocked=("form",))  # The Browser never submits.
+            return await self._load(self._submitted(found.form), timeout)
+        return self._page()
+
+    async def fill(self, n: int, text: str, *, timeout: float) -> Page:
+        self._alive()
+        self.browser.calls.append((self.task_id, "fill", f"{n} {text}"))
+        found = self._field(n)
+        text_field = found.tag == "textarea" or (
+            found.tag == "input" and found.kind in _TEXT_FIELDS
+        )
+        if not text_field:
+            raise PageFailed(ACT_REFUSED)
+        if found.kind == "date" and not _DATE.match(text):
+            raise PageFailed(BAD_VALUE)
+        self.tab.values[n] = text
+        return self._page()
+
+    async def select(self, n: int, option: str, *, timeout: float) -> Page:
+        self._alive()
+        self.browser.calls.append((self.task_id, "select", f"{n} {option}"))
+        found = self._field(n)
+        reader = self.tab.reader
+        assert reader is not None
+        if found.tag != "select":
+            raise PageFailed(ACT_REFUSED)
+        if option not in reader.nodes[found.node].options:
+            raise PageFailed(NO_OPTION)
+        self.tab.values[n] = option
         return self._page()
 
     async def close(self) -> None:
@@ -335,6 +436,8 @@ class FakeBrowser:
 
     def html(self, url: str) -> str | None:
         found = self.pages.get(url)
+        if found is None and "?" in url:
+            found = self.pages.get(url.split("?")[0])  # A page that reads its query.
         if found is None and url in self.slow:
             return "<title>Slow</title><p>At last.</p>"
         if found is not None and found.endswith(".html") and "<" not in found:
