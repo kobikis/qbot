@@ -519,6 +519,20 @@ class TestProposedSchedulesAndWatches:
         proposal = self._proposal(proposer)
         assert PROPOSED_AFTER not in proposal.text
 
+    def test_a_watch_from_an_external_task_says_so_and_answers_here(self, proposer: Phone) -> None:
+        words = "watch mail from:dana@x.com then summarise it  and tell me"
+        proposer.telegram.message(OWNER, f"{AFTER_READING} {words}")
+
+        proposal = self._proposal(proposer)
+        assert proposal.text.startswith("Watch: mail from:dana@x.com, then ask qbot: summarise")
+        assert f"\n\n{PROPOSED_AFTER}\n" in proposal.text
+        assert f"\n{words}\n" in proposal.text
+        assert "It answers on Telegram." in proposal.text
+        proposer.telegram.press(OWNER, proposal.message_id, proposal.data("Approve"))
+        eventually(lambda: proposer.client.get("/api/watches").json()["watches"])
+        [watch] = proposer.client.get("/api/watches").json()["watches"]
+        assert watch["madeIn"] == "telegram"
+
     def test_approved_here_its_runs_answer_here(self, proposer: Phone) -> None:
         proposer.telegram.message(OWNER, f"{PROPOSE} schedule every day at 9 summarise my mail")
         proposal = self._proposal(proposer)

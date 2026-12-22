@@ -2,9 +2,10 @@
 watch-view.ts, #262): made from the Owner's chat words, approved in the Inbox, checked on the
 app's timer, paused, resumed and deleted.
 
-- Only the Owner's words make a watch (a chat command): nothing the agent says or reads does.
-  It waits for the Owner's approval in the Inbox (an app-made Proposal, `inbox_kinds.py`) and is
-  never checked before.
+- Only the Owner's words make a watch: their chat command, which waits for their approval in the
+  Inbox (an app-made Proposal, `inbox_kinds.py`), or qbot's Proposal in those same words
+  (`propose_watch`, `gateway_tools.py`, qbot#59), made only once the Owner approves it. Nothing
+  else the agent says or reads makes one, and none is checked before it is approved.
 - The first check after approving or resuming only records what's already there; after that each
   new item fires once (`watch_seen` keeps the newest 500 a watch).
 - A firing is a Task in a Conversation of its own: "tell me" is qbot's notice, written with no
@@ -43,6 +44,7 @@ from qbot.watches.rules import (
     describe_then,
     fired_text,
     task_text,
+    watch_key,
 )
 
 MAX_WATCHES = 20
@@ -155,6 +157,15 @@ def all_watches(db: sqlite3.Connection) -> list[Watch]:
     return [_watch(r) for r in db.execute("SELECT * FROM watches ORDER BY number").fetchall()]
 
 
+def key_of(watch: Watch) -> str:
+    return watch_key(watch.source, watch.then)
+
+
+def same_as(db: sqlite3.Connection, key: str) -> Watch | None:
+    """The watch (waiting, active or paused) that is the same as `key` (`watch_key`)."""
+    return next((w for w in all_watches(db) if key_of(w) == key), None)
+
+
 def find(db: sqlite3.Connection, number: int) -> Watch | None:
     row = db.execute("SELECT * FROM watches WHERE number = ?", (number,)).fetchone()
     return None if row is None else _watch(row)
@@ -180,6 +191,47 @@ def create(
 ) -> Watch:
     """A watch the Owner asked for in chat: it waits for their approval in the Inbox. Raises
     `WatchRefused` when there are 20 already."""
+    watch = _insert(db, now, parsed, made_in=made_in, thread=thread)
+    number = watch.number
+    from qbot.watches.inbox_kinds import WATCH_KIND
+
+    inbox.open_app_proposal(
+        db,
+        WATCH_KIND,
+        ref=str(number),
+        title=f"Watch #{number}: {watch.name}",
+        detail=proposal_detail(watch),
+        see=inbox.SeeAlso(label=f"See watch #{number} on the Watches page", path=PAGE),
+        now=timestamp(now),
+    )
+    return watch
+
+
+def create_approved(
+    db: sqlite3.Connection,
+    now: datetime,
+    parsed: ParsedWatch,
+    *,
+    made_in: Surface,
+    thread: str | None = None,
+) -> Watch:
+    """A watch qbot proposed in the Owner's words (`propose_watch`, qbot#59), which the Owner
+    approved in the Inbox: made as the Owner's own is once approved, Active from its next check,
+    which only records what's already there. Raises `WatchRefused` when there are 20 already."""
+    watch = _insert(db, now, parsed, made_in=made_in, thread=thread)
+    _restart(db, watch.number, now)
+    return get(db, watch.number)
+
+
+def _insert(
+    db: sqlite3.Connection,
+    now: datetime,
+    parsed: ParsedWatch,
+    *,
+    made_in: Surface,
+    thread: str | None,
+) -> Watch:
+    """A new watch, waiting; refused when there are 20 already."""
     (count,) = db.execute("SELECT COUNT(*) FROM watches").fetchone()
     if count >= MAX_WATCHES:
         raise WatchRefused(FULL)
@@ -195,19 +247,7 @@ def create(
             timestamp(now),
         ),
     ).lastrowid
-    watch = get(db, number or 0)
-    from qbot.watches.inbox_kinds import WATCH_KIND
-
-    inbox.open_app_proposal(
-        db,
-        WATCH_KIND,
-        ref=str(number),
-        title=f"Watch #{number}: {watch.name}",
-        detail=proposal_detail(watch),
-        see=inbox.SeeAlso(label=f"See watch #{number} on the Watches page", path=PAGE),
-        now=timestamp(now),
-    )
-    return watch
+    return get(db, number or 0)
 
 
 def import_paused(
@@ -239,8 +279,7 @@ def proposal_detail(watch: Watch) -> str:
             f"Looks at {describe_source(watch.source)}",
             f"Then: {describe_then(watch.then)}",
             f"Asked for in {SURFACE_NAMES[watch.made_in]}. It's never checked until you approve, "
-            "and its first check only records what's already there; nothing qbot reads can make "
-            "a watch.",
+            "and its first check only records what's already there.",
         ]
     )
 

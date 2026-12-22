@@ -372,6 +372,15 @@ class TestProposedSchedulesAndWatches:
         )
         assert "It answers on Slack." in proposal.words
 
+    def test_a_watch_from_an_external_task_says_so(self, rule_app: SlackApp) -> None:
+        words = "watch mail from:dana@x.com then summarise it and tell me"
+        rule_app.send(dm(f"{AFTER_READING} {words}", "5.0"))
+
+        proposal = rule_app.message("Watch: mail from:dana@x.com")
+        assert f"\n{PROPOSED_AFTER}\n" in proposal.words
+        assert f"\n{words}\n" in proposal.words
+        assert "Then: ask qbot: summarise it and tell me" in proposal.words
+
     def test_one_from_a_task_that_read_nothing_external_doesnt(self, rule_app: SlackApp) -> None:
         rule_app.send(dm(f"{PROPOSE} schedule every day at 9 summarise my mail", "5.0"))
 
