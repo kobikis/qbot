@@ -44,8 +44,9 @@ Owner's own is made once approved, answering where the proposing Task answers
 (`qbot.surfaces.places.task_thread`). Words like "tomorrow" mean what they meant when it was
 proposed.
 
-A proposal from a Task that read external content (`task_external_reads`) is shown, not refused:
-its detail starts with "Proposed after reading external content" on every Surface.
+A proposal from a Task that read external content (`task_external_reads`), or whose Conversation
+did (its thread holds those words), is shown, not refused: its detail starts with "Proposed after
+reading external content" on every Surface. The words are shown on one line, as they were read.
 
 No repeats (qbot#62, `qbot.inbox.repeats`), since the morning digest sees the same flight every
 day: one identical to a Proposal already waiting isn't opened again (the agent is told it waits);
