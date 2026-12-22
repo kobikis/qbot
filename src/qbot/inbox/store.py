@@ -636,3 +636,9 @@ def take_approval(
 def give_back_approval(db: sqlite3.Connection, proposal_id: str) -> None:
     """For the gateway, when an approved call that was taken failed: it may run again."""
     db.execute("UPDATE proposals SET ran_at = NULL WHERE id = ?", (proposal_id,))
+
+
+def proposed_at(db: sqlite3.Connection, proposal_id: str) -> str | None:
+    """When a Proposal of a Task was opened: what words like "tomorrow" in it meant then."""
+    row = db.execute("SELECT created_at FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    return None if row is None else row["created_at"]

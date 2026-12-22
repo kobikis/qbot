@@ -73,3 +73,22 @@ def remember_thread(
         "conversation_id = excluded.conversation_id, updated_at = excluded.updated_at",
         (surface, key, conversation_id, timestamp(now)),
     )
+
+
+def task_thread(db: sqlite3.Connection, task_id: str) -> str | None:
+    """Where the Task answers besides the web, as a Schedule keeps it (`schedule_thread`): a run
+    of a Schedule where that Schedule answers, a Task asked on Telegram in that chat, one asked on
+    Slack in the thread it was asked in; None for the web only. A Schedule or Watch qbot proposed
+    in a Task answers there once approved, as the Owner's own asked for there would."""
+    run = db.execute(
+        "SELECT s.thread FROM schedule_runs r JOIN schedules s ON s.number = r.schedule "
+        "WHERE r.task_id = ? AND (s.thread_since IS NULL OR r.at > s.thread_since)",
+        (task_id,),
+    ).fetchone()
+    if run is not None:
+        return run["thread"]
+    chat = db.execute("SELECT chat_id FROM telegram_tasks WHERE task_id = ?", (task_id,)).fetchone()
+    if chat is not None:
+        return schedule_thread("telegram", str(chat["chat_id"]))
+    slack = place_of(db, "slack", task_id)
+    return None if slack is None else schedule_thread("slack", slack)

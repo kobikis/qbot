@@ -13,8 +13,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import support.approval_area
-from qbot.gateway.tools import discover_tools
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
+from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
 from qbot.telegram.service import OWNER_SECRET, TOKEN_SECRET
@@ -28,6 +29,7 @@ from support.fake_telegram import GROUP, OWNER, STRANGER, TOKEN, FakeFile, FakeT
 from support.fakes import MemorySecretStore
 from support.media import JPEG, OGG, PNG
 from support.proposing_model import proposing, reply_call
+from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
 
 WORKING = "Asked qbot. It's working on it."
 
@@ -54,8 +56,10 @@ class Phone:
         model: Callable[..., Any],
         *,
         paired: bool = True,
+        tools: ToolRegistry | None = None,
     ) -> None:
         self.settings = settings
+        self.tools = tools if tools is not None else discover_tools(support.approval_area)
         self.authenticator = authenticator
         self.model = model
         self.telegram = FakeTelegram()
@@ -73,7 +77,7 @@ class Phone:
             secret_store=self.secrets,
             clock=self.clock,
             agent_runner=lambda gateway: InProcessAgentRunner(gateway, self.model),
-            gateway_tools=discover_tools(support.approval_area),
+            gateway_tools=self.tools,
             telegram_api=self.telegram,
             github_transport=self.github.transport(),
         )
@@ -481,6 +485,50 @@ class TestCommands:
         )
         eventually(lambda: len(phone.to_owner()) >= 3)
         assert phone.to_owner()[2] in (WORKING, "Done in 0s")
+
+
+class TestProposedSchedulesAndWatches:
+    @pytest.fixture
+    def proposer(
+        self, settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[Phone]:
+        monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+        opened = Phone(settings, authenticator, rule_model(), tools=rule_tools())
+        yield opened
+        opened.close()
+
+    def _proposal(self, phone: Phone) -> Sent:
+        return eventually(
+            lambda: next((m for m in phone.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
+
+    def test_one_from_a_task_that_read_external_content_says_so(self, proposer: Phone) -> None:
+        proposer.telegram.message(
+            OWNER, f"{AFTER_READING} schedule tomorrow at 5:00 remind me to check in"
+        )
+
+        proposal = self._proposal(proposer)
+        assert proposal.text.startswith(
+            f"Schedule: once, on 2026-12-20 at 05:00: remind me to check in\n\n{PROPOSED_AFTER}\n"
+        )
+        assert "It answers on Telegram." in proposal.text
+
+    def test_one_from_a_task_that_read_nothing_external_doesnt(self, proposer: Phone) -> None:
+        proposer.telegram.message(OWNER, f"{PROPOSE} schedule every day at 9 summarise my mail")
+
+        proposal = self._proposal(proposer)
+        assert PROPOSED_AFTER not in proposal.text
+
+    def test_approved_here_its_runs_answer_here(self, proposer: Phone) -> None:
+        proposer.telegram.message(OWNER, f"{PROPOSE} schedule every day at 9 summarise my mail")
+        proposal = self._proposal(proposer)
+
+        proposer.telegram.press(OWNER, proposal.message_id, proposal.data("Approve"))
+
+        eventually(lambda: proposer.client.get("/api/schedules").json()["schedules"])
+        [schedule] = proposer.client.get("/api/schedules").json()["schedules"]
+        assert schedule["status"] == "active"
+        assert schedule["answersOn"] == "telegram"
 
 
 class TestProposals:

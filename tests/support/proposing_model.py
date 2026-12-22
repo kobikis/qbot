@@ -15,12 +15,15 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
+from pydantic import Field
 
 from qbot.agent.protocol import TaskRequest
 
 
 class ProposingChatModel(BaseChatModel):
     calls: list[dict[str, Any]]
+    # Calls made first, in a step of their own (reading a page, say), before `calls`.
+    before: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
 
     @property
     @override
@@ -42,8 +45,12 @@ class ProposingChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         asked = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
-        results = [m for m in messages[asked + 1 :] if isinstance(m, ToolMessage)]
-        if not results:
+        turn = messages[asked + 1 :]
+        steps = [i for i, m in enumerate(turn) if isinstance(m, AIMessage) and m.tool_calls]
+        results = [m for m in turn[steps[-1] + 1 :] if isinstance(m, ToolMessage)] if steps else []
+        if not results and not steps:
+            message = AIMessage(content="", tool_calls=self.before or self.calls)  # pyright: ignore[reportArgumentType]
+        elif self.before and len(steps) == 1 and results:
             message = AIMessage(content="", tool_calls=self.calls)  # pyright: ignore[reportArgumentType]
         else:
             words = "; ".join(

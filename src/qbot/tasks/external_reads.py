@@ -24,3 +24,17 @@ def mark(db: sqlite3.Connection, task_id: str, source: str, now: datetime) -> No
 def has_read(db: sqlite3.Connection, task_id: str) -> bool:
     row = db.execute("SELECT 1 FROM task_external_reads WHERE task_id = ?", (task_id,)).fetchone()
     return row is not None
+
+
+PROPOSED_AFTER = (
+    "Proposed after reading external content: words from mail, a web page or another outside "
+    "source may be behind it, so check it is what you want."
+)
+"""The line a Proposal of a Schedule or Watch carries on every Surface when its Task read external
+content (qbot#52): it starts the Proposal's detail, so Telegram and Slack show it too."""
+
+
+def proposed_after(db: sqlite3.Connection, task_id: str) -> list[str]:
+    """`[PROPOSED_AFTER]` for a Task that read external content, else nothing: the lines to put
+    first in a Proposal's detail."""
+    return [PROPOSED_AFTER] if has_read(db, task_id) else []
