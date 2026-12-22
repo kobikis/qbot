@@ -85,7 +85,8 @@ fi
 "$launchctl" bootstrap "$domain" "$plist"
 
 cat <<MSG
-Installed $label. It is starting now, and starts at every login.
+Installed $label. It is starting now, and starts at every login. While it runs, the Mac stays
+awake on power (the display still turns off).
   Open:     http://localhost:3100
   Logs:     $log_file
   Restart:  make restart
