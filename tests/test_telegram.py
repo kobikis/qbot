@@ -526,7 +526,8 @@ class TestProposedSchedulesAndWatches:
         proposal = self._proposal(proposer)
         assert proposal.text.startswith("Watch: mail from:dana@x.com, then ask qbot: summarise")
         assert f"\n\n{PROPOSED_AFTER}\n" in proposal.text
-        assert f"\n{words}\n" in proposal.text
+        # Shown on one line, its spacing as the parser reads it.
+        assert f"\n{' '.join(words.split())}\n" in proposal.text
         assert "It answers on Telegram." in proposal.text
         proposer.telegram.press(OWNER, proposal.message_id, proposal.data("Approve"))
         eventually(lambda: proposer.client.get("/api/watches").json()["watches"])
