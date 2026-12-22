@@ -20,6 +20,8 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
+from support.fakes import MemorySecretStore
+from support.gateway import agent_client, make_gateway, open_task
 from support.list_scripts import list_script
 from support.media import PNG
 from support.memory_model import recall_memory_or
@@ -177,6 +179,20 @@ def test_the_owner_searches_pages_and_forgets_everything(owner: TestClient) -> N
 
     assert owner.delete("/api/memory").json() == {"forgotten": 4, "replyExamples": 0}
     assert memory(owner) == {"entries": [], "total": 0, "paused": False}
+
+
+def test_recalling_nothing_is_no_private_read(
+    settings: Settings, secret_store: MemorySecretStore
+) -> None:
+    # qbot#72: nothing of the Owner's reached the model, so nothing closes.
+    gateway = make_gateway(settings, secret_store, tools=discover_tools())
+    with agent_client(gateway, open_task(gateway)) as client:
+        answer = client.post(
+            "/tools/call", json={"name": "recall", "arguments": {"query": "toml conference"}}
+        ).json()
+
+    assert answer["content"][0]["text"] == "No earlier Task matches “toml conference”."
+    assert (answer["private_read"], answer["closed"]) == (False, [])
 
 
 def test_recall_is_a_private_read_that_only_reads_and_is_capped() -> None:

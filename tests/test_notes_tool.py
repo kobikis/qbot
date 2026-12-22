@@ -82,9 +82,18 @@ def test_the_agent_finds_the_best_notes_with_their_text_and_files(
 def test_no_match_says_so(gateway: Gateway, notes: Notes) -> None:
     notes.create("Groceries", "Milk")
 
-    [text] = _call(gateway, {"query": "dentist"}).json()["content"]
+    response = _call(gateway, {"query": "dentist"}).json()
+    [text] = response["content"]
 
     assert text["text"] == "No Notes match “dentist”."
+    # Nothing of the Owner's reached the model: no private read, nothing closes (qbot#72).
+    assert (response["private_read"], response["closed"]) == (False, [])
+
+
+def test_a_search_that_finds_a_note_is_a_private_read(gateway: Gateway, notes: Notes) -> None:
+    notes.create("Dentist", "Dr. Levi, 03-555-0100")
+
+    assert _call(gateway, {"query": "dentist"}).json()["private_read"] is True
 
 
 def test_the_limit_is_kept_and_capped_at_ten(gateway: Gateway, notes: Notes) -> None:

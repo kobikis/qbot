@@ -29,13 +29,13 @@ MAX_NOTE_TEXT = 4000
 
 DESCRIPTION = (
     "Search the Notes the Owner saved for you: their titles, text, and their Attachments' "
-    "captions and file names. Use it whenever the request may depend on something the Owner "
-    "keeps (a code, a number, a plan, a photo, a document) or a list of theirs (groceries, "
-    "packing, phone numbers: found by its name, an item, a key or a value). Search with a few "
-    "distinctive "
-    "words; Hebrew words match without their prefix letters and English plurals match their "
-    "singular. Images come back as images. Of audio and video you get only the file's name and "
-    "caption."
+    "captions and file names. Use it when the request refers to something the Owner saved (a "
+    'code, a number, a photo, a document, "my notes") or a list of theirs (groceries, packing, '
+    "phone numbers: found by its name, an item, a key or a value). Don't search them just in "
+    "case: a search that finds a Note closes the Browser and web searches for the rest of the "
+    "Task, so do any web research first. Search with a few distinctive words; Hebrew words "
+    "match without their prefix letters and English plurals match their singular. Images come "
+    "back as images. Of audio and video you get only the file's name and caption."
 )
 
 
@@ -100,13 +100,15 @@ def _search(ctx: ToolContext, args: SearchNotes) -> ToolResult:
     query = _one_line(args.query)
     notes = find(ctx.db, query, args.limit)
     if not notes:
-        return ToolResult(text=f"No Notes match “{query}”.")
+        return ToolResult(text=f"No Notes match “{query}”.", found_nothing=True)
     if any(item.by == "agent" for note in notes for item in note.items or ()):
         try:
             external_reads.mark(ctx.db, ctx.task_id, EXTERNAL_LIST, ctx.clock())
         except sqlite3.OperationalError:
             # Not marked, so not read: the model mustn't get the words unmarked.
-            return ToolResult(text="Couldn't search the Notes just now: try again.")
+            return ToolResult(
+                text="Couldn't search the Notes just now: try again.", found_nothing=True
+            )
     images = _Images(AttachmentFiles.beside(ctx.db))
     count = "1 Note matches" if len(notes) == 1 else f"{len(notes)} Notes match"
     head = (

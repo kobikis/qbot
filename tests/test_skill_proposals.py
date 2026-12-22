@@ -394,6 +394,8 @@ class TestSaveAsSkillAfterAPrivateRead:
             gateway_tools=tools,
         ) as client:
             register_owner(client, authenticator)
+            # A Note the search finds: one that found nothing would be no private read (qbot#72).
+            client.post("/api/notes", json={"title": "Dentist", "text": "Dr Cohen: 555"})
             qbot = Qbot(client, FakeClock(), Models())
             source = qbot.ask("Find the dentist's number")
             return qbot.settled(qbot.save(source["id"])["id"])
