@@ -19,6 +19,7 @@ import {
   type MemoryEntry,
   type MemoryPage,
 } from "../memory";
+import { ReplyExamples } from "../reply-examples";
 import type { SettingsSection } from "../sections";
 
 /** How long typing in the search box waits before it searches. */
@@ -30,6 +31,7 @@ type Loaded = { readonly page: MemoryPage; readonly search: string } | { readonl
  * Settings → Memory (qbot#12): what qbot remembers of its past Tasks, newest first, with search;
  * Forget one, Forget everything, and the switch that pauses new memories. A manipulated Task could
  * poison what qbot remembers, and so steer later Tasks that recall it: here the Owner sees it all.
+ * Under it, the Reply examples (qbot#61), which the same pause stops.
  */
 export function Memory() {
   const [typed, setTyped] = useState("");
@@ -122,6 +124,7 @@ export function Memory() {
           })
         }
       />
+      <ReplyExamples paused={page?.paused} />
     </div>
   );
 }

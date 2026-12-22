@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, override
 
 import httpx
@@ -22,6 +23,7 @@ from qbot.db import Database
 from qbot.gateway import private_reads
 from qbot.gateway.tools import discover_tools
 from qbot.mcp.service import McpNetwork
+from qbot.replies import examples
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
@@ -68,6 +70,10 @@ class ReadThenReply(ProposingChatModel):
         return super()._generate(messages, stop, run_manager, **kwargs)
 
 
+SHOW_EXAMPLES = "How do I rewrite your replies?"
+EXAMPLES_CALL: dict[str, Any] = {"name": "reply_examples", "args": {}, "id": "examples-1"}
+
+
 @dataclass
 class Gmail:
     client: TestClient
@@ -106,6 +112,24 @@ class Gmail:
         assert isinstance(app, FastAPI)
         return app.state.database
 
+    def send(self, text: str | None = None, *, choice: str = "approve") -> dict[str, Any]:
+        """Asks for a Reply and approves it (with the Owner's `text`), until its Task is done."""
+        task = self.ask()
+        [proposal] = self.waiting()
+        body: dict[str, Any] = {"choice": choice}
+        if text is not None:
+            body["text"] = text
+        approved = self.client.post(f"/api/inbox/{proposal['id']}/approve", json=body)
+        assert approved.status_code == 200, approved.text
+        done = self.settled(task["id"])
+        assert done["status"] == "done", done
+        return done
+
+    def examples(self) -> list[dict[str, Any]]:
+        listed = self.client.get("/api/replies/examples")
+        assert listed.status_code == 200, listed.text
+        return listed.json()["examples"]
+
     def gmail_calls(self) -> list[Call]:
         return [c for c in self.mcp.calls if c.tool in ("reply", "create_draft")]
 
@@ -143,9 +167,11 @@ def gmail(settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Call
             settings,
             agent_runner=lambda gateway: InProcessAgentRunner(
                 gateway,
-                lambda _: (
+                lambda request: (
                     model()
                     if model is not None
+                    else ProposingChatModel(calls=[EXAMPLES_CALL])
+                    if request.text == SHOW_EXAMPLES
                     else ProposingChatModel(calls=list(calls) or [reply_call()])
                 ),
             ),
@@ -363,3 +389,140 @@ def test_a_reply_tool_the_server_changed_isnt_called(gmail: Callable[..., Gmail]
     [line] = done["lines"]
     assert line.startswith(f"Couldn't send your reply to {TO}: Gmail's reply isn't available now")
     assert "was not sent" in done["answer"]
+
+
+# --- The Owner's voice (qbot#61) ---
+
+
+def test_an_edited_send_keeps_one_example(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+
+    app.send("Thursday is great. Noon?")
+
+    [example] = app.examples()
+    assert (example["to"], example["subject"]) == (TO, "Re: Lunch")
+    assert (example["draft"], example["sent"]) == (DRAFT, "Thursday is great. Noon?")
+
+
+def test_a_send_without_edits_and_a_save_as_draft_keep_none(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+
+    app.send()
+    app.send(DRAFT)
+    app.send("Maybe Thursday.", choice="second")
+
+    assert len(app.gmail_calls()) == 3
+    assert app.examples() == []
+
+
+def test_a_failed_send_keeps_none(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+    app.mcp.answers["reply"] = lambda _: {
+        "isError": True,
+        "content": [{"type": "text", "text": "No"}],
+    }
+
+    app.send("Thursday is great. Noon?")
+
+    assert app.examples() == []
+
+
+def test_the_21st_example_drops_the_oldest(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+    with app.database().connect() as db:
+        for n in range(20):
+            examples.keep(
+                db,
+                proposal_id=f"p{n}",
+                task_id=f"t{n}",
+                to=TO,
+                subject=f"Re: {n}",
+                draft=f"draft {n}",
+                sent=f"sent {n}",
+                now=datetime(2026, 12, 1, 9, n, tzinfo=UTC),
+            )
+
+    app.send("The newest.")
+
+    kept = app.examples()
+    assert len(kept) == 20
+    assert kept[0]["sent"] == "The newest."
+    assert [e["sent"] for e in kept[1:]] == [f"sent {n}" for n in range(19, 0, -1)]
+
+
+def test_while_memory_is_paused_no_example_is_kept(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+    paused = app.client.put("/api/memory/paused", json={"paused": True})
+    assert paused.status_code == 200, paused.text
+
+    app.send("Thursday is great. Noon?")
+
+    assert app.gmail_calls()[0].arguments["body"] == "Thursday is great. Noon?"
+    listed = app.client.get("/api/replies/examples").json()
+    assert listed == {"examples": [], "paused": True}
+
+
+def test_forget_removes_one_and_forgetting_all_removes_every_one(
+    gmail: Callable[..., Gmail],
+) -> None:
+    app = gmail()
+    app.send("First rewrite.")
+    app.send("Second rewrite.")
+    newest, oldest = app.examples()
+
+    forgotten = app.client.delete(f"/api/replies/examples/{newest['id']}")
+
+    assert forgotten.status_code == 204
+    assert [e["sent"] for e in app.examples()] == ["First rewrite."]
+    again = app.client.delete(f"/api/replies/examples/{newest['id']}")
+    assert again.status_code == 404
+    assert again.json()["detail"] == "That example was already forgotten."
+    everything = app.client.delete("/api/replies/examples")
+    assert everything.json() == {"forgotten": 1}
+    assert app.examples() == []
+    assert oldest["sent"] == "First rewrite."
+
+
+def test_reply_examples_returns_the_newest_first_and_is_a_private_read(
+    gmail: Callable[..., Gmail],
+) -> None:
+    app = gmail()
+    app.send("First rewrite.")
+    app.send("Second rewrite.")
+
+    task = app.ask(SHOW_EXAMPLES)
+
+    answer = task["answer"]
+    assert "The Owner's last 2 rewrites of qbot's Replies, newest first." in answer
+    assert answer.index("Second rewrite.") < answer.index("First rewrite.")
+    assert f"qbot's draft:\n{DRAFT}" in answer
+    with app.database().read() as db:
+        read = db.execute(
+            "SELECT 1 FROM task_private_reads WHERE task_id = ?", (task["id"],)
+        ).fetchone()
+    assert read is not None
+    [tool] = [t for t in discover_tools().all() if t.name == "reply_examples"]
+    assert tool.private_read is True
+
+
+def test_with_no_examples_reply_examples_says_so(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+
+    task = app.ask(SHOW_EXAMPLES)
+
+    assert "No examples yet" in task["answer"]
+
+
+def test_the_examples_reach_no_task_but_through_reply_examples(
+    gmail: Callable[..., Gmail],
+) -> None:
+    app = gmail()
+
+    done = app.send("A rewrite only reply_examples may hand back.")
+
+    # Not the Task that sent it (its answer, its lines), nor Memory, which later Tasks recall.
+    shown = [done["answer"], *done["lines"]]
+    memory = app.client.get("/api/memory").json()["entries"]
+    shown += [m["content"] for m in memory] + [m["request"] for m in memory]
+    assert all("rewrite" not in words and DRAFT not in words for words in shown)
+    assert len(app.examples()) == 1
