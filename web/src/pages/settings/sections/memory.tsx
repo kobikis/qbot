@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { chatHref } from "../../chat/conversations";
 import {
   FORGET_EVERYTHING_WORD,
+  forgottenWords,
   MEMORY_EXTERNAL_LABEL,
   MEMORY_PAGE_LIMIT,
   MEMORY_PAGE_SIZE,
@@ -39,6 +40,8 @@ export function Memory() {
   const [limit, setLimit] = useState(MEMORY_PAGE_SIZE);
   const [loaded, setLoaded] = useState<Loaded>(undefined);
   const [reloads, setReloads] = useState(0);
+  // How many Reply examples there are (ReplyExamples reads them): Forget everything forgets them too.
+  const [examples, setExamples] = useState(0);
   const reload = useCallback(() => setReloads((count) => count + 1), []);
 
   useEffect(() => {
@@ -116,15 +119,15 @@ export function Memory() {
         </>
       )}
       <ForgetEverything
-        disabled={page === undefined || (page.total === 0 && search === "")}
+        disabled={page === undefined || (page.total === 0 && search === "" && examples === 0)}
         onConfirm={() =>
           change(async () => {
-            const { forgotten } = await api<{ forgotten: number }>("/api/memory", { method: "DELETE" });
-            showToast({ kind: "success", title: forgotten === 1 ? "Forgot 1 memory" : `Forgot ${forgotten} memories` });
+            const { forgotten, replyExamples } = await api<{ forgotten: number; replyExamples: number }>("/api/memory", { method: "DELETE" });
+            showToast({ kind: "success", title: forgottenWords(forgotten, replyExamples) });
           })
         }
       />
-      <ReplyExamples paused={page?.paused} />
+      <ReplyExamples paused={page?.paused} refresh={reloads} onCount={setExamples} />
     </div>
   );
 }
@@ -256,7 +259,7 @@ function ForgetEverything({ disabled, onConfirm }: { disabled: boolean; onConfir
     <form onSubmit={(event) => void submit(event)} aria-label="Forget everything" className="flex flex-col gap-3 rounded-xl border border-failed/40 px-3.5 py-3 text-sm">
       <p className="m-0 font-medium">Forget everything?</p>
       <p id="forget-everything-description" className="m-0 text-muted-foreground">
-        qbot forgets every Task it remembers and can&apos;t recall them again. Your Facts stay. This can&apos;t be undone. Type{" "}
+        qbot forgets every Task it remembers and every Reply example, and can&apos;t recall them again. Your Facts stay. This can&apos;t be undone. Type{" "}
         <strong>{FORGET_EVERYTHING_WORD}</strong> to confirm.
       </p>
       <Label>

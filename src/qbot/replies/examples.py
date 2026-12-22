@@ -4,7 +4,7 @@ draft and what was sent, the last `KEPT` of them. It keeps none while Memory is 
 
 They are the Owner's data, and reach a Task only through the agent's `reply_examples` (a private
 read): never in Memory's entries, a Task's answer or its system prompt. Settings → Memory lists
-them and forgets one or all (`qbot.replies.routes`).
+them and forgets one or all (`qbot.replies.routes`); its Forget everything forgets them too.
 """
 
 import sqlite3

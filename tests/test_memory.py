@@ -175,7 +175,7 @@ def test_the_owner_searches_pages_and_forgets_everything(owner: TestClient) -> N
     assert memory(owner, search='"*')["total"] == 0
     assert owner.get("/api/memory", params={"limit": 101}).status_code == 422
 
-    assert owner.delete("/api/memory").json() == {"forgotten": 4}
+    assert owner.delete("/api/memory").json() == {"forgotten": 4, "replyExamples": 0}
     assert memory(owner) == {"entries": [], "total": 0, "paused": False}
 
 
