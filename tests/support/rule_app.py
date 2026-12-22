@@ -3,7 +3,7 @@
 Thursday 3 December 2026, 07:00 in Jerusalem, and a fake GitHub with a notifications token."""
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -93,7 +93,7 @@ class RuleApp:
 @contextmanager
 def rule_app(
     settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[RuleApp]:
+) -> Generator[RuleApp]:
     monkeypatch.setenv("QBOT_TIME_ZONE", TZ)
     monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
     clock = FakeClock()
