@@ -82,3 +82,21 @@ jobs:
 
       - name: Run a smoke Task in it through the gateway
         run: make agent-smoke
+
+  # The Browser's image (#57): built as `make browser-image` builds it, so a change that breaks its
+  # Dockerfile, its pins or its hashes fails here. Reading a real page in it (`make browser-smoke`)
+  # reaches the internet, so it is the Owner's, opt-in, on the Mac.
+  browser-image:
+    name: browser image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.13"
+          enable-cache: true
+
+      - name: Build the Browser's image
+        run: make browser-image

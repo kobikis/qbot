@@ -82,6 +82,19 @@ agent-image: $(PY_STAMP) ## Build the agent's image (qbot-agent), labelled with 
 agent-smoke: $(PY_STAMP) ## One Task in the built image, through the gateway, against a fake model server
 	$(UV) python tests/agent_smoke.py
 
+##@ The Browser's image (needs Docker; default tests never build or run it)
+
+BROWSER_IMAGE := qbot-browser
+
+.PHONY: browser-image
+browser-image: $(PY_STAMP) ## Build the Browser's image (qbot-browser), labelled with the hash of what it holds
+	docker build --file docker/browser.Dockerfile --tag $(BROWSER_IMAGE) \
+		--label qbot.browser-code=$$($(UV) python -m qbot.browser.container) .
+
+.PHONY: browser-smoke
+browser-smoke: $(PY_STAMP) ## Read a real public page in the built Browser image, through the app's proxy (needs agent-image too, for the relay)
+	QBOT_BROWSER_CONTAINER_TEST=1 $(UV) pytest tests/test_browser_container.py -k real_container -v
+
 ##@ Run
 
 .PHONY: dev

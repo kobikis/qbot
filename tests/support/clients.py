@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncBaseTransport
 
 from qbot.agent.fake_model import demo_model
 from qbot.app import create_app
+from qbot.browser.driver import BrowserDriver
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry
@@ -21,6 +22,7 @@ from qbot.tasks.runner import AgentRunner, InProcessAgentRunner
 from qbot.telegram.api import BotApi
 from support.authenticator import SoftAuthenticator
 from support.fake_anthropic import FakeAnthropic
+from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
 from support.fake_slack import FakeSocketMode
 from support.fake_slack import web_transport as slack_web_transport
@@ -54,6 +56,7 @@ def local_client(
     slack_transport: AsyncBaseTransport | None = None,
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
+    browser: BrowserDriver | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -77,6 +80,7 @@ def local_client(
         slack_transport=slack_transport if slack_transport is not None else slack_web_transport(),
         slack_connect=slack_connect if slack_connect is not None else FakeSocketMode().connect,
         telegram_api=telegram_api,
+        browser=browser if browser is not None else FakeBrowser(),
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

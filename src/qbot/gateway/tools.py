@@ -254,11 +254,15 @@ class Outbound:
     """Where a gateway tool's calls go when they leave qbot (ADR-0004): `name` is the Owner's
     name for it ("Slack", in "Skipped Slack (post_message): …"); `operator` who runs the server
     (`mcp_operator(url)`), or None when it is whoever the call names (a web page);
-    `may_receive_reads` when the Owner said it may receive what qbot has read."""
+    `may_receive_reads` when the Owner said it may receive what qbot has read. `closed_line`, if
+    set, is the line under the answer when a call is refused by the closing, once for all the
+    tools that share it, in place of the line naming each tool ("Skipped the Browser: …", whose
+    tools only a new Conversation opens again)."""
 
     name: str
     operator: str | None
     may_receive_reads: bool = False
+    closed_line: str | None = None
 
 
 class ToolDefinitionError(Exception):

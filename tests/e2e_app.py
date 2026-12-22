@@ -36,6 +36,10 @@ A connection at gmailmcp.googleapis.com lists a fake Gmail's tools instead (`gma
 `reply` and `create_draft`). "Draft a reply: <body>" calls `propose_reply` with that body, a Reply
 to Dana whose body the Owner edits in the Inbox before Send (web/e2e/replies.spec.ts).
 
+The Browser is a fake serving the fixture pages (tests/fixtures/browser, `support.fake_browser`)
+at `BROWSER_PAGES`' addresses. "browse: <url> | <step>…" opens the page, takes each step and
+answers with what the Browser last showed (`support.browser_model`, web/e2e/browser.spec.ts).
+
 A question with `AGENT_DOWN` in it makes the agent unable to start for `DOWN_FOR` seconds, as when
 Docker Desktop stops (qbot#6): Tasks queue, the banner shows, then the queue runs. It disturbs every
 Task meanwhile, so only `web/e2e/*.after.spec.ts` (run after every other spec) asks it.
@@ -72,8 +76,10 @@ from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.mcp.service import McpNetwork
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
+from support.browser_model import browsing_or
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
+from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
 from support.fake_mcp import GMAIL_HOST, FakeMcp, gmail_tools
 from support.fake_ollama import FakeOllama
@@ -96,7 +102,13 @@ MODEL_DELAY = 0.8
 TIMER_SECONDS = 1.0
 # "recall notes: <words>" runs the Note-recalling fake: search_notes, then what it found;
 # "recall memory: <words>" the Memory-recalling one: recall, then what it found.
-_demo = recall_memory_or(recall_or(demo_model(delay=MODEL_DELAY)))
+# "browse: <url> | …" the Browsing one: open_page, each step, then what the Browser showed.
+_demo = browsing_or(recall_memory_or(recall_or(demo_model(delay=MODEL_DELAY))))
+# What the fake Browser serves: a hotel search and its results.
+BROWSER_PAGES = {
+    "https://stays.example/": "hotel-search.html",
+    "https://stays.example/results": "hotel-results.html",
+}
 SEND = "Send a message:"
 MCP_CALL = "MCP call:"
 REPLY = "Draft a reply:"
@@ -228,6 +240,7 @@ def create_e2e_app() -> FastAPI:
         telegram_api=FakeTelegram(),
         slack_transport=slack_transport(slack=FakeSlack()),
         slack_connect=FakeSocketMode().connect,
+        browser=FakeBrowser(BROWSER_PAGES),
     )
     # Ahead of the UI, which answers every other path.
     app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))

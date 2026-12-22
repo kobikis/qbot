@@ -392,6 +392,8 @@ class Gateway:
             if private_reads.closes(tool, read):
                 to = tool.outbound.name if tool.outbound is not None else tool.name
                 line = private_reads.skipped_line(tool.name, to)
+                if tool.outbound is not None and tool.outbound.closed_line is not None:
+                    line = tool.outbound.closed_line
                 if line not in grant.answer_lines:
                     grant.add_answer_line(line)
                 raise Refused(403, private_reads.closed_words(tool.name, to))
