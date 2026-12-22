@@ -18,18 +18,21 @@ from langchain_core.language_models import BaseChatModel
 import support.approval_area
 from qbot.agent.protocol import TaskRequest
 from qbot.gateway.tools import discover_tools
+from qbot.inbox.store import EditView, ProposalView
 from qbot.settings import Settings
+from qbot.slack import render
 from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
+from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.fake_github import FakeGitHub
 from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.fakes import MemorySecretStore
-from support.proposing_model import proposing
+from support.proposing_model import proposing, reply_call
 from support.skill_model import answers, drafting_model
 
 FARES = "Check TLV–BKK fares for June"
@@ -431,6 +434,93 @@ class TestProposals:
         assert SENT == []
 
 
+@pytest.fixture
+def replying_app(
+    settings: Settings, clock: FakeClock, authenticator: SoftAuthenticator
+) -> Iterator[SlackApp]:
+    REPLIES.clear()
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, proposing(reply_call())),
+        gateway_tools=discover_tools(support.approval_area),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+    REPLIES.clear()
+
+
+class TestEditableProposals:
+    """A kind with an editable field and a second approve button (qbot#55): Slack shows the
+    agent's text as it is and both buttons; either decides it as the web Inbox would."""
+
+    def test_both_buttons_show_and_the_second_decides_it(self, replying_app: SlackApp) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        assert proposal.words == (
+            "Reply: Reply to Dana\nTo: Dana\nMessage:\nRunning late, start without me."
+        )
+        assert [b["text"]["text"] for b in proposal.buttons()] == [
+            "Send",
+            "Save as draft",
+            "Edit…",
+            "Reject",
+        ]
+
+        replying_app.press(click(proposal, "Save as draft"))
+
+        replying_app.message("qbot: Approved: Saved a draft of the reply to Dana")
+        assert [(r.choice, r.text) for r in REPLIES] == [
+            ("second", "Running late, start without me.")
+        ]
+        assert proposal.buttons() == []
+        assert proposal.words.endswith("*Approved (Save as draft)*")
+        [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
+        assert (shown["status"], shown["choice"]) == ("approved", "second")
+
+    def test_edit_opens_it_in_the_web_inbox_and_decides_nothing(
+        self, replying_app: SlackApp, settings: Settings
+    ) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        proposal_id = proposal.button("Send")["value"]
+
+        edit = proposal.button("Edit…")
+
+        assert edit["url"] == f"{settings.origin}/inbox/{proposal_id}"
+        # Slack still sends the click of a link button: it is acknowledged, and changes nothing.
+        posted = len(replying_app.slack.messages)
+        replying_app.press(click(proposal, "Edit…"))
+        assert len(replying_app.slack.messages) == posted
+        assert [b["text"]["text"] for b in proposal.buttons()][:2] == ["Send", "Save as draft"]
+        [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
+        assert shown["status"] == "waiting"
+        assert REPLIES == []
+
+    def test_one_edited_in_the_web_inbox_shows_what_ran(self, replying_app: SlackApp) -> None:
+        replying_app.send(dm("reply to Dana", "5.0"))
+        proposal = replying_app.message("Reply: Reply to Dana")
+        proposal_id = proposal.button("Send")["value"]
+
+        approved = replying_app.client.post(
+            f"/api/inbox/{proposal_id}/approve", json={"text": "Late! Go ahead."}
+        )
+        assert approved.status_code == 200, approved.text
+        replying_app.client.portal.call(replying_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
+
+        replying_app.until(lambda: proposal.buttons() == [], "the buttons to go")
+        assert "Message:\nLate! Go ahead." in proposal.words
+        assert proposal.words.endswith("*Approved (Send)*")
+        replying_app.message("qbot: Approved: Sent the reply to Dana: Late! Go ahead.")
+        replying_app.press(click_value(proposal, "proposal_second", proposal_id))
+        assert replying_app.slack.messages[-1].words.startswith(
+            "Couldn't do that: That Proposal was already approved."
+        )
+
+
 def click_value(sent: Sent, action_id: str, value: str) -> dict[str, Any]:
     return {
         "type": "block_actions",
@@ -759,3 +849,46 @@ class TestWatchesOnSlack:
             assert notice.words == "qbot: Watch 'GitHub mention': [Pay](https://x.example) from o/w"
             assert all(block["type"] == "section" for block in notice.blocks or [])
             client.portal.call(app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_a_proposal_too_long_to_show_whole_gets_no_approve_button() -> None:
+    """The Owner never approves what they couldn't read: past Slack's blocks, only a link to the
+    web Inbox, as Telegram does."""
+    lines = "\n".join("x" * 2800 for _ in range(50))
+    proposal = ProposalView(
+        id="d" * 32,
+        kind="reply",
+        kindLabel="Reply",
+        approveLabel="Send",
+        secondLabel="Save as draft",
+        edit=EditView(label="Body", agentText=lines, maxLength=200_000, ownerText=None),
+        title="Reply to Dana",
+        detail="To: Dana",
+        status="waiting",
+        createdAt="2026-12-01T10:00:00+00:00",
+        decidedAt=None,
+        taskId="t1",
+        taskText="reply to Dana",
+        conversationId=None,
+    )
+
+    text, blocks = render.proposal(proposal, "http://localhost:3100")
+
+    assert len(blocks) <= 50
+    assert text == "Waiting for your approval in qbot's Inbox: Reply: Reply to Dana"
+    [actions] = [b for b in blocks if b["type"] == "actions"]
+    assert [(b["text"]["text"], b.get("url")) for b in actions["elements"]] == [
+        ("Open in the Inbox", f"http://localhost:3100/inbox/{'d' * 32}")
+    ]
+    assert render.TOO_LONG_HERE in json.dumps(blocks)
+    # A short one keeps its buttons.
+    short = proposal.model_copy(
+        update={"edit": EditView(label="Body", agentText="Ok.", maxLength=200, ownerText=None)}
+    )
+    [short_actions] = [b for b in render.proposal(short, "")[1] if b["type"] == "actions"]
+    assert [b["text"]["text"] for b in short_actions["elements"]] == [
+        "Send",
+        "Save as draft",
+        "Edit…",
+        "Reject",
+    ]

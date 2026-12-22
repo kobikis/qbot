@@ -48,3 +48,10 @@ Skills are instructions only: the library refuses any file that would run (a scr
 ## Amendment (qbot#19): Proposals the app makes from the Owner's own words
 
 `interrupt_on` stays the only way the **agent** gets anything approved. A watch asked for in chat (`watch mail … then …`) is different: the app reads the Owner's words itself, with no model, and opens an app-made Proposal (`app_proposals`, `qbot.inbox.store.AppProposalKind`) with no Task behind it. The Inbox lists it beside the agent's; Approve or Reject calls the area's `decided` hook in the same transaction, and Telegram's buttons work on it as on any Proposal. Nothing the agent says or reads can open one: only a chat command does.
+
+## Amendment (qbot#55): the Owner may edit a Proposal before approving
+
+`interrupt_on` still offers the agent only `approve` and `reject`: deepagents' `edit` decision isn't used, so the model never sees or answers for an edit. Instead a Proposal kind may name one text field of its tool's input as editable (`Editable(field=, label=)`, a capped `str`) and offer a second approve button (`second=`):
+- the Inbox keeps the agent's arguments as proposed, and with the decision the button pressed and the Owner's text, which must pass the tool's strict input and caps when they decide (past the cap it is refused in words, and nothing is decided or run);
+- the agent resumes with a plain approve and calls the tool as it proposed it; the gateway matches that call to the approval as before, then runs the tool with the Owner's text in that field, and tells the tool which button and both texts (`ToolContext.approved`);
+- editing is the web Inbox's only (`/inbox/<id>`, a page for each Proposal). Telegram and Slack show the agent's text as it is, with both buttons.

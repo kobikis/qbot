@@ -586,6 +586,7 @@ class TaskService:
                 paused=paused,
                 tools=self._gateway.tools,
                 clock=self._clock,
+                state=self._gateway.state,
             )
             db.execute(
                 "UPDATE tasks SET paused_at = ?, lines = ? WHERE id = ?",

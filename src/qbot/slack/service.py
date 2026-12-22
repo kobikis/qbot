@@ -38,9 +38,11 @@ class SlackService:
         secret_store: SecretStore,
         web: SlackWeb,
         data_dir: Path,
+        origin: str,
         connect: Connect = connect_websocket,
     ) -> None:
         self._database = database
+        self._origin = origin
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -67,6 +69,7 @@ class SlackService:
             api=api,
             claims=self.claims,
             data_dir=self._data_dir,
+            origin=self._origin,
         )
         return self.surface
 

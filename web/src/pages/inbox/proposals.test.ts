@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ALL, kindChoices, shown, waitingSummary } from "./proposals";
+import { ALL, approval, charactersLeft, inboxHref, kindChoices, outcome, shown, waitingSummary } from "./proposals";
 import type { Proposal } from "./proposals";
 
 const proposal = (id: string, kind: string, kindLabel: string, status: Proposal["status"] = "waiting"): Proposal => ({
@@ -40,5 +40,36 @@ describe("the Inbox's summary", () => {
     expect(waitingSummary(listed)).toBe("2 waiting");
     expect(waitingSummary([proposal("1", "fact", "Fact")])).toBe("1 waiting");
     expect(waitingSummary([proposal("3", "fact", "Fact", "rejected")])).toBe("Nothing waiting");
+  });
+});
+
+describe("an editable Proposal with a second button", () => {
+  const reply: Proposal = {
+    ...proposal("r1", "reply", "Reply"),
+    approveLabel: "Send",
+    secondLabel: "Save as draft",
+    edit: { label: "Body", agentText: "On my way.", maxLength: 10, ownerText: null },
+  };
+
+  test("approving sends the button and the Owner's text; other kinds send nothing, as before", () => {
+    expect(approval(reply, "second", "Late!")).toEqual({ choice: "second", text: "Late!" });
+    expect(approval({ ...reply, edit: null }, "approve", "ignored")).toEqual({ choice: "approve" });
+    expect(approval(proposal("1", "fact", "Fact"), "approve", "")).toBeUndefined();
+  });
+
+  test("says which button decided it", () => {
+    expect(outcome({ ...reply, status: "approved", choice: "second" })).toBe("Approved (Save as draft)");
+    expect(outcome({ ...reply, status: "approved", choice: "approve" })).toBe("Approved (Send)");
+    expect(outcome({ ...reply, status: "rejected" })).toBe("Rejected");
+    expect(outcome(proposal("3", "fact", "Fact", "approved"))).toBe("Approved");
+  });
+
+  test("counts characters against the field's cap", () => {
+    expect(charactersLeft("On my way.", 10)).toEqual({ words: "10 of 10 characters", over: false });
+    expect(charactersLeft("On my way!!", 10).over).toBe(true);
+  });
+
+  test("has a page of its own", () => {
+    expect(inboxHref("r1")).toBe("/inbox/r1");
   });
 });

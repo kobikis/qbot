@@ -23,6 +23,8 @@ again until the Owner reviews it.
 - `read_on(host, tool, arguments)`: a model-free call (a Watch's check, a Schedule's skip check)
   to the first connection on `host` whose `tool` is On and reviewed, exactly as a Task's call to
   an On tool would be made; None when there's no such connection ("not connected").
+- `call_approved(host, tool, arguments)` and `approvable(host, tool)`: the same for a call the
+  Owner approved in the Inbox (a Reply's Send), where the tool may be at Ask as well as On.
 - `connections()`: what the Owner connected, for words such as "Gmail isn't connected".
 """
 
@@ -1002,16 +1004,51 @@ class McpConnections:
         first connection on `host` where it is On and reviewed, as a Task's call to an On tool
         would be. None: no such connection, so the source counts as not connected. Raises
         `McpFailure` when the call fails."""
+        return await self._model_free(host, tool, arguments, ("on",))
+
+    async def call_approved(
+        self, host: str, tool: str, arguments: dict[str, Any]
+    ) -> CallResult | None:
+        """A call the Owner approved in the Inbox (a Reply's Send, qbot#58): their approval is
+        the Ask, so `tool` may be at Ask or On, and must be reviewed. None: no such connection
+        now, or the server changed the tool since the Owner reviewed it (nothing was called).
+        Raises `McpFailure` when the call fails."""
+        return await self._model_free(host, tool, arguments, ("ask", "on"))
+
+    def approvable(self, host: str, tool: str) -> Literal["yes", "off", "not-connected"]:
+        """Whether `call_approved(host, tool, …)` would find a connection: "off" when one on
+        `host` is signed in but `tool` is Off, waits for review or isn't listed."""
+        found_host = False
         for connection in self.connections():
             if _host(connection.url) != host or not connection.signed_in:
                 continue
-            found = next((t for t in connection.tools if t.name == tool), None)
-            if (
-                found is None
-                or found.switch != "on"
-                or found.review is not None
-                or found.pinned is None
-            ):
+            found_host = True
+            if self._usable_tool(connection, tool, ("ask", "on")) is not None:
+                return "yes"
+        return "off" if found_host else "not-connected"
+
+    @staticmethod
+    def _usable_tool(
+        connection: store.Connection, tool: str, switches: tuple[Switch, ...]
+    ) -> store.Tool | None:
+        found = next((t for t in connection.tools if t.name == tool), None)
+        if (
+            found is None
+            or found.switch not in switches
+            or found.review is not None
+            or found.pinned is None
+        ):
+            return None
+        return found
+
+    async def _model_free(
+        self, host: str, tool: str, arguments: dict[str, Any], switches: tuple[Switch, ...]
+    ) -> CallResult | None:
+        for connection in self.connections():
+            if _host(connection.url) != host or not connection.signed_in:
+                continue
+            found = self._usable_tool(connection, tool, switches)
+            if found is None or found.pinned is None:
                 continue
             pinned_version = version(found.pinned)
             result, now = await self._call(connection, tool, pinned_version, arguments)

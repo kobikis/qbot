@@ -81,3 +81,14 @@ any other. There is no MCP client on the agent's side (no LangChain MCP adapter)
 - **Closing.** Every MCP tool is a private read held by its connection's operator, and marks the
   Task as having read external content; each is an outbound tool of that operator, open after
   another operator's read only if the Owner let the connection receive what qbot read.
+
+## Amendment (qbot#58): a Proposal of qbot's own may call an Ask tool
+
+A Reply (GLOSSARY) is a Proposal kind of qbot's own, not an "MCP call": once the Owner approves it,
+the app itself calls the Gmail connection's `reply` (Send) or `create_draft` (Save as draft) with
+the body the Owner left in the Inbox (`McpConnections.call_approved`). The Owner's approval is the
+Ask, so the call takes the tool at Ask or On, signed in and reviewed, checked against its pinned
+definition as every call is; an Off tool, or no Gmail connection, refuses the Reply before it
+reaches the Inbox. `read_on`, for model-free reads with no Owner in the loop, stays On only. The
+agent never calls those tools through a Reply: its `propose_reply` is a gateway tool with its own
+strict input, and what the app sends Gmail is built from that input (`qbot.replies.gmail`).

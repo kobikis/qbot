@@ -9,7 +9,7 @@ link or mention could hide in; the message's `text` (the notification) has them 
 
 from typing import Any
 
-from qbot.inbox.store import ProposalView
+from qbot.inbox.store import ProposalView, inbox_path
 from qbot.lists.items import PlainItem, in_order, item_line, list_lines
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
@@ -24,7 +24,18 @@ type Rendered = tuple[str, list[Block]]
 """A message's text (its notification and fallback) and its blocks."""
 
 PROPOSAL_APPROVE = "proposal_approve"
+PROPOSAL_SECOND = "proposal_second"
 PROPOSAL_REJECT = "proposal_reject"
+# A link button: Slack opens its URL, and the click it sends is acknowledged and ignored (it is
+# not in `ACTIONS`).
+PROPOSAL_EDIT = "proposal_edit"
+EDIT_BUTTON = "Edit…"
+OPEN_IN_INBOX = "Open in the Inbox"
+# A message holds at most 50 blocks: the heading, this many sections, and the buttons fit.
+PROPOSAL_SECTIONS = 45
+TOO_LONG_HERE = (
+    "It's too long to show here whole: read it, and approve or reject it, in qbot's Inbox."
+)
 OFFER_YES = "skill_offer_yes"
 OFFER_NO = "skill_offer_no"
 TODO_DONE = "todo_done"
@@ -42,6 +53,7 @@ TODO_ACTIONS: dict[str, Change] = {
 
 ACTIONS = (
     PROPOSAL_APPROVE,
+    PROPOSAL_SECOND,
     PROPOSAL_REJECT,
     OFFER_YES,
     OFFER_NO,
@@ -117,6 +129,11 @@ def _button(action_id: str, label: str, value: str, style: str | None = None) ->
     return button
 
 
+def _link(label: str, value: str, url: str) -> dict[str, Any]:
+    """A button that opens `url` (a page of the web UI); its click changes nothing here."""
+    return _button(PROPOSAL_EDIT, label, value) | {"url": url}
+
+
 # --- A Task's answer ---
 
 
@@ -159,25 +176,40 @@ def answer(task: TaskView) -> Rendered:
 # --- A Proposal, with Approve and Reject ---
 
 
-def proposal(view: ProposalView) -> Rendered:
+def proposal(view: ProposalView, origin: str) -> Rendered:
     """A Proposal as its own message: what would happen, in plain text, with its kind's Approve
-    word and Reject while it waits, and how it was decided after."""
+    word (and its second button's) and Reject while it waits, and how it was decided after. An
+    editable field's text shows under the detail as it is: Edit… opens the Proposal's page in
+    the web Inbox at `origin` (`Settings.origin`), where it is edited."""
     heading = f"{view.kindLabel}: {view.title}"
-    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *_plain_sections(view.detail)[:40]]
-    if view.status == "waiting":
-        text = f"Waiting for your approval: {escape(heading)}"
-        blocks.append(
+    sections = _plain_sections(view.detail)
+    edit_text = view.edit_text()
+    if view.edit is not None and edit_text is not None:
+        sections += _plain_sections(f"{view.edit.label}:\n{edit_text}")
+    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *sections[:PROPOSAL_SECTIONS]]
+    if view.status == "waiting" and len(sections) > PROPOSAL_SECTIONS:
+        # Too long to show whole: no button approves what the Owner couldn't read here.
+        blocks = [
+            *blocks[:PROPOSAL_SECTIONS],
+            _plain(TOO_LONG_HERE),
             {
                 "type": "actions",
                 "block_id": f"proposal:{view.id}",
-                "elements": [
-                    _button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary"),
-                    _button(PROPOSAL_REJECT, "Reject", view.id),
-                ],
-            }
-        )
+                "elements": [_link(OPEN_IN_INBOX, view.id, f"{origin}{inbox_path(view.id)}")],
+            },
+        ]
+        return f"Waiting for your approval in qbot's Inbox: {escape(heading)}", blocks
+    if view.status == "waiting":
+        text = f"Waiting for your approval: {escape(heading)}"
+        buttons = [_button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary")]
+        if view.secondLabel is not None:
+            buttons.append(_button(PROPOSAL_SECOND, view.secondLabel, view.id))
+        if view.edit is not None:
+            buttons.append(_link(EDIT_BUTTON, view.id, f"{origin}{inbox_path(view.id)}"))
+        buttons.append(_button(PROPOSAL_REJECT, "Reject", view.id))
+        blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
         return text, blocks
-    outcome = "Approved" if view.status == "approved" else "Rejected"
+    outcome = view.outcome()
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*{outcome}*"}]})
     return f"{outcome}: {escape(heading)}", blocks
 

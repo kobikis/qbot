@@ -3,7 +3,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from qbot.inbox.store import ProposalView
+from qbot.inbox.store import EditView, ProposalView
 from qbot.lists.items import EntryItem, PlainItem
 from qbot.notes.store import Note
 from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
@@ -147,6 +147,44 @@ class TestOneMessageWhole:
         assert no_buttons is None
         assert short == "Skill: Add the Skill trip-planner\n\nShort."
         assert buttons == [[("Save skill", f"pa:{'c' * 32}"), ("Reject", f"pr:{'c' * 32}")]]
+
+    def test_an_editable_proposal_shows_its_text_and_both_approve_buttons(self) -> None:
+        proposal = ProposalView(
+            id="d" * 32,
+            kind="demo_reply",
+            kindLabel="Reply",
+            approveLabel="Send",
+            secondLabel="Save as draft",
+            edit=EditView(label="Message", agentText="On my way.", maxLength=200, ownerText=None),
+            title="Reply to Dana",
+            detail="To: Dana",
+            status="waiting",
+            createdAt="2026-12-01T10:00:00+00:00",
+            decidedAt=None,
+            taskId="t1",
+            taskText="reply to Dana",
+            conversationId=None,
+        )
+
+        text, buttons = words.proposal(proposal)
+        decided = words.proposal_decided(
+            proposal.model_copy(update={"status": "approved", "choice": "second"})
+        )
+
+        assert text == "Reply: Reply to Dana\n\nTo: Dana\n\nMessage:\nOn my way."
+        assert buttons == [
+            [("Send", f"pa:{'d' * 32}"), ("Save as draft", f"ps:{'d' * 32}")],
+            [("Edit…", f"pe:{'d' * 32}"), ("Reject", f"pr:{'d' * 32}")],
+        ]
+        assert words.edit_press(f"pe:{'d' * 32}") == "d" * 32
+        assert words.proposal_press(f"pe:{'d' * 32}") is None
+        assert decided == "Reply: Reply to Dana\nApproved (Save as draft)."
+        assert words.proposal_press(f"ps:{'d' * 32}") == words.ProposalPress(
+            approve=True, choice="second", proposal_id="d" * 32
+        )
+        assert words.proposal_press(f"pr:{'d' * 32}") == words.ProposalPress(
+            approve=False, choice="approve", proposal_id="d" * 32
+        )
 
     def test_the_bot_api_client_cuts_anything_still_too_long(self) -> None:
         assert len(fitted("y" * 5000)) == MAX_MESSAGE_LENGTH

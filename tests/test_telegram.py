@@ -19,6 +19,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
 from qbot.telegram.service import OWNER_SECRET, TOKEN_SECRET
 from support.agents import TalkingModels
+from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
@@ -26,7 +27,7 @@ from support.fake_github import FakeGitHub
 from support.fake_telegram import GROUP, OWNER, STRANGER, TOKEN, FakeFile, FakeTelegram, Sent
 from support.fakes import MemorySecretStore
 from support.media import JPEG, OGG, PNG
-from support.proposing_model import proposing
+from support.proposing_model import proposing, reply_call
 
 WORKING = "Asked qbot. It's working on it."
 
@@ -528,6 +529,90 @@ class TestProposals:
         )
         assert decided.text.endswith("\nRejected.")
         assert decided.buttons is None
+
+
+class TestEditableProposals:
+    """A kind with an editable field and a second approve button (qbot#55): Telegram shows the
+    agent's text as it is and both buttons; either decides it as the web Inbox would."""
+
+    @pytest.fixture
+    def replier(self, settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Phone]:
+        REPLIES.clear()
+        opened = Phone(settings, authenticator, proposing(reply_call()))
+        yield opened
+        opened.close()
+        REPLIES.clear()
+
+    def _proposal(self, phone: Phone) -> Sent:
+        phone.telegram.message(OWNER, "Reply to Dana")
+        return eventually(
+            lambda: next((m for m in phone.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
+
+    def _now(self, phone: Phone, proposal: Sent) -> Sent:
+        return next(
+            m for m in phone.telegram.messages(OWNER["id"]) if m.message_id == proposal.message_id
+        )
+
+    def test_both_buttons_show_and_the_second_decides_it(self, replier: Phone) -> None:
+        proposal = self._proposal(replier)
+        assert proposal.text == (
+            "Reply: Reply to Dana\n\nTo: Dana\n\nMessage:\nRunning late, start without me."
+        )
+        assert [[b["text"] for b in row] for row in proposal.buttons or []] == [
+            ["Send", "Save as draft"],
+            ["Edit…", "Reject"],
+        ]
+
+        press = replier.telegram.press(OWNER, proposal.message_id, proposal.data("Save as draft"))
+
+        eventually(lambda: replier.telegram.answers() == [(press, "Approved.")])
+        eventually(lambda: [r.choice for r in REPLIES] == ["second"])
+        assert REPLIES[0].text == "Running late, start without me."
+        decided = self._now(replier, proposal)
+        assert decided.text.endswith("\nApproved (Save as draft).")
+        assert decided.buttons is None
+        # The web Inbox shows it decided, with the button pressed.
+        [shown] = replier.client.get("/api/inbox").json()["proposals"]
+        assert (shown["status"], shown["choice"]) == ("approved", "second")
+
+    def test_edit_answers_with_the_link_to_it_in_the_web_inbox(
+        self, replier: Phone, settings: Settings
+    ) -> None:
+        proposal = self._proposal(replier)
+        [waiting] = replier.client.get("/api/inbox").json()["proposals"]
+
+        press = replier.telegram.press(OWNER, proposal.message_id, proposal.data("Edit…"))
+
+        eventually(lambda: replier.telegram.answers() == [(press, "Its link is below.")])
+        link = eventually(
+            lambda: next(
+                (m for m in replier.telegram.messages(OWNER["id"]) if "/inbox/" in m.text), None
+            )
+        )
+        assert link.text == (
+            "Edit it in qbot's Inbox, then choose there (on the Mac qbot runs on):\n"
+            f"{settings.origin}/inbox/{waiting['id']}"
+        )
+        # Nothing was decided: it still waits, here and in the web Inbox.
+        assert self._now(replier, proposal).buttons is not None
+        assert replier.client.get("/api/inbox").json()["proposals"][0]["status"] == "waiting"
+        assert REPLIES == []
+
+    def test_one_decided_in_the_web_inbox_shows_decided_here(self, replier: Phone) -> None:
+        proposal = self._proposal(replier)
+        waiting = replier.client.get("/api/inbox").json()["proposals"][0]
+
+        approved = replier.client.post(
+            f"/api/inbox/{waiting['id']}/approve", json={"text": "Late! Go ahead."}
+        )
+        assert approved.status_code == 200, approved.text
+        replier.sweep()
+
+        decided = self._now(replier, proposal)
+        assert decided.text.endswith("\nApproved (Send).")
+        assert decided.buttons is None
+        eventually(lambda: [r.text for r in REPLIES] == ["Late! Go ahead."])
 
 
 class TestFittingOneMessage:

@@ -114,8 +114,11 @@ class SlackSurface:
         api: SlackApi,
         claims: OneTimeCode,
         data_dir: Path,
+        origin: str,
     ) -> None:
         self._database = database
+        # Where the web UI is (`Settings.origin`), for Edit…'s link to a Proposal's page.
+        self._origin = origin
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -361,7 +364,7 @@ class SlackSurface:
                     )
             return _message_id(posted)
         rendered = (
-            render.proposal(item.proposal)
+            render.proposal(item.proposal, self._origin)
             if isinstance(item, ProposalOut)
             else (render.offer(item.offer))
         )
@@ -442,13 +445,14 @@ class SlackSurface:
     async def _click(
         self, action_id: str, value: str, where: Where, clicked: Posted | None
     ) -> None:
-        if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_REJECT):
+        if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_SECOND, render.PROPOSAL_REJECT):
             await actions.decide_proposal(
                 self._database,
                 self._tasks,
                 self._clock,
                 value,
-                approve=action_id == render.PROPOSAL_APPROVE,
+                approve=action_id != render.PROPOSAL_REJECT,
+                choice="second" if action_id == render.PROPOSAL_SECOND else "approve",
             )
             await self.deliver()
             return

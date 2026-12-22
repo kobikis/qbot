@@ -4,7 +4,8 @@ real one (CLAUDE.md: default tests use fakes only).
 One `FakeMcp` serves every host name it is reached at (from the Host header, or the first path
 segment under `/fake-mcp/` when a browser comes to its consent page in e2e):
 - `POST /mcp`: MCP's Streamable HTTP, JSON or (`sse=True`) SSE answers: `initialize`,
-  `notifications/initialized`, `tools/list` (`tools`, changeable at any time), `tools/call`
+  `notifications/initialized`, `tools/list` (`tools`, changeable at any time, or a host's own in
+  `host_tools`), `tools/call`
   (recorded in `calls`, answered "<tool> got <arguments>", or by `answers[tool](arguments)`: the
   call's whole result, e.g. `{"structuredContent": …}`, as Gmail's and Calendar's servers answer).
   Signed in by `auth`: "none", "token" (the header `token_header` must hold `token`) or "oauth"
@@ -59,6 +60,25 @@ def default_tools() -> list[dict[str, Any]]:
     ]
 
 
+GMAIL_HOST = "gmailmcp.googleapis.com"
+_REPLY = {
+    "threadId": {"type": "string"},
+    "to": {"type": "string"},
+    "subject": {"type": "string"},
+    "body": {"type": "string"},
+}
+
+
+def gmail_tools() -> list[dict[str, Any]]:
+    """A fake Gmail's tools, with the argument shapes a Reply sends (`qbot.replies.gmail`)."""
+    return [
+        tool("search_threads", "Searches Gmail threads.", read=True),
+        tool("get_thread", "Reads one Gmail thread.", read=True),
+        tool("reply", "Replies to a Gmail thread.", properties=_REPLY),
+        tool("create_draft", "Saves a draft in Gmail.", properties=_REPLY),
+    ]
+
+
 @dataclass
 class Call:
     host: str
@@ -69,6 +89,10 @@ class Call:
 @dataclass
 class FakeMcp:
     tools: list[dict[str, Any]] = field(default_factory=default_tools)
+    # Another tool list for one host: the e2e app's Gmail (`gmail_tools()`) beside the rest.
+    host_tools: dict[str, list[dict[str, Any]]] = field(
+        default_factory=dict[str, list[dict[str, Any]]]
+    )
     auth: str = "oauth"
     token: str = "fake-header-token"  # noqa: S105 - a fake's, for tests
     token_header: str = "authorization"  # noqa: S105
@@ -147,7 +171,7 @@ class FakeMcp:
             }
             headers["mcp-session-id"] = "fake-session"
         elif method == "tools/list":
-            result = {"tools": self.tools}
+            result = {"tools": self.host_tools.get(request.headers.get("host", ""), self.tools)}
         elif method == "tools/call":
             params: dict[str, Any] = message["params"]
             name = str(params["name"])

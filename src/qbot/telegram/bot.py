@@ -146,6 +146,7 @@ class TelegramBot:
         data_dir: Path,
         owner: Callable[[], int | None],
         pair: Callable[[str, int], Awaitable[bool]],
+        origin: str,
         album_wait: float = ALBUM_WAIT,
         retry_delay: float = RETRY_DELAY,
     ) -> None:
@@ -156,6 +157,8 @@ class TelegramBot:
         self._data_dir = data_dir
         self._owner = owner
         self._pair = pair
+        # Where the web UI is (`Settings.origin`), for a link to a page of it.
+        self._origin = origin
         self._album_wait = album_wait
         self._retry_delay = retry_delay
         self._stopped = False
@@ -568,6 +571,11 @@ class TelegramBot:
         now = self._clock()
         if (decision := words.proposal_press(data)) is not None:
             await self._decide(decision, answer, edit)
+        elif (editing := words.edit_press(data)) is not None:
+            await answer(words.EDIT_ANSWER)
+            if chat_id is not None:
+                link = words.edit_link(f"{self._origin}{inbox.inbox_path(editing)}")
+                await self.send(chat_id, link, "a Proposal's Edit… link")
         elif (change := words.todo_press(data)) is not None:
             what, todo_id = change
             try:
@@ -600,25 +608,27 @@ class TelegramBot:
 
     async def _decide(
         self,
-        decision: tuple[bool, str],
+        press: words.ProposalPress,
         answer: Callable[[str], Awaitable[None]],
         edit: Callable[[str], Awaitable[None]],
     ) -> None:
-        approve, proposal_id = decision
+        proposal_id = press.proposal_id
         stamp = timestamp(self._clock())
         try:
             view = await self._db(
-                lambda db: inbox.decide(db, proposal_id, approve=approve, now=stamp)
+                lambda db: inbox.decide(
+                    db, proposal_id, approve=press.approve, now=stamp, choice=press.choice
+                )
             )
         except LookupError:
             await answer(inbox.NO_SUCH_PROPOSAL)
             return
-        except inbox.AlreadyDecided as decided:
-            await answer(str(decided))
+        except (inbox.AlreadyDecided, inbox.DecisionRefused) as refused:
+            await answer(str(refused))
             return
         if view.taskId is not None:
             await self._tasks.after_decision(view.taskId)
-        await answer("Approved." if approve else "Rejected.")
+        await answer("Approved." if press.approve else "Rejected.")
         await edit(words.proposal_decided(view))
         await self._db(lambda db: store.settle(db, "proposal", proposal_id))
         if view.taskId is not None:

@@ -306,6 +306,9 @@ class TestMakingAWatchInChat:
             "kind": "watch",
             "kindLabel": "Watch",
             "approveLabel": "Approve",
+            "secondLabel": None,
+            "choice": None,
+            "edit": None,
             "title": "Watch #1: Invoices from Dana",
             "detail": (
                 "Looks at Gmail: from:dana@x.com subject:invoice\n"

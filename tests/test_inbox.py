@@ -18,16 +18,18 @@ import support.flaky_approval_area
 import support.flaky_approval_area.flaky_send.gateway_tools as flaky
 from qbot.agent.protocol import Decision, TaskRequest
 from qbot.gateway import Gateway
-from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.gateway.tools import Approved, ToolRegistry, discover_tools
+from qbot.inbox import store as inbox_store
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import DyingAgent, Script
+from support.approval_area.demo_reply.gateway_tools import REPLIES, Ran
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, agent_client, open_task
-from support.proposing_model import proposing, send_call
+from support.proposing_model import proposing, reply_call, send_call
 
 Model = Callable[..., Any]
 
@@ -539,3 +541,158 @@ def test_an_approved_call_that_fails_can_run_again_in_its_task(
     assert third.status_code in (403, 429)
     sent = [f"{name}: Dana"]
     assert sent == flaky.SENT
+
+
+# --- A Proposal the Owner may edit, with a second approve button (qbot#55) ---
+
+
+@pytest.fixture
+def replying(make_app: Callable[[Model], App]) -> Iterator[App]:
+    REPLIES.clear()
+    yield make_app(proposing(reply_call()))
+    REPLIES.clear()
+
+
+def _waiting_reply(app: App) -> tuple[dict[str, Any], dict[str, Any]]:
+    task = _settled(app.client, _ask(app.client, "Reply to Dana")["id"])
+    [proposal] = _inbox(app.client)
+    return task, proposal
+
+
+def _approve(client: TestClient, proposal_id: str, **body: Any) -> Any:
+    return client.post(f"/api/inbox/{proposal_id}/approve", json=body)
+
+
+def test_an_editable_proposal_shows_its_field_and_both_buttons(replying: App) -> None:
+    _, proposal = _waiting_reply(replying)
+
+    assert proposal["kindLabel"] == "Reply"
+    assert proposal["title"] == "Reply to Dana"
+    assert proposal["detail"] == "To: Dana"
+    assert (proposal["approveLabel"], proposal["secondLabel"]) == ("Send", "Save as draft")
+    assert proposal["edit"] == {
+        "label": "Message",
+        "agentText": "Running late, start without me.",
+        "maxLength": 200,
+        "ownerText": None,
+    }
+    assert proposal["choice"] is None
+    one = replying.client.get(f"/api/inbox/{proposal['id']}")
+    assert one.status_code == 200
+    assert one.json() == proposal
+
+
+def test_approving_runs_the_tool_with_the_owners_text(replying: App) -> None:
+    task, proposal = _waiting_reply(replying)
+
+    approved = _approve(replying.client, proposal["id"], text="Late, sorry! Go ahead.")
+    done = _until(replying.client, task["id"], "done")
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["choice"] == "approve"
+    assert approved.json()["edit"]["ownerText"] == "Late, sorry! Go ahead."
+    assert approved.json()["edit"]["agentText"] == "Running late, start without me."
+    assert [
+        Ran(
+            choice="approve",
+            to="Dana",
+            text="Late, sorry! Go ahead.",
+            agent_text="Running late, start without me.",
+            edited=True,
+        )
+    ] == REPLIES
+    assert done["answer"] == "Approved: Sent the reply to Dana: Late, sorry! Go ahead."
+    with _app(replying.client).state.database.connect() as db:
+        decision = inbox_store.approved(db, proposal["id"])
+    assert decision == Approved(
+        proposal_id=proposal["id"],
+        choice="approve",
+        agent_text="Running late, start without me.",
+        owner_text="Late, sorry! Go ahead.",
+    )
+
+
+def test_the_second_button_runs_the_tool_with_its_own_choice(replying: App) -> None:
+    task, proposal = _waiting_reply(replying)
+
+    approved = _approve(replying.client, proposal["id"], choice="second")
+    done = _until(replying.client, task["id"], "done")
+
+    assert approved.json()["choice"] == "second"
+    assert approved.json()["status"] == "approved"
+    assert [
+        Ran(
+            choice="second",
+            to="Dana",
+            text="Running late, start without me.",
+            agent_text="Running late, start without me.",
+            edited=False,
+        )
+    ] == REPLIES
+    assert done["answer"] == (
+        "Approved: Saved a draft of the reply to Dana: Running late, start without me."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        (
+            "x" * 201,
+            "Message is too long: 201 characters, and the most it may be is 200. Nothing was "
+            "done: shorten it and try again.",
+        ),
+        ("", "Message can't be empty. Nothing was done."),
+    ],
+)
+def test_text_that_doesnt_fit_the_tool_is_refused_and_nothing_runs(
+    replying: App, text: str, words: str
+) -> None:
+    task, proposal = _waiting_reply(replying)
+
+    refused = _approve(replying.client, proposal["id"], text=text)
+
+    assert refused.status_code == 422
+    assert refused.json() == {"detail": words}
+    assert REPLIES == []
+    [still] = _inbox(replying.client)
+    assert (still["status"], still["edit"]["ownerText"]) == ("waiting", None)
+    assert replying.client.get(f"/api/tasks/{task['id']}").json()["status"] == "waiting"
+    # It can still be approved with text that fits.
+    assert _approve(replying.client, proposal["id"], text="y" * 200).status_code == 200
+    _until(replying.client, task["id"], "done")
+    assert [ran.text for ran in REPLIES] == ["y" * 200]
+
+
+def test_a_kind_without_them_takes_no_text_and_no_second_button(
+    make_app: Callable[[Model], App],
+) -> None:
+    client = make_app(proposing()).client
+    _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+    assert (proposal["secondLabel"], proposal["edit"]) == (None, None)
+
+    second = _approve(client, proposal["id"], choice="second")
+    edited = _approve(client, proposal["id"], text="Something else.")
+
+    assert (second.status_code, second.json()) == (
+        422,
+        {"detail": "This Proposal has no such button."},
+    )
+    assert (edited.status_code, edited.json()) == (
+        422,
+        {"detail": "This Proposal has nothing to edit."},
+    )
+    assert SENT == []
+    assert _inbox(client)[0]["status"] == "waiting"
+
+
+def test_one_proposal_is_read_by_its_id(make_app: Callable[[Model], App]) -> None:
+    client = make_app(proposing()).client
+    _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+
+    assert client.get(f"/api/inbox/{proposal['id']}").json() == proposal
+    missing = client.get("/api/inbox/nope")
+    assert (missing.status_code, missing.json()) == (404, {"detail": "There's no such Proposal."})
+    assert inbox_store.inbox_path(proposal["id"]) == f"/inbox/{proposal['id']}"
