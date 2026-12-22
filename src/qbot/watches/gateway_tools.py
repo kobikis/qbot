@@ -9,6 +9,7 @@ the proposing Task answers. A proposal from a Task that read external content sa
 every Surface, and shows the instruction a firing's Task would get verbatim.
 """
 
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import Field
@@ -23,6 +24,7 @@ from qbot.gateway.tools import (
     ToolRefused,
     ToolResult,
 )
+from qbot.inbox import repeats
 from qbot.surfaces import places
 from qbot.tasks import external_reads
 from qbot.watches import service
@@ -39,6 +41,7 @@ from qbot.watches.rules import (
 )
 
 WORDS_LIMIT = INSTRUCTION_LIMIT + 500
+KIND = "watch"
 
 DESCRIPTION = (
     "Propose a Watch to the Owner: qbot checks mail, GitHub or the calendar every 30 minutes, "
@@ -76,6 +79,16 @@ def _read(words: str) -> tuple[str, ParsedWatch]:
     return said, parse_watch_words(said)
 
 
+def _key_of(words: str, _proposed_at: datetime) -> str | None:
+    """What a stored proposal's words were read as (`qbot.inbox.repeats`); no word of a watch
+    depends on when."""
+    try:
+        parsed = _read(words)[1]
+    except WatchRefused:
+        return None
+    return watch_key(parsed.source, parsed.then)
+
+
 def _where(ctx: ToolContext) -> tuple[service.Surface, str | None]:
     """Where the proposing Task answers: a watch made from it answers there."""
     thread = places.task_thread(ctx.db, ctx.task_id)
@@ -96,7 +109,9 @@ def _describe(ctx: ToolContext, args: ProposeWatch) -> ProposalText:
         said, parsed = _read(args.words)
     except WatchRefused as refused:
         raise NotProposable(str(refused)) from None
-    same = service.same_as(ctx.db, watch_key(parsed.source, parsed.then))
+    key = watch_key(parsed.source, parsed.then)
+    repeats.check(ctx.db, task_id=ctx.task_id, kind=KIND, key=key, key_of=_key_of, now=ctx.clock())
+    same = service.same_as(ctx.db, key)
     if same is not None:
         raise NotProposable(_already(same))
     (count,) = ctx.db.execute("SELECT COUNT(*) FROM watches").fetchone()
@@ -158,6 +173,6 @@ tools = [
         # As many as one Task may propose (qbot.inbox), so an approved one is never refused.
         max_calls_per_task=5,
         # The same kind as a watch the Owner asks for in chat (`inbox_kinds.py`): one in the Inbox.
-        proposal=ProposalKind(id="watch", label="Watch", describe=_describe),
+        proposal=ProposalKind(id=KIND, label="Watch", describe=_describe),
     )
 ]

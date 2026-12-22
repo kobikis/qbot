@@ -27,6 +27,7 @@ from qbot.gateway.tools import (
     ToolRefused,
     ToolResult,
 )
+from qbot.inbox import repeats
 from qbot.inbox import store as inbox
 from qbot.schedules import service
 from qbot.schedules.rules import (
@@ -66,6 +67,7 @@ def _track(ctx: ToolContext, args: TrackValue) -> ToolResult:
 # --- propose_schedule ---
 
 WORDS_LIMIT = TEXT_LIMIT + 300
+KIND = "schedule"
 
 PROPOSE_DESCRIPTION = (
     "Propose a Schedule to the Owner: a Task qbot runs on its own, once or on a repeating rule, "
@@ -112,6 +114,14 @@ def _read(words: str, now: datetime) -> _Asked:
     return _Asked(said, asked, zone)
 
 
+def _key_of(words: str, proposed_at: datetime) -> str | None:
+    """What a stored proposal's words were read as when it was opened (`qbot.inbox.repeats`)."""
+    try:
+        return _read(words, proposed_at).key
+    except ScheduleError:
+        return None
+
+
 def _already(schedule: service.Schedule) -> str:
     if schedule.status == "waiting":
         return f"That's schedule #{schedule.number}, which already waits for the Owner's approval."
@@ -128,6 +138,7 @@ def _describe_schedule(ctx: ToolContext, args: ProposeSchedule) -> ProposalText:
     first = next_run(rule, now, read.zone)
     if first is None:
         raise NotProposable(f"{service.PASSED} Propose a time still to come.")
+    repeats.check(ctx.db, task_id=ctx.task_id, kind=KIND, key=read.key, key_of=_key_of, now=now)
     same = service.same_as(ctx.db, read.key)
     if same is not None:
         raise NotProposable(_already(same))
@@ -215,6 +226,6 @@ tools = [
         run=_make_schedule,
         # As many as one Task may propose (qbot.inbox), so an approved one is never refused.
         max_calls_per_task=5,
-        proposal=ProposalKind(id="schedule", label="Schedule", describe=_describe_schedule),
+        proposal=ProposalKind(id=KIND, label="Schedule", describe=_describe_schedule),
     ),
 ]

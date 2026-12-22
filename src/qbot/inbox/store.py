@@ -573,8 +573,8 @@ def decide(
         owner_text = _owner_text(row, text, tools)
     status = "approved" if approve else "rejected"
     changed = db.execute(
-        "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ? "
-        "WHERE id = ? AND status = 'waiting'",
+        "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ?, "
+        "decided_by = 'owner' WHERE id = ? AND status = 'waiting'",
         (status, now, choice if approve else None, owner_text, proposal_id),
     ).rowcount
     if changed == 0:

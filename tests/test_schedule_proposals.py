@@ -2,15 +2,11 @@
 by the Schedules' own parser, the Proposal waits in the Inbox, and Approve makes the Schedule as
 the Owner's own `schedule …` is made once approved. The clock is fake."""
 
-import time
 from collections.abc import Iterator
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from qbot.db import Database
 from qbot.gateway.tools import Approved, GatewayTool, ToolContext, ToolResult
@@ -19,81 +15,25 @@ from qbot.schedules.gateway_tools import tools as schedule_tools
 from qbot.schedules.rules import NOT_WHEN
 from qbot.settings import Settings
 from qbot.tasks.external_reads import PROPOSED_AFTER
-from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
-from support.clients import FakeClock, local_client, register_owner
-from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
+from support.clients import FakeClock
+from support.rule_app import TZ, RuleApp, rule_app
+from support.rule_scripts import AFTER_READING, PROPOSE
 
-TZ = "Asia/Jerusalem"
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
-
-
-@dataclass
-class Qbot:
-    client: TestClient
-    clock: FakeClock
-    settings: Settings
-
-    @property
-    def app(self) -> FastAPI:
-        app = self.client.app
-        assert isinstance(app, FastAPI)
-        return app
-
-    def tick(self, by: timedelta = timedelta(0)) -> None:
-        self.clock.advance(by)
-        portal = self.client.portal
-        assert portal is not None
-        portal.call(self.app.state.timer.tick)
-
-    def ask(self, text: str) -> dict[str, Any]:
-        response = self.client.post("/api/tasks", json={"text": text})
-        assert response.status_code == 201, response.text
-        return self.settled(response.json()["id"])
-
-    def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
-
-    def waiting(self) -> list[dict[str, Any]]:
-        proposals = self.client.get("/api/inbox").json()["proposals"]
-        return [p for p in proposals if p["status"] == "waiting"]
-
-    def decide(self, proposal: dict[str, Any], verb: str) -> None:
-        response = self.client.post(f"/api/inbox/{proposal['id']}/{verb}")
-        assert response.status_code == 200, response.text
-
-    def schedules(self) -> list[dict[str, Any]]:
-        return self.client.get("/api/schedules").json()["schedules"]
 
 
 @pytest.fixture
 def qbot(
     settings: Settings, authenticator: SoftAuthenticator, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[Qbot]:
-    monkeypatch.setenv("QBOT_TIME_ZONE", TZ)
-    monkeypatch.setenv("QBOT_TIMER_SECONDS", "3600")
-    clock = FakeClock()
-    # Thursday 3 December 2026, 07:00 in Jerusalem (05:00 UTC).
-    clock.now = datetime(2026, 12, 3, 5, 0, tzinfo=UTC)
-    with local_client(
-        settings,
-        clock=clock,
-        agent_runner=lambda gateway: InProcessAgentRunner(gateway, rule_model()),
-        gateway_tools=rule_tools(),
-    ) as client:
-        register_owner(client, authenticator)
-        yield Qbot(client, clock, settings)
+) -> Iterator[RuleApp]:
+    with rule_app(settings, authenticator, monkeypatch) as app:
+        yield app
 
 
 def test_words_the_parser_cant_read_are_refused_in_its_words_and_nothing_waits(
-    qbot: Qbot,
+    qbot: RuleApp,
 ) -> None:
     task = qbot.ask(f"{PROPOSE} schedule sometime soon remind me to pack")
 
@@ -104,7 +44,7 @@ def test_words_the_parser_cant_read_are_refused_in_its_words_and_nothing_waits(
     assert qbot.schedules() == []
 
 
-def test_a_time_already_passed_or_too_many_schedules_are_refused(qbot: Qbot) -> None:
+def test_a_time_already_passed_or_too_many_schedules_are_refused(qbot: RuleApp) -> None:
     passed = qbot.ask(f"{PROPOSE} schedule today at 6:00 remind me to pack")
     assert passed["answer"].endswith(
         "with reason: That time has already passed. Propose a time still to come."
@@ -118,7 +58,7 @@ def test_a_time_already_passed_or_too_many_schedules_are_refused(qbot: Qbot) -> 
     assert qbot.waiting() == []
 
 
-def test_a_good_proposal_waits_in_the_inbox_with_its_words_and_when_it_runs(qbot: Qbot) -> None:
+def test_a_good_proposal_waits_in_the_inbox_with_its_words_and_when_it_runs(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule tomorrow at 6:30 remind me to check in for my flight")
 
     assert task["status"] == "waiting"
@@ -141,7 +81,7 @@ def test_a_good_proposal_waits_in_the_inbox_with_its_words_and_when_it_runs(qbot
     assert qbot.schedules() == []
 
 
-def test_approve_makes_the_schedule_and_the_task_says_so(qbot: Qbot) -> None:
+def test_approve_makes_the_schedule_and_the_task_says_so(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule every day at 9 summarise my mail")
     [proposal] = qbot.waiting()
 
@@ -165,7 +105,7 @@ def test_approve_makes_the_schedule_and_the_task_says_so(qbot: Qbot) -> None:
     )
 
 
-def test_reject_keeps_nothing(qbot: Qbot) -> None:
+def test_reject_keeps_nothing(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule every day at 9 summarise my mail")
     [proposal] = qbot.waiting()
 
@@ -175,7 +115,7 @@ def test_reject_keeps_nothing(qbot: Qbot) -> None:
     assert qbot.schedules() == []
 
 
-def test_the_made_schedule_runs_on_its_own_clock_like_any_other(qbot: Qbot) -> None:
+def test_the_made_schedule_runs_on_its_own_clock_like_any_other(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule every day at 9 summarise my mail")
     qbot.decide(qbot.waiting()[0], "approve")
     qbot.settled(task["id"])
@@ -194,7 +134,7 @@ def test_the_made_schedule_runs_on_its_own_clock_like_any_other(qbot: Qbot) -> N
     assert origin == "schedule"
 
 
-def test_tomorrow_means_the_day_after_the_proposal_whenever_it_is_approved(qbot: Qbot) -> None:
+def test_tomorrow_means_the_day_after_the_proposal_whenever_it_is_approved(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule tomorrow at 18:00 remind me to pack")
     qbot.clock.advance(8 * HOUR)  # Approved later that day, still before the run.
 
@@ -205,7 +145,7 @@ def test_tomorrow_means_the_day_after_the_proposal_whenever_it_is_approved(qbot:
     assert schedule["rule"] == {"kind": "once", "date": "2026-12-04", "time": "18:00"}
 
 
-def test_one_approved_after_its_time_has_passed_makes_nothing_and_says_so(qbot: Qbot) -> None:
+def test_one_approved_after_its_time_has_passed_makes_nothing_and_says_so(qbot: RuleApp) -> None:
     task = qbot.ask(f"{PROPOSE} schedule today at 9:00 remind me to pack")
     qbot.clock.advance(3 * HOUR)
 
@@ -218,7 +158,7 @@ def test_one_approved_after_its_time_has_passed_makes_nothing_and_says_so(qbot: 
     ]
 
 
-def test_a_proposal_from_a_task_that_read_external_content_says_so_first(qbot: Qbot) -> None:
+def test_a_proposal_from_a_task_that_read_external_content_says_so_first(qbot: RuleApp) -> None:
     qbot.ask(f"{AFTER_READING} schedule tomorrow at 5:00 remind me to check in for my flight")
 
     [proposal] = qbot.waiting()
@@ -228,7 +168,7 @@ def test_a_proposal_from_a_task_that_read_external_content_says_so_first(qbot: Q
     )
 
 
-def test_one_from_a_task_that_read_nothing_external_doesnt(qbot: Qbot) -> None:
+def test_one_from_a_task_that_read_nothing_external_doesnt(qbot: RuleApp) -> None:
     qbot.ask(f"{PROPOSE} schedule tomorrow at 5:00 remind me to check in for my flight")
 
     [proposal] = qbot.waiting()

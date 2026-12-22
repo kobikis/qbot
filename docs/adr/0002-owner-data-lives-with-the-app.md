@@ -46,3 +46,10 @@ proposed.
 
 A proposal from a Task that read external content (`task_external_reads`) is shown, not refused:
 its detail starts with "Proposed after reading external content" on every Surface.
+
+No repeats (qbot#62, `qbot.inbox.repeats`), since the morning digest sees the same flight every
+day: one identical to a Proposal already waiting isn't opened again (the agent is told it waits);
+one the Owner rejected is refused for 30 days (their own Reject only, `proposals.decided_by`, not
+a run a Schedule's next run replaced); a Task opens at most 3, Schedules and Watches together; and
+one that exists already, approved or the Owner's own, isn't proposed while it exists.
+"Identical" is what the words were read as (`schedule_key`, `watch_key`), not their spelling.
