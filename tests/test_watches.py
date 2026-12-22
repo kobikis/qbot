@@ -314,7 +314,7 @@ class TestMakingAWatchInChat:
                 "Looks at Gmail: from:dana@x.com subject:invoice\n"
                 "Then: tell me\n"
                 "Asked for in qbot's chat. It's never checked until you approve, and its first "
-                "check only records what's already there; nothing qbot reads can make a watch."
+                "check only records what's already there."
             ),
             "status": "waiting",
             "createdAt": "",

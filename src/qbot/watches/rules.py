@@ -5,6 +5,7 @@ calendar: untrusted text, cut short, kept on one line, shown as plain text, and 
 Task as the Owner's words.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Literal
@@ -202,6 +203,21 @@ def parse_watch_words(words: str) -> ParsedWatch:
     if isinstance(then, Ask) and len(then.instruction) > INSTRUCTION_LIMIT:
         raise WatchRefused(f"A watch's instruction is at most {INSTRUCTION_LIMIT} characters.")
     return ParsedWatch(cut_text(name or _default_name(source), NAME_LIMIT), source, then)
+
+
+def watch_key(source: Source, then: Then) -> str:
+    """What makes two watches the same (qbot#62): where they look and what they do, but for
+    spacing and case; not their names, and not the words they were asked in, so "tell me" and
+    "notify me" are one."""
+    match source:
+        case Mail(query):
+            where: list[str | None] = ["mail", one_line(query).casefold()]
+        case GitHub(reason, repo):
+            where = ["github", reason, None if repo is None else repo.casefold()]
+        case Calendar(words):
+            where = ["calendar", one_line(words).casefold()]
+    does = None if isinstance(then, Tell) else one_line(then.instruction).casefold()
+    return json.dumps([where, does])
 
 
 def _default_name(source: Source) -> str:

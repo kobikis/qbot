@@ -7,6 +7,7 @@ functions: what the UI or the Owner's words sent is checked here, and the words 
 every Surface shows.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -271,6 +272,22 @@ def skip_check_json(check: SkipCheck | None) -> dict[str, str] | None:
     if check.matching is not None:
         fields["matching"] = check.matching
     return fields
+
+
+def schedule_key(rule: Rule, text: str, skip_if: SkipCheck | None, time_zone: str) -> str:
+    """What makes two Schedules the same (qbot#62): the same parsed rule, skip check and time
+    zone, and the same Task text but for spacing and case. Not the words they were asked in, so
+    "every day at 9" and "daily 9:00" are one."""
+    check = skip_check_json(skip_if)
+    return json.dumps(
+        [
+            rule_json(rule),
+            _one_line(text).casefold(),
+            None if check is None else {k: v.casefold() for k, v in check.items()},
+            time_zone,
+        ],
+        sort_keys=True,
+    )
 
 
 _SCHEDULE = re.compile(r"\s*schedule\b[\s:,-]*(.*)", re.IGNORECASE | re.DOTALL)

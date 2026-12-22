@@ -31,3 +31,26 @@ The agent reaches this data only through typed gateway calls:
 ## Amendment (qbot#19): Watches are checked by the app
 
 A watch's check runs in the app on its timer (`qbot.watches.timer_jobs`), every 30 minutes, with no model: through the MCP connections the app holds the sign-ins for (`McpConnections.read_on`: Gmail's `search_threads`, Calendar's `list_events`, only when the Owner has that tool On) and GitHub's notifications token. So checks and "tell me" notices keep working while the agent is down; a Task an "ask" watch starts queues until the agent is back. What a check reads is someone else's text: a title or sender is cut to 200 characters, kept on one line and shown as plain text (a notice's Task is marked plain and as having read external content). An "ask" watch's Task gets only the Owner's instruction and the item's id (characters ids are made of), never its subject or sender.
+
+## Amendment (qbot#52): qbot proposes Schedules and Watches in the Owner's words
+
+The agent may propose a Schedule (`propose_schedule`, qbot#56) or a Watch (`propose_watch`,
+qbot#59), as it proposes a Fact: a Proposal kind (ADR-0003 amendment), never a write. Its `words`
+are exactly what the Owner would type after `schedule` or `watch` in chat, read by the same
+parsers (`parse_schedule_words`, `parse_watch_words`), so qbot can never propose a rule the Owner
+couldn't type; words they can't read are refused in the parser's words before the Owner sees
+anything. The Inbox shows the words and what they were read as. Approve makes it just as the
+Owner's own is made once approved, answering where the proposing Task answers
+(`qbot.surfaces.places.task_thread`). Words like "tomorrow" mean what they meant when it was
+proposed.
+
+A proposal from a Task that read external content (`task_external_reads`), or whose Conversation
+did (its thread holds those words), is shown, not refused: its detail starts with "Proposed after
+reading external content" on every Surface. The words are shown on one line, as they were read.
+
+No repeats (qbot#62, `qbot.inbox.repeats`), since the morning digest sees the same flight every
+day: one identical to a Proposal already waiting isn't opened again (the agent is told it waits);
+one the Owner rejected is refused for 30 days (their own Reject only, `proposals.decided_by`, not
+a run a Schedule's next run replaced); a Task opens at most 3, Schedules and Watches together; and
+one that exists already, approved or the Owner's own, isn't proposed while it exists.
+"Identical" is what the words were read as (`schedule_key`, `watch_key`), not their spelling.

@@ -58,6 +58,8 @@ TITLE_LIMIT = 120
 # Enough for a proposed Skill's whole SKILL.md (20 KB), which the Inbox shows whole.
 DETAIL_LIMIT = 21_000
 ID_LIMIT = 200
+# The app's own words to the model for a call it refused: room for a parser's expected forms.
+REFUSAL_LIMIT = 1000
 DECIDED_SHOWN = 50
 
 REJECTED = (
@@ -274,7 +276,7 @@ def open_pause(
                 proposed += 1
                 waiting += 1
             except NotProposable as refused:
-                row["refusal"] = one_line(refused.reason, 300)
+                row["refusal"] = one_line(refused.reason, REFUSAL_LIMIT)
             db.execute(
                 "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
                 "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
@@ -571,8 +573,8 @@ def decide(
         owner_text = _owner_text(row, text, tools)
     status = "approved" if approve else "rejected"
     changed = db.execute(
-        "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ? "
-        "WHERE id = ? AND status = 'waiting'",
+        "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ?, "
+        "decided_by = 'owner' WHERE id = ? AND status = 'waiting'",
         (status, now, choice if approve else None, owner_text, proposal_id),
     ).rowcount
     if changed == 0:
@@ -636,3 +638,9 @@ def take_approval(
 def give_back_approval(db: sqlite3.Connection, proposal_id: str) -> None:
     """For the gateway, when an approved call that was taken failed: it may run again."""
     db.execute("UPDATE proposals SET ran_at = NULL WHERE id = ?", (proposal_id,))
+
+
+def proposed_at(db: sqlite3.Connection, proposal_id: str) -> str | None:
+    """When a Proposal of a Task was opened: what words like "tomorrow" in it meant then."""
+    row = db.execute("SELECT created_at FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    return None if row is None else row["created_at"]

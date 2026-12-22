@@ -9,8 +9,10 @@ its `thread` column as `"<surface>:<place>"` (`schedule_thread`); each run that 
 answers there (`thread_since`) then answers there too (`adopt_schedule_runs`).
 """
 
+import json
 import sqlite3
 from datetime import datetime
+from typing import cast
 
 from qbot.deps import timestamp
 from qbot.surfaces.owners import Surface
@@ -73,3 +75,38 @@ def remember_thread(
         "conversation_id = excluded.conversation_id, updated_at = excluded.updated_at",
         (surface, key, conversation_id, timestamp(now)),
     )
+
+
+def task_thread(db: sqlite3.Connection, task_id: str) -> str | None:
+    """Where the Task answers besides the web, as a Schedule keeps it (`schedule_thread`): a run
+    of a Schedule where that Schedule answers, a Task asked on Telegram in that chat, one asked on
+    Slack in the thread it was asked in; None for the web only. A Schedule or Watch qbot proposed
+    in a Task answers there once approved, as the Owner's own asked for there would."""
+    run = db.execute(
+        "SELECT s.thread FROM schedule_runs r JOIN schedules s ON s.number = r.schedule "
+        "WHERE r.task_id = ? AND (s.thread_since IS NULL OR r.at > s.thread_since)",
+        (task_id,),
+    ).fetchone()
+    if run is not None:
+        return run["thread"]
+    chat = db.execute("SELECT chat_id FROM telegram_tasks WHERE task_id = ?", (task_id,)).fetchone()
+    if chat is not None:
+        return schedule_thread("telegram", str(chat["chat_id"]))
+    slack = place_of(db, "slack", task_id)
+    if slack is None:
+        return None
+    return schedule_thread("slack", _slack_schedule_place(slack))
+
+
+def _slack_schedule_place(place: str) -> str:
+    """Where a Schedule asked for at a Slack Task's place answers, as the Slack surface's own
+    `_schedule_place`: a DM's (a channel id starting "D") at its top level, a channel's in the
+    thread it was asked in."""
+    try:
+        fields: object = json.loads(place)
+    except ValueError:
+        return place
+    channel = cast(dict[str, object], fields).get("channel") if isinstance(fields, dict) else None
+    if isinstance(channel, str) and channel.startswith("D"):
+        return json.dumps({"channel": channel}, separators=(",", ":"))
+    return place

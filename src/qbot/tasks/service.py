@@ -453,7 +453,7 @@ class TaskService:
             if row is None:
                 return False
             rejected = db.execute(
-                "UPDATE proposals SET status = 'rejected', decided_at = ? "
+                "UPDATE proposals SET status = 'rejected', decided_at = ?, decided_by = 'app' "
                 "WHERE task_id = ? AND status = 'waiting'",
                 (now, task_id),
             ).rowcount

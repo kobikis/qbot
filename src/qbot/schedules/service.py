@@ -3,9 +3,11 @@ runs that fall due, and the values the runs track. Ported from software-factory'
 (#71, #261, #269).
 
 Only the Owner makes a Schedule: on the Schedules page (active at once) or with their own chat
-words (`schedule every monday 8:00 …`), which wait for their approval. Nothing the model says or
-reads becomes a Schedule (ADR-0002). Each run is an ordinary Task, started by the app's timer
-(`qbot.schedules.timer_jobs`), after an optional skip check. A run missed while qbot was off runs
+words (`schedule every monday 8:00 …`), which wait for their approval. qbot may propose one in
+those same words (`propose_schedule`, qbot#56), and it is made only once the Owner approves it in
+the Inbox; nothing the model says or reads becomes a Schedule otherwise (ADR-0002). Each run is
+an ordinary Task, started by the app's timer (`qbot.schedules.timer_jobs`), after an optional skip
+check. A run missed while qbot was off runs
 once at the next tick, marked late; it never runs again to catch up.
 """
 
@@ -31,6 +33,7 @@ from qbot.schedules.rules import (
     local_date,
     next_run,
     rule_json,
+    schedule_key,
     skip_check,
     skip_check_json,
 )
@@ -127,6 +130,16 @@ def get(db: sqlite3.Connection, number: int) -> Schedule:
 
 def all_schedules(db: sqlite3.Connection) -> list[Schedule]:
     return [_schedule(row) for row in db.execute("SELECT * FROM schedules ORDER BY number")]
+
+
+def key_of(schedule: Schedule) -> str:
+    return schedule_key(schedule.rule, schedule.text, schedule.skip_if, schedule.time_zone)
+
+
+def same_as(db: sqlite3.Connection, key: str) -> Schedule | None:
+    """The Schedule (waiting, active or paused) that is the same as `key` (`schedule_key`); a
+    finished one-off is none."""
+    return next((s for s in all_schedules(db) if s.status != "finished" and key_of(s) == key), None)
 
 
 def _next_at(rule: Rule, now: datetime, time_zone: str, refusal: str = PASSED) -> str:
@@ -265,7 +278,12 @@ def edit(
 
 def answers_on(schedule: Schedule) -> AnswersOn:
     """The Surface its `thread` names, or the web when it has none."""
-    match (schedule.thread or "").partition(":")[0]:
+    return answers_on_thread(schedule.thread)
+
+
+def answers_on_thread(thread: str | None) -> AnswersOn:
+    """The Surface a Schedule's `thread` names, or the web for none."""
+    match (thread or "").partition(":")[0]:
         case "slack":
             return "slack"
         case "telegram":

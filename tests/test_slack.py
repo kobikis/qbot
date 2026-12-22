@@ -17,12 +17,14 @@ from langchain_core.language_models import BaseChatModel
 
 import support.approval_area
 from qbot.agent.protocol import TaskRequest
+from qbot.db import Database
 from qbot.gateway.tools import discover_tools
 from qbot.inbox.store import EditView, ProposalView
 from qbot.settings import Settings
 from qbot.slack import render
 from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
+from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
 from support.approval_area.demo_reply.gateway_tools import REPLIES
@@ -33,6 +35,7 @@ from support.fake_github import FakeGitHub
 from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.fakes import MemorySecretStore
 from support.proposing_model import proposing, reply_call
+from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
 from support.skill_model import answers, drafting_model
 
 FARES = "Check TLV–BKK fares for June"
@@ -337,6 +340,61 @@ def proposing_app(
         yield made
         client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
     SENT.clear()
+
+
+@pytest.fixture
+def rule_app(
+    settings: Settings,
+    clock: FakeClock,
+    authenticator: SoftAuthenticator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[SlackApp]:
+    monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, rule_model()),
+        gateway_tools=rule_tools(),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+class TestProposedSchedulesAndWatches:
+    def test_one_from_a_task_that_read_external_content_says_so(self, rule_app: SlackApp) -> None:
+        rule_app.send(dm(f"{AFTER_READING} schedule tomorrow at 5:00 remind me to check in", "5.0"))
+
+        proposal = rule_app.message("Schedule: once, on 2026-12-20 at 05:00")
+        assert proposal.words.startswith(
+            f"Schedule: once, on 2026-12-20 at 05:00: remind me to check in\n{PROPOSED_AFTER}\n"
+        )
+        assert "It answers on Slack." in proposal.words
+
+    def test_a_watch_from_an_external_task_says_so(self, rule_app: SlackApp) -> None:
+        words = "watch mail from:dana@x.com then summarise it and tell me"
+        rule_app.send(dm(f"{AFTER_READING} {words}", "5.0"))
+
+        proposal = rule_app.message("Watch: mail from:dana@x.com")
+        assert f"\n{PROPOSED_AFTER}\n" in proposal.words
+        assert f"\n{words}\n" in proposal.words
+        assert "Then: ask qbot: summarise it and tell me" in proposal.words
+
+    def test_one_from_a_task_that_read_nothing_external_doesnt(self, rule_app: SlackApp) -> None:
+        rule_app.send(dm(f"{PROPOSE} schedule every day at 9 summarise my mail", "5.0"))
+
+        proposal = rule_app.message("Schedule: every day at 09:00")
+        assert PROPOSED_AFTER not in proposal.words
+        rule_app.press(click(proposal, "Approve"))
+        rule_app.until(lambda: rule_app.client.get("/api/schedules").json()["schedules"])
+        [schedule] = rule_app.client.get("/api/schedules").json()["schedules"]
+        assert schedule["answersOn"] == "slack"
+        # Asked in a DM: its runs arrive at the DM's top level, as the Owner's own would.
+        with Database(rule_app.app.state.settings.db_path).read() as db:
+            (thread,) = db.execute("SELECT thread FROM schedules").fetchone()
+        assert thread == f'slack:{{"channel":"D{OWNER}"}}'
 
 
 class TestProposals:
