@@ -35,6 +35,10 @@ WORK = (
     "they saved or asked before. Reading either closes your tools that go out of qbot (the "
     "Browser, web searches) for the rest of the Task, so when a request needs both, do the web "
     "research first.\n"
+    "Look things up with web searches and page reads first. Open the Browser only when a page "
+    "has to be clicked through (a form, a filter) and searching can't reach what you need, and "
+    "keep it to a few actions. A Task has a limited number of steps: if a site keeps getting in "
+    "the way, stop and answer with what you have, saying what you couldn't check.\n"
     "Add a to-do only for what the Owner must do themselves, never for research you can do."
 )
 
