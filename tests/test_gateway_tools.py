@@ -39,6 +39,7 @@ def test_an_areas_gateway_tools_are_found_and_listed_for_the_agent(gateway: Gate
     assert spec["description"] == "Search the Owner's notes."
     assert spec["parameters"]["additionalProperties"] is False
     assert spec["parameters"]["properties"]["query"]["maxLength"] == 50
+    assert spec["searchable"] is False
     assert gateway.tools.steps() == {"search_notes": "Searching your notes"}
 
 

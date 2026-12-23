@@ -14,7 +14,7 @@ model doesn't keep trying:
   (`qbot.agent.run`), since deepagents' Subagents don't inherit the parent's (ADR-0003).
 """
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Annotated, Any, NotRequired, cast, override
 
 from langchain.agents.middleware import (
@@ -42,6 +42,15 @@ class PrivateReadState(AgentState[Any]):
     closed_tools: NotRequired[Annotated[list[str], _union]]
 
 
+def closed_now(state: Any, closed_at_start: Sequence[str] = ()) -> list[str]:
+    """The tools closed now: those closed as the run started, and those the state holds closed
+    since (`qbot.agent.tool_search` leaves them out of its search too)."""
+    found: Any = (
+        cast(dict[str, Any], state).get("closed_tools") if isinstance(state, Mapping) else None
+    )
+    return _union(list(closed_at_start), _strings(found))
+
+
 def closed_note(names: Sequence[str]) -> str:
     """What the model is told while tools are closed."""
     return (
@@ -62,12 +71,6 @@ class PrivateReadMiddleware(AgentMiddleware[PrivateReadState, Any]):
         self._read_before = read_before
         self._closed = list(closed)
 
-    def _closed_now(self, state: Any) -> list[str]:
-        found: Any = (
-            cast(dict[str, Any], state).get("closed_tools") if isinstance(state, dict) else None
-        )
-        return _union(self._closed, _strings(found))
-
     @override
     async def abefore_agent(self, state: PrivateReadState, runtime: Any) -> dict[str, Any] | None:
         if not self._read_before and not self._closed:
@@ -83,7 +86,7 @@ class PrivateReadMiddleware(AgentMiddleware[PrivateReadState, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage:
-        closed = self._closed_now(request.state)
+        closed = closed_now(request.state, self._closed)
         if not closed:
             return await handler(request)
         tools = [tool for tool in request.tools if _name(tool) not in closed]

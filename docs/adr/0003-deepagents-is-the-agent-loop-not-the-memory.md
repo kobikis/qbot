@@ -55,3 +55,12 @@ Skills are instructions only: the library refuses any file that would run (a scr
 - the Inbox keeps the agent's arguments as proposed, and with the decision the button pressed and the Owner's text, which must pass the tool's strict input and caps when they decide (past the cap it is refused in words, and nothing is decided or run);
 - the agent resumes with a plain approve and calls the tool as it proposed it; the gateway matches that call to the approval as before, then runs the tool with the Owner's text in that field, and tells the tool which button and both texts (`ToolContext.approved`);
 - editing is the web Inbox's only (`/inbox/<id>`, a page for each Proposal). Telegram and Slack show the agent's text as it is, with both buttons.
+
+## Amendment (qbot#80): the model searches for an MCP connection's tools
+
+Every tool the agent binds is sent, whole, with every model call. An MCP connection may have a hundred tools, and with five connections a Task started by writing about 160,000 tokens of tool definitions before it did anything. So a gateway tool may be `searchable` (`GatewayTool.searchable`, in `/tools/list`). Every MCP connection's On and Ask tools are; qbot's own tools, the Browser's and deepagents' are not.
+- The agent binds every tool as before, so the ToolNode can run any of them. It adds LangChain's `ToolSearchMiddleware` (`qbot.agent.tool_search`, `loading="bind"`, client-side BM25, in the pinned langchain), which takes the searchable tools out of each model call until a `tool_search` finds them. A found tool is then an ordinary tool for the rest of the Conversation. Client-side search works on Claude and on Ollama alike; provider-native search would tie qbot to one provider's beta.
+- `tool_search`'s description names every searchable tool, about 10 tokens each, so the model knows what there is and can search by exact name.
+- The search's catalog leaves out what is closed after a private read (ADR-0004), and the middleware sits before `PrivateReadMiddleware`, which still takes a closed tool out of each call. Hiding a tool was never the control: the gateway refuses a closed call, and an Ask tool's call still pauses at `interrupt_on`.
+- qbot's Subagent has its own search over the same tools.
+- Adding a found tool changes the tool list, so that one call misses the prompt cache. It rewrites only the now-small start of the prompt.

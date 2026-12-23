@@ -294,6 +294,9 @@ class GatewayTool[I: ToolInput]:
     private_read: bool = False
     # Set when a call sends its arguments out of qbot: it closes after a private read.
     outbound: Outbound | None = None
+    # True when the model isn't given it up front but finds it with `tool_search`, as it does
+    # an MCP connection's tools (`qbot.agent.tool_search`, qbot#80). The gateway runs it either way.
+    searchable: bool = False
     parameters: dict[str, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -358,12 +361,14 @@ class GatewayTool[I: ToolInput]:
 
     def spec(self) -> dict[str, Any]:
         """How the agent sees it (`/tools/list`). `approval` tells the agent to pause before each
-        call (`interrupt_on`); the gateway enforces it whatever the agent does."""
+        call (`interrupt_on`); the gateway enforces it whatever the agent does. `searchable`
+        tells it to give the tool to the model only once the model searches for it."""
         return {
             "name": self.name,
             "description": self.description,
             "parameters": self.parameters,
             "approval": self.proposal is not None,
+            "searchable": self.searchable,
         }
 
 
