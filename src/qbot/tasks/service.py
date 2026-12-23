@@ -44,7 +44,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from qbot.agent.protocol import (
     AnswerEvent,
@@ -56,6 +56,8 @@ from qbot.agent.protocol import (
     StepEvent,
     TaskRequest,
 )
+from qbot.charts.store import Chart
+from qbot.charts.store import from_json as charts_from_json
 from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
@@ -155,6 +157,8 @@ class TaskView(BaseModel):
     cost: TaskCost | None
     # qbot wrote the answer itself, with no model (a Watch's notice): plain text, not Markdown.
     plain: bool = False
+    # What the model asked qbot to draw under the answer (`qbot.charts`, qbot#84).
+    charts: list[Chart] = Field(default_factory=list[Chart])
 
 
 class AgentStatus(BaseModel):
@@ -193,6 +197,7 @@ def _view(row: Any) -> TaskView:
         model=row["model"],
         cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
         plain=bool(row["plain_answer"]),
+        charts=charts_from_json(row["charts"]),
     )
 
 

@@ -1,3 +1,5 @@
+import type { Chart } from "@/lib/chart";
+
 /** A Task as the API sends it (qbot.tasks.service.TaskView). Steps and Plan items are what the
  * agent reported, already checked and capped by the app: show them as plain text. */
 
@@ -49,6 +51,8 @@ export interface Task {
   readonly cost?: TaskCost | null;
   /** qbot wrote the answer itself, with no model (a Watch's notice): show it as plain text, never Markdown. */
   readonly plain?: boolean;
+  /** Charts qbot draws under the answer, from the numbers the Task handed over (qbot#84). */
+  readonly charts?: readonly Chart[];
 }
 
 /** qbot's own answer to a chat command (qbot.chat_commands): no Task was started. */
