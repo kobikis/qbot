@@ -159,3 +159,52 @@ async def test_the_search_never_finds_a_tool_closed_after_a_private_read(
     assert QUOTE not in str(found.content)
     assert RATING in str(found.content)
     assert all(QUOTE not in tools for tools in Watching.tools)
+
+
+async def test_a_call_to_a_tool_not_loaded_yet_becomes_a_search_for_it(gateway: Gateway) -> None:
+    # qbot#82: the model read the name in the description and guessed its arguments.
+    events = await _run(
+        gateway,
+        open_task(gateway),
+        _call(QUOTE, "c1", text="NVDA"),
+        _call(QUOTE, "c2", text="NVDA"),
+        "NVDA is at 140.",
+    )
+
+    found = Watching.seen[1][-1]
+    assert isinstance(found, ToolMessage)
+    assert found.name == SEARCH_TOOL
+    assert QUOTE in str(found.content)
+    assert QUOTE in Watching.tools[1]
+    assert [f"{QUOTE}: NVDA"] == CALLS
+    assert events == [
+        StepEvent(tool=SEARCH_TOOL),
+        StepEvent(tool=QUOTE),
+        AnswerEvent(text="NVDA is at 140."),
+    ]
+
+
+async def test_an_ask_tool_not_loaded_yet_asks_nothing_until_it_is(gateway: Gateway) -> None:
+    events = await _run(
+        gateway, open_task(gateway), _call(RATING, "c1", text="NVDA"), "Found the rating tool."
+    )
+
+    assert not any(isinstance(event, PausedEvent) for event in events)
+    assert events[-1] == AnswerEvent(text="Found the rating tool.")
+    assert CALLS == []
+
+
+async def test_a_call_to_a_closed_tool_is_refused_not_searched(gateway: Gateway) -> None:
+    await _run(
+        gateway,
+        open_task(gateway),
+        _call("read_notes", "c1", text="broker"),
+        _call(QUOTE, "c2", text="NVDA"),
+        "It's closed.",
+    )
+
+    refusal = Watching.seen[2][-1]
+    assert isinstance(refusal, ToolMessage)
+    assert refusal.name == QUOTE
+    assert "a safety rule closed it" in str(refusal.content)
+    assert CALLS == ["read_notes: broker"]

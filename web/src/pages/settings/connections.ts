@@ -46,6 +46,7 @@ export interface McpConnection {
   readonly operator: string;
   readonly sameOperator: readonly string[];
   readonly mayReceiveReads: boolean;
+  readonly publicAnswers: boolean;
   readonly status: "connected" | "not-connected" | "needs-attention";
   readonly problem: string | null;
   readonly signedIn: boolean;

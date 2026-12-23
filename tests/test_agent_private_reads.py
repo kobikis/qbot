@@ -121,13 +121,18 @@ async def test_a_private_read_in_the_parent_closes_another_operators_tools(
         "Dr Cohen: 555. I didn't post it to Slack.",
     )
 
+    # The run's tools and system message stay as they started, so the prompt cache holds
+    # (qbot#82): the call that closed them says so in its result, which stays in the thread.
     first, second, third = Watching.tools
     assert {"post_message", "fetch_page", "create_event", "read_notes"} <= set(first)
-    assert {"post_message", "fetch_page", "create_event", "search_mail"}.isdisjoint(second)
-    assert {"read_notes", "log_entry", "send_dm", "task"} <= set(second)
-    assert "post_message" not in third
-    assert "closed for the rest of this Task" not in _system(Watching.seen[0])
-    assert "post_message" in _system(Watching.seen[1])
+    assert first == second == third
+    assert _system(Watching.seen[0]) == _system(Watching.seen[1]) == _system(Watching.seen[2])
+    assert "Closed for the rest of this Task" not in _system(Watching.seen[1])
+    read = Watching.seen[1][-1]
+    assert isinstance(read, ToolMessage)
+    assert str(read.content).count("Closed for the rest of this Task") == 1
+    assert "post_message" in str(read.content)
+    assert "read_notes did dentist." in str(read.content)
     refusal = Watching.seen[2][-1]
     assert isinstance(refusal, ToolMessage)
     assert str(refusal.content).startswith("Refused: post_message (Slack) exists, but a safety")
@@ -145,9 +150,11 @@ async def test_same_operator_tools_stay_open(gateway: Gateway) -> None:
         "Added it to your calendar.",
     )
 
-    after_mail = set(Watching.tools[1])
-    assert {"create_event", "search_mail"} <= after_mail
-    assert {"post_message", "fetch_page"}.isdisjoint(after_mail)
+    mail = Watching.seen[1][-1]
+    assert isinstance(mail, ToolMessage)
+    note = str(mail.content).split("Closed for the rest of this Task: ")[1].split(".")[0]
+    assert {"post_message", "fetch_page"} <= set(note.split(", "))
+    assert "create_event" not in note
     assert CALLS == ["search_mail: flights", "create_event: Flight to Rome"]
 
 
@@ -163,12 +170,16 @@ async def test_a_private_read_in_a_subagent_closes_the_tools_in_its_parent(
         "Dr Cohen: 555.",  # The parent's answer.
     )
 
+    # Each run's tools stay as they started; both the Subagent's read and its report to the
+    # parent say what closed.
     parent_first, subagent_first, subagent_after_read, parent_after = Watching.tools
-    assert "post_message" in parent_first
-    assert "post_message" in subagent_first
-    assert "post_message" not in subagent_after_read
-    assert "post_message" not in parent_after
-    assert "post_message" in _system(Watching.seen[3])
+    assert parent_first == parent_after
+    assert subagent_first == subagent_after_read
+    read, report = Watching.seen[2][-1], Watching.seen[3][-1]
+    assert isinstance(read, ToolMessage)
+    assert isinstance(report, ToolMessage)
+    assert "post_message" in str(read.content).split("Closed for the rest of this Task")[1]
+    assert "post_message" in str(report.content).split("Closed for the rest of this Task")[1]
     assert CALLS == ["read_notes: dentist"]
 
 
@@ -213,15 +224,19 @@ async def test_qbots_subagent_gets_the_skills_and_the_facts_in_the_agents_order(
         "I didn't post it.",
     )
 
+    # The Subagent starts closed, so its system message says so; the parent's, which started
+    # open, stays as it was.
     parent, subagent = _system(Watching.seen[1]), _system(Watching.seen[2])
     assert subagent.startswith(SUBAGENT_PROMPT)
+    assert "Closed for the rest of this Task" not in parent
+    closed, skills, owner_facts = (
+        subagent.index("Closed for the rest of this Task"),
+        subagent.index(SKILLS_HEADING),
+        subagent.index("Answer in Hebrew"),
+    )
+    assert closed < skills < owner_facts
     for prompt in (parent, subagent):
-        closed, skills, owner_facts = (
-            prompt.index("Closed for the rest of this Task"),
-            prompt.index(SKILLS_HEADING),
-            prompt.index("Answer in Hebrew"),
-        )
-        assert closed < skills < owner_facts
+        assert prompt.index(SKILLS_HEADING) < prompt.index("Answer in Hebrew")
         assert prompt.rstrip().endswith("1. Answer in Hebrew")
 
 
@@ -291,5 +306,8 @@ async def test_parallel_subagents_both_close_the_tools_in_their_parent(gateway: 
 
     assert emitted[-1] == AnswerEvent(text="Done after task.")
     assert sorted(CALLS) == ["read_notes: dentist", "read_notes: passport"]
-    parent_after = Watching.tools[-1]
-    assert {"post_message", "create_event", "search_mail", "fetch_page"}.isdisjoint(parent_after)
+    # The parent's tools stay as they started; its Subagents' reports say what closed.
+    assert Watching.tools[0] == Watching.tools[-1]
+    reports = [m for m in Watching.seen[-1] if isinstance(m, ToolMessage) and m.name == "task"]
+    assert len(reports) == 2
+    assert any("post_message" in str(m.content) for m in reports)

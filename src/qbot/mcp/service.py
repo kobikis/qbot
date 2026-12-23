@@ -198,6 +198,7 @@ class ConnectionView(BaseModel):
     # Other connections run by the same operator: reads from either don't close the other.
     sameOperator: list[str]
     mayReceiveReads: bool
+    publicAnswers: bool
     status: Literal["connected", "not-connected", "needs-attention"]
     problem: str | None
     signedIn: bool
@@ -278,6 +279,7 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
             if other.name != connection.name and mcp_operator(other.url) == operator
         ],
         mayReceiveReads=connection.may_receive_reads,
+        publicAnswers=connection.public_answers,
         status=status,
         problem=problem,
         signedIn=connection.sign_in == "oauth" and connection.signed_in_at is not None,
@@ -415,6 +417,7 @@ class McpConnections:
             host=_host(connection.url),
             operator=mcp_operator(connection.url),
             may_receive_reads=connection.may_receive_reads,
+            public_answers=connection.public_answers,
             definition=pinned,
             ask=tool.switch == "ask",
             binding=f"{connection.server_id}:{pinned_version}",
@@ -699,6 +702,11 @@ class McpConnections:
     async def set_may_receive_reads(self, name: str, allowed: bool) -> ConnectionView:
         self._found(name)
         await self._write(lambda db: store.set_may_receive_reads(db, name, allowed))
+        return await self.view_of(name)
+
+    async def set_public_answers(self, name: str, public: bool) -> ConnectionView:
+        self._found(name)
+        await self._write(lambda db: store.set_public_answers(db, name, public))
         return await self.view_of(name)
 
     # --- OAuth sign-in ---

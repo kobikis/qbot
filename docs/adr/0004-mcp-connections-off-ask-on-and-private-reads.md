@@ -110,3 +110,31 @@ The system prompt and the tools' descriptions also tell the model to read Notes 
 when the request refers to something the Owner saved or asked before, and to do the web research
 first when a request needs both. That only changes what the model does: the gateway enforces the
 closing whatever it does.
+
+## Amendment (qbot#82): a connection whose answers are public data; a run's tools stay fixed
+
+**Public answers.** Every MCP connection's tools were private reads, because some connections
+answer with the Owner's data (mail, calendar, files). A connection that only answers with public
+data (prices, news, web search) closed the Browser and every other operator's On tools all the
+same. After one market-data call, a Conversation could no longer search the web. Each connection
+now has the Owner's switch "Its answers are public data" (`mcp_connections.public_answers`, off by
+default). When it's on, its tools aren't `private_read`, so calling them closes nothing. Its
+answers are still external content (`qbot.tasks.external_reads`). The switch is the Owner's word,
+like "May receive what qbot read": qbot can't tell what a server answers. A server that answers
+with something private anyway would get past the rule, so it is for public sources only, never
+mail or files, and the card says so.
+
+**A run's tools stay fixed** (`qbot.agent.private_reads`). The model's view changes, the rule
+doesn't. PrivateReadMiddleware used to take newly closed tools out of the next model call and
+add its note to the system message. Both change the start of the prompt, so the rest of the run
+lost the prompt cache. Now:
+- a run leaves out, and names in its system message, only the tools closed **as it started**:
+  the gateway's list at the start, or what a Subagent's parent had closed when it handed over;
+- a tool that closes **during** the run stays in its list, and the note goes into the result of
+  the call that closed it (for a Subagent, into its report too). The note stays in the thread;
+- a call to it reaches the gateway, which refuses it in words as before.
+
+So the model is told once, where it reads it next, and the gateway stays the control, as it
+always was. The next run, a later Task of the Conversation or this Task after an approval,
+starts with the tool left out. `tool_search` never finds a closed tool (ADR-0003 amendment
+qbot#80).

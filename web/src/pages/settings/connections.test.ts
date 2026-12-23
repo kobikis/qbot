@@ -41,6 +41,7 @@ function connection(tools: McpTool[]): McpConnection {
     operator: "mcp.example",
     sameOperator: [],
     mayReceiveReads: false,
+    publicAnswers: false,
     status: "connected",
     problem: null,
     signedIn: true,

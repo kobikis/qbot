@@ -7,8 +7,12 @@ model doesn't keep trying:
 - the agent's state holds a **private-read flag** and the **closed tools**, from the gateway's
   answers (each tool message's artifact, `qbot.agent.tools`) and from the start of the run (a
   Conversation that read something private starts closed, qbot#7);
-- each model call leaves out the closed tools and says, in the system message, that they are
-  closed rather than missing;
+- a run's tools and system message stay as they were when it started, so the prompt cache holds
+  (qbot#82): each model call leaves out the tools closed **as the run started** and says, in the
+  system message, that they are closed rather than missing. A tool that closes **during** the
+  run stays in the list, and the note goes into the result of the call that closed it, which
+  stays in the thread; a call to it reaches the gateway, which refuses it in words. The run
+  after (the next Task of the Conversation, or this one carrying on) starts with it left out;
 - both fields have reducers (or, union), so a read inside a Subagent flows back to its parent
   and parallel Subagents don't conflict. qbot's own Subagent carries this middleware too
   (`qbot.agent.run`), since deepagents' Subagents don't inherit the parent's (ADR-0003).
@@ -24,6 +28,7 @@ from langchain.agents.middleware import (
     ModelResponse,
     ToolCallRequest,
 )
+from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.types import Command
 
@@ -40,6 +45,9 @@ class PrivateReadState(AgentState[Any]):
     # The reducer must be the last `Annotated` entry, where LangGraph looks for it.
     private_read: NotRequired[Annotated[bool, _either]]
     closed_tools: NotRequired[Annotated[list[str], _union]]
+    # What was closed as this run started: neither handed to a Subagent nor back from one, so
+    # each run keeps its own (qbot#82).
+    closed_at_start: NotRequired[Annotated[list[str], PrivateStateAttr]]
 
 
 def closed_now(state: Any, closed_at_start: Sequence[str] = ()) -> list[str]:
@@ -71,14 +79,22 @@ class PrivateReadMiddleware(AgentMiddleware[PrivateReadState, Any]):
         self._read_before = read_before
         self._closed = list(closed)
 
+    def _closed_at_start(self, state: Any) -> list[str]:
+        found: Any = (
+            cast(dict[str, Any], state).get("closed_at_start")
+            if isinstance(state, Mapping)
+            else None
+        )
+        return _union(self._closed, _strings(found))
+
     @override
     async def abefore_agent(self, state: PrivateReadState, runtime: Any) -> dict[str, Any] | None:
-        if not self._read_before and not self._closed:
-            return None
-        return {
-            "private_read": self._read_before or bool(self._closed),
-            "closed_tools": self._closed,
-        }
+        # A Subagent starts with what its parent closed before handing it the work.
+        update: dict[str, Any] = {"closed_at_start": closed_now(state, self._closed)}
+        if self._read_before or self._closed:
+            update["private_read"] = True
+            update["closed_tools"] = self._closed
+        return update
 
     @override
     async def awrap_model_call(
@@ -86,7 +102,7 @@ class PrivateReadMiddleware(AgentMiddleware[PrivateReadState, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage:
-        closed = closed_now(request.state, self._closed)
+        closed = self._closed_at_start(request.state)
         if not closed:
             return await handler(request)
         tools = [tool for tool in request.tools if _name(tool) not in closed]
@@ -102,18 +118,55 @@ class PrivateReadMiddleware(AgentMiddleware[PrivateReadState, Any]):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
+        before = set(closed_now(request.state, self._closed))
         result = await handler(request)
-        reads: Any = result.artifact if isinstance(result, ToolMessage) else None
+        if isinstance(result, Command):
+            return _with_note_for(result, before)
+        reads: Any = result.artifact
         if not isinstance(reads, dict):
             return result
         found = cast(dict[str, Any], reads)
+        closed = _strings(found.get("closed")) or []
+        newly = [name for name in closed if name not in before]
+        if newly:
+            result = _noted(result, newly)
         update: dict[str, Any] = {"messages": [result]}
         if found.get("private_read") is True:
             update["private_read"] = True
-        closed = _strings(found.get("closed"))
         if closed:
             update["closed_tools"] = closed
         return Command(update=update) if len(update) > 1 else result
+
+
+def _noted(message: ToolMessage, names: Sequence[str]) -> ToolMessage:
+    """The tool's answer, then the note on the tools its call closed."""
+    note = closed_note(names)
+    content: Any = message.content
+    if isinstance(content, str):
+        return message.model_copy(update={"content": f"{content}\n\n{note}"})
+    blocks = [*cast(list[Any], content), {"type": "text", "text": f"\n\n{note}"}]
+    return message.model_copy(update={"content": blocks})
+
+
+def _with_note_for(result: Command[Any], before: set[str]) -> Command[Any]:
+    """A Subagent's report (deepagents' `task`), with the note on what its reads closed."""
+    update: Any = result.update
+    if not isinstance(update, dict):
+        return result
+    found = cast(dict[str, Any], update)
+    newly = [name for name in _strings(found.get("closed_tools")) or [] if name not in before]
+    messages: Any = found.get("messages")
+    if not newly or not isinstance(messages, list):
+        return result
+    noted = [
+        _noted(m, newly) if isinstance(m, ToolMessage) else m for m in cast(list[Any], messages)
+    ]
+    return Command(
+        graph=result.graph,
+        update={**found, "messages": noted},
+        resume=result.resume,
+        goto=result.goto,
+    )
 
 
 def _strings(found: Any) -> list[str] | None:

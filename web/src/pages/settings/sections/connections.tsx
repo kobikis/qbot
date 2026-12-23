@@ -363,6 +363,7 @@ function ConnectionCard({
         <PasteSecret connection={connection} redirectUri={redirectUri} onChanged={onChanged} />
         {waiting !== undefined && <p className="m-0 text-sm text-needs-you">{waiting} qbot doesn&apos;t use them until you do.</p>}
         <MayReceiveReads connection={connection} onChanged={onChanged} />
+        <PublicAnswers connection={connection} onChanged={onChanged} />
         {connection.tools.length > 0 && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -398,19 +399,62 @@ function ConnectionCard({
 }
 
 function MayReceiveReads({ connection, onChanged }: { connection: McpConnection; onChanged: (changed: McpConnection) => void }) {
+  const on = connection.mayReceiveReads;
+  return (
+    <ConnectionSwitch
+      onChanged={onChanged}
+      on={on}
+      label="May receive what qbot read"
+      description={
+        on
+          ? "Its On tools stay open after qbot reads your Notes, mail or another server's answers, so what qbot read may reach it."
+          : `After qbot reads your data elsewhere in a Task, its On tools close for the rest of that Task (reads from ${connection.operator} itself don't).`
+      }
+      send={() => api<McpConnection>(path(connection.name, "/may-receive-reads"), { method: "PUT", body: { allowed: !on } })}
+    />
+  );
+}
+
+function PublicAnswers({ connection, onChanged }: { connection: McpConnection; onChanged: (changed: McpConnection) => void }) {
+  const on = connection.publicAnswers;
+  return (
+    <ConnectionSwitch
+      onChanged={onChanged}
+      on={on}
+      label="Its answers are public data"
+      description={
+        on
+          ? "Calling it doesn't count as reading your data, so it never closes your web search or the Browser. Only for a server of public data (prices, news, web pages), never your mail or files."
+          : "Its answers count as reading your data: after a call, other servers' On tools and the Browser close for the rest of the chat."
+      }
+      send={() => api<McpConnection>(path(connection.name, "/public-answers"), { method: "PUT", body: { public: !on } })}
+    />
+  );
+}
+
+function ConnectionSwitch({
+  onChanged,
+  on,
+  label,
+  description,
+  send,
+}: {
+  onChanged: (changed: McpConnection) => void;
+  on: boolean;
+  label: string;
+  description: string;
+  send: () => Promise<McpConnection>;
+}) {
   const id = useId();
   const [sending, setSending] = useState(false);
-  const on = connection.mayReceiveReads;
   return (
     <div className="flex items-center justify-between gap-4 rounded-lg border border-border-subtle px-3 py-2">
       <div className="flex flex-col gap-0.5">
         <span id={`${id}-label`} className="text-sm font-medium">
-          May receive what qbot read
+          {label}
         </span>
         <span id={`${id}-description`} className="text-xs text-muted-foreground">
-          {on
-            ? "Its On tools stay open after qbot reads your Notes, mail or another server's answers, so what qbot read may reach it."
-            : `After qbot reads your data elsewhere in a Task, its On tools close for the rest of that Task (reads from ${connection.operator} itself don't).`}
+          {description}
         </span>
       </div>
       <button
@@ -422,7 +466,7 @@ function MayReceiveReads({ connection, onChanged }: { connection: McpConnection;
         disabled={sending}
         onClick={async () => {
           setSending(true);
-          await changeConnection(() => api<McpConnection>(path(connection.name, "/may-receive-reads"), { method: "PUT", body: { allowed: !on } }), onChanged, "Couldn't change it");
+          await changeConnection(send, onChanged, "Couldn't change it");
           setSending(false);
         }}
         className={cn(
