@@ -74,6 +74,8 @@ type SignIn = Literal["none", "header-token", "oauth"]
 MCP_SIGNED_IN_PATH = "/settings/connections/signed-in"
 SIGN_IN_SECONDS = 10 * 60
 MAX_ATTEMPTS = 5
+# A connection added with no sign-in whose server asks for OAuth (qbot#78).
+NEEDS_OAUTH = "This server needs an OAuth sign-in. Remove it and add it again with Sign-in: OAuth."
 TOKEN_LIMIT = 4096
 CLIENT_LIMIT = 1024
 EXPIRY_MARGIN = 60.0
@@ -909,6 +911,8 @@ class McpConnections:
                 ):
                     self._access.pop(connection.name, None)
                     continue
+                if failure.offers_oauth and connection.sign_in == "none":
+                    raise McpFailure("server-refused", NEEDS_OAUTH) from None
                 raise
         raise AssertionError("unreachable")
 

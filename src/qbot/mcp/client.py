@@ -41,10 +41,13 @@ UNREACHABLE = "qbot couldn't reach the MCP server."
 class McpFailure(Exception):
     """Why a session with an MCP server stopped, in words for the Owner (never a credential)."""
 
-    def __init__(self, refusal: Refusal, words: str) -> None:
+    def __init__(self, refusal: Refusal, words: str, *, offers_oauth: bool = False) -> None:
         super().__init__(words)
         self.refusal: Refusal = refusal
         self.words = words
+        # The server's refusal named its OAuth metadata (RFC 9728's `resource_metadata`): it
+        # takes an OAuth sign-in (qbot#78).
+        self.offers_oauth = offers_oauth
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ class Session:
             async with self._http.stream(
                 "POST", self._url, content=json.dumps(message), headers=self._headers()
             ) as response:
-                _check_status(response.status_code)
+                _check_status(response.status_code, response.headers.get("www-authenticate", ""))
                 yield response
         except httpx.HTTPError as error:
             raise McpFailure("unreachable", _transport_words(error)) from None
@@ -230,9 +233,13 @@ def _transport_words(error: httpx.HTTPError) -> str:
     return UNREACHABLE
 
 
-def _check_status(status: int) -> None:
+def _check_status(status: int, challenge: str = "") -> None:
     if status in (401, 403):
-        raise McpFailure("server-refused", "The MCP server refused qbot's sign-in.")
+        raise McpFailure(
+            "server-refused",
+            "The MCP server refused qbot's sign-in.",
+            offers_oauth="resource_metadata=" in challenge.lower(),
+        )
     if 300 <= status < 400:
         raise McpFailure(
             "server-error", "The MCP server answered with a redirect, which qbot never follows."

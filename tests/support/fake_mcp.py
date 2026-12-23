@@ -155,7 +155,13 @@ class FakeMcp:
 
     async def _mcp(self, request: Request) -> Response:
         if not self._signed_in(request):
-            return Response(status_code=401, headers={"www-authenticate": "Bearer"})
+            # An OAuth server names its metadata, as MCP asks (RFC 9728); a token server doesn't.
+            challenge = "Bearer"
+            if self.auth == "oauth":
+                host = request.headers.get("host", "")
+                metadata = f"https://{host}/.well-known/oauth-protected-resource/mcp"
+                challenge = f'Bearer resource_metadata="{metadata}"'
+            return Response(status_code=401, headers={"www-authenticate": challenge})
         if request.method != "POST":
             return Response(status_code=200)
         message: dict[str, Any] = json.loads(await request.body())
