@@ -68,6 +68,7 @@ BIG = "https://big.example/"
 SLOW = "https://slow.example/"
 TRICKS = "https://tricky.example/"
 NEXT = "https://tricky.example/next"
+VIDEOS = "https://videos.example/"
 
 PAGES = {
     SEARCH: "hotel-search.html",
@@ -77,6 +78,9 @@ PAGES = {
     SHOW_COOKIES: "<title>Cookies</title><p>Cookies: {cookies}</p>",
     TRICKS: "tricks.html",
     NEXT: "<title>Next</title><p>The next page.</p>",
+    VIDEOS: '<title>Videos</title><h3><a href="/watch?v=one">The first video</a></h3>'
+    "<p>538K views</p><h3>Not a link</h3>",
+    f"{VIDEOS}watch?v=one": "<title>The first video</title><p>Playing.</p>",
     BIG: "<title>Big</title>"
     + "".join(f"<p>Paragraph {i} of a long page about Haifa's hotels.</p>" for i in range(900)),
 }
@@ -341,6 +345,21 @@ def test_read_page_reads_the_page_again_freshly(qbot: App) -> None:
     assert status == 200
     assert '[1] link "Carmel View Hotel" → https://stays.example/stay/carmel-view?' in text
     assert [c[1] for c in qbot.fake.calls] == ["goto", "snapshot"]
+
+
+def test_a_heading_that_is_a_link_carries_its_address_and_is_clicked_by_its_number(
+    qbot: App,
+) -> None:
+    qbot.turn_on()
+    grant = qbot.grant()
+
+    status, text = qbot.use(grant, "open_page", url=VIDEOS)
+
+    assert status == 200
+    assert '[1] heading "The first video" → https://videos.example/watch?v=one' in text
+    assert text.endswith('\n538K views\nheading "Not a link"')
+    status, text = qbot.use(grant, "click", n=1)
+    assert (status, text.splitlines()[0]) == (200, f"The Browser's page: {VIDEOS}watch?v=one")
 
 
 def test_read_page_before_any_page_is_open_says_to_open_one(qbot: App) -> None:

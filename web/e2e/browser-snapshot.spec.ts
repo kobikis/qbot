@@ -58,3 +58,23 @@ test("what no one sees is still left out", async ({ page }) => {
 
   expect(nodes).toEqual([{ role: "text", name: "Seen" }]);
 });
+
+test("a heading that is a link (a video's title) carries its address and a number", async ({ page }) => {
+  const nodes = await snapshot(
+    page,
+    `<body>
+       <h3><a href="https://www.youtube.com/watch?v=jVBlkOF8sHk">Watch me ship a feature</a></h3>
+       <p>538K views</p>
+       <h3>Not a link</h3>
+       <h3><a href="https://example.com/hidden" style="display: none">x</a>Its link hidden</h3>
+     </body>`,
+  );
+
+  expect(nodes).toEqual([
+    { role: "heading", name: "Watch me ship a feature", href: "https://www.youtube.com/watch?v=jVBlkOF8sHk" },
+    { role: "text", name: "538K views" },
+    { role: "heading", name: "Not a link" },
+    { role: "heading", name: "Its link hidden" },
+  ]);
+  expect(await page.locator("h3 a").first().getAttribute("data-qbot-n")).toBe("1");
+});
