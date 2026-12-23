@@ -43,6 +43,16 @@ async def test_a_refused_sign_in_is_said_without_the_token() -> None:
                 pass
     assert failed.value.refusal == "server-refused"
     assert failed.value.words == "The MCP server refused qbot's sign-in."
+    assert not failed.value.offers_oauth
+
+
+async def test_a_refusal_that_names_oauth_metadata_offers_oauth() -> None:
+    async with _http(FakeMcp(auth="oauth")) as http:
+        with pytest.raises(McpFailure) as failed:
+            async with session(http, URL, {}):
+                pass
+    assert failed.value.refusal == "server-refused"
+    assert failed.value.offers_oauth
 
 
 async def test_tools_qbot_cant_keep_are_left_out_and_descriptions_are_cut() -> None:

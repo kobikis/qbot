@@ -232,6 +232,21 @@ def test_a_refused_token_is_said_on_the_card(setup: Setup) -> None:
     assert added.json()["problem"] == "The MCP server refused qbot's sign-in."
 
 
+def test_a_server_that_asks_for_oauth_says_so_when_added_with_no_sign_in(setup: Setup) -> None:
+    # qbot#78: its 401 names its OAuth metadata, so the card says what to do.
+    added = setup.client.post("/api/mcp", json={"name": "charts", "url": URL, "signIn": "none"})
+    assert added.json()["status"] == "needs-attention"
+    assert added.json()["problem"] == (
+        "This server needs an OAuth sign-in. Remove it and add it again with Sign-in: OAuth."
+    )
+
+
+def test_a_server_that_names_no_oauth_is_refused_as_before(setup: Setup) -> None:
+    setup.fake.auth = "token"
+    added = setup.client.post("/api/mcp", json={"name": "keyed", "url": URL, "signIn": "none"})
+    assert added.json()["problem"] == "The MCP server refused qbot's sign-in."
+
+
 @pytest.mark.parametrize(
     ("body", "words"),
     [
