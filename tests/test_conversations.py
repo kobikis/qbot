@@ -367,6 +367,14 @@ def test_the_system_prompt_says_to_look_things_up_or_ask_first() -> None:
     assert "do the web research first" in prompt
 
 
+def test_the_system_prompt_says_to_look_up_rather_than_offer_to() -> None:
+    # qbot#80: asked for a ticker, it answered from memory and offered to fetch the quote.
+    prompt = system_prompt(datetime(2026, 12, 23, 19, 0, tzinfo=UTC))
+
+    assert "Never offer to look up what you can look up now: do it" in prompt
+    assert "give the current figure from a tool" in prompt
+
+
 def test_the_system_prompt_says_to_search_before_clicking_through_the_browser() -> None:
     # qbot#76: a price check spent its steps on a site's filters and never answered.
     prompt = system_prompt(datetime(2026, 12, 23, 7, 0, tzinfo=UTC))

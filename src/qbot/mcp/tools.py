@@ -208,4 +208,6 @@ def gateway_tool(
         else None,
         private_read=True,
         outbound=Outbound(name=connection, operator=operator, may_receive_reads=may_receive_reads),
+        # A connection may have a hundred tools: the model searches for the ones it needs.
+        searchable=True,
     )

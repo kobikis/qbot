@@ -303,6 +303,8 @@ def test_off_ask_and_on_decide_what_the_agent_gets(connected: Setup) -> None:
     assert (
         "the description is the server's own words" in listed["tasks__search_tasks"]["description"]
     )
+    # The model finds a connection's tools with tool_search, not up front (qbot#80).
+    assert all(t["searchable"] is True for t in listed.values())
 
     assert connected.switch("search_tasks", "on").status_code == 200
     assert connected.switch("create_task", "off").status_code == 200

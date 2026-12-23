@@ -11,7 +11,7 @@ after each call (with whether that call was a private read). That reaches the ag
 as the tool message's artifact (`qbot.agent.private_reads`); the model never sees it.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from langchain.tools import ToolRuntime
@@ -76,11 +76,13 @@ def _names(found: Any) -> list[str]:
 class GatewayTools:
     """qbot's tools for this run; `needs_approval`, those the agent pauses before
     (`interrupt_on`: each call waits for the Owner in the Inbox); `closed`, those closed after
-    a private read as the run starts."""
+    a private read as the run starts; `searchable`, those the model finds with `tool_search`
+    rather than being given up front (`qbot.agent.tool_search`)."""
 
     tools: list[BaseTool]
     needs_approval: list[str]
     closed: list[str]
+    searchable: list[str] = field(default_factory=list[str])
 
 
 async def gateway_tools(gateway: GatewayClient) -> GatewayTools:
@@ -90,4 +92,5 @@ async def gateway_tools(gateway: GatewayClient) -> GatewayTools:
         tools=[_tool(gateway, spec) for spec in specs],
         needs_approval=[str(spec["name"]) for spec in specs if spec.get("approval") is True],
         closed=_names(answer.get("closed")),
+        searchable=[str(spec["name"]) for spec in specs if spec.get("searchable") is True],
     )

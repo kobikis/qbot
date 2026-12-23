@@ -33,6 +33,9 @@ then the model must answer with what it has (`qbot.agent.step_limit`). The graph
 well above that, as a backstop; a run that ends without an answer either way says so in plain
 words.
 
+**Tool search** (qbot#80): an MCP connection's tools aren't given to the model up front; it finds
+them with `tool_search` (`qbot.agent.tool_search`), which never finds a closed one.
+
 **Subagents** (ADR-0003): deepagents' default general-purpose Subagent is replaced by qbot's own
 (same name, so deepagents doesn't add its default), as deepagents' Subagents don't inherit the
 parent's middleware. It carries qbot's own middleware (private reads, Skills, Facts) in the
@@ -77,6 +80,7 @@ from qbot.agent.skills import (
     skill_read,
 )
 from qbot.agent.step_limit import MAX_TURNS, StepLimitMiddleware
+from qbot.agent.tool_search import tool_search
 from qbot.agent.tools import gateway_tools
 
 Emit = Callable[[AgentEvent], Awaitable[None]]
@@ -228,8 +232,11 @@ async def run_task(
             """qbot's own middleware, fresh for the agent and for its Subagent, in this order.
             FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11). The
             Skills middleware has a name of its own, so deepagents keeps it here, before the
-            Facts. The private-read middleware's note comes before both."""
+            Facts. The private-read middleware's note comes before both. The tool search comes
+            first, so the private-read middleware still takes closed tools out of what it adds."""
+            search = tool_search(found.tools, found.searchable, found.closed)
             return [
+                *([search] if search is not None else []),
                 cast(
                     AgentMiddleware[Any, Any, Any],
                     PrivateReadMiddleware(read_before=request.read_private, closed=found.closed),
