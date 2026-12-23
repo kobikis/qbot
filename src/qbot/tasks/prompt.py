@@ -21,8 +21,9 @@ from qbot.time_zone import owner_zone
 type PromptPart = Callable[[sqlite3.Connection, str], str | None]
 
 
-# Do the work, or ask first; and look outside before reading the Owner's data (qbot#72). This only
-# shapes what the model does: the gateway closes the tools after a private read whatever it does.
+# Do the work, or ask first; look outside before reading the Owner's data (qbot#72); link what you
+# name (qbot#92). This only shapes what the model does: the gateway closes the tools after a
+# private read whatever it does.
 WORK = (
     "Do the work with your tools. A request to find, compare or check something that changes "
     "(fares, places to stay, car hire, prices, availability, opening hours) is answered by "
@@ -31,6 +32,8 @@ WORK = (
     "names something with a figure that changes (a share or its ticker, a currency, a fare), "
     "give the current figure from a tool, with where it came from. If none of your tools has "
     "it, search for one with tool_search first.\n"
+    "When you name a video, article, listing or product you found, link it to its own page, "
+    "with the address your tools gave you, never one you made up.\n"
     "Before you start, check you have what the search needs: for a trip, the dates or a window, "
     "where from, who travels, and a budget if it matters. If something is missing, ask for all "
     "of it in one short message and do nothing else yet. If you have it, go ahead without "
