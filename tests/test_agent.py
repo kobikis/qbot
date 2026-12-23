@@ -10,6 +10,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
 import support.tool_area
+from qbot.agent import run
 from qbot.agent.fake_model import ScriptedChatModel, scripted
 from qbot.agent.gateway_client import GatewayClient
 from qbot.agent.protocol import (
@@ -21,7 +22,8 @@ from qbot.agent.protocol import (
     StepEvent,
     TaskRequest,
 )
-from qbot.agent.run import run_task
+from qbot.agent.run import OUT_OF_STEPS, run_task
+from qbot.agent.step_limit import MAX_TURNS, WRAP_UP
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import discover_tools
@@ -201,6 +203,55 @@ async def test_a_model_that_fails_ends_the_task_with_a_reason(gateway: Gateway) 
     [failed] = events
     assert isinstance(failed, FailedEvent)
     assert failed.reason.startswith("qbot's agent failed: ")
+
+
+def _searches(count: int) -> list[AIMessage]:
+    return [_call("search_notes", f"c{n}", query="dentist") for n in range(count)]
+
+
+async def test_once_its_steps_are_used_the_model_is_told_to_answer_now(gateway: Gateway) -> None:
+    # qbot#76: a Task that would keep calling tools gets MAX_TURNS turns, then must answer.
+    model = Recording(messages=iter([*_searches(MAX_TURNS), "Found some of it."]))
+    Recording.seen = []
+    events = await _run(gateway, open_task(gateway), model)
+
+    assert events[-1] == AnswerEvent(text="Found some of it.")
+    assert len(Recording.seen) == MAX_TURNS + 1
+    assert str(Recording.seen[-1][-1].content) == WRAP_UP
+    assert all(WRAP_UP not in str(m.content) for m in Recording.seen[-2])
+
+
+async def test_tool_calls_made_after_the_steps_are_used_are_dropped(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+    last = AIMessage(
+        content=[{"type": "text", "text": "Prices so far: 555."}],
+        tool_calls=[{"name": "search_notes", "args": {"query": "more"}, "id": "late"}],
+    )
+    events = await _run(gateway, grant, scripted(*_searches(MAX_TURNS), last))
+
+    assert events[-1] == AnswerEvent(text="Prices so far: 555.")
+    assert events.count(StepEvent(tool="search_notes")) == MAX_TURNS
+
+
+async def test_a_task_out_of_steps_with_no_answer_says_so(gateway: Gateway) -> None:
+    events = await _run(gateway, open_task(gateway), scripted(*_searches(MAX_TURNS + 1)))
+
+    assert events[-1] == FailedEvent(reason=OUT_OF_STEPS)
+
+
+async def test_the_graphs_own_limit_is_told_in_plain_words(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The backstop, should a run pass the graph's limit before the step budget ends it.
+    monkeypatch.setattr(run, "RECURSION_LIMIT", 12)
+    events = await _run(gateway, open_task(gateway), scripted(*_searches(10), "Done."))
+
+    assert events[-1] == FailedEvent(reason=OUT_OF_STEPS)
+
+
+def test_the_graphs_limit_leaves_room_for_every_turn() -> None:
+    # About 5 graph steps a turn (the model, the tools, the middleware's hooks around them).
+    assert run.RECURSION_LIMIT >= 6 * MAX_TURNS
 
 
 async def test_without_its_key_the_agent_gets_nowhere(gateway: Gateway) -> None:

@@ -28,6 +28,11 @@ container does, so the app resumes the Task rather than failing it.
 **Private reads** (ADR-0004): `PrivateReadMiddleware` hides the tools the gateway closed after a
 private read (`qbot.agent.private_reads`); the gateway refuses them whatever the agent does.
 
+**Steps** (qbot#76): `StepLimitMiddleware` gives a Task, and each Subagent, 40 turns of the model;
+then the model must answer with what it has (`qbot.agent.step_limit`). The graph's own limit sits
+well above that, as a backstop; a run that ends without an answer either way says so in plain
+words.
+
 **Subagents** (ADR-0003): deepagents' default general-purpose Subagent is replaced by qbot's own
 (same name, so deepagents doesn't add its default), as deepagents' Subagents don't inherit the
 parent's middleware. It carries qbot's own middleware (private reads, Skills, Facts) in the
@@ -44,6 +49,7 @@ from deepagents.middleware.subagents import SubAgent
 from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command, Interrupt
 
 from qbot.agent.checkpointer import GatewayCheckpointSaver
@@ -70,12 +76,20 @@ from qbot.agent.skills import (
     gateway_skills,
     skill_read,
 )
+from qbot.agent.step_limit import MAX_TURNS, StepLimitMiddleware
 from qbot.agent.tools import gateway_tools
 
 Emit = Callable[[AgentEvent], Awaitable[None]]
 
-# How many graph steps one Task may take before LangGraph stops it.
-RECURSION_LIMIT = 100
+# How many graph steps one run may take before LangGraph stops it. One turn of the model takes
+# about 5 (the model, the tools, and the middleware's hooks around them), so this sits well above
+# `MAX_TURNS`: the step budget ends a Task with an answer first (qbot#76).
+RECURSION_LIMIT = 10 * MAX_TURNS
+# What the Owner reads when a Task ran out of steps without an answer.
+OUT_OF_STEPS = (
+    "qbot used all the steps a Task may take without reaching an answer. Try asking for less "
+    "at once, or one site at a time."
+)
 # The decisions the Owner can make on a paused call: no edits, no answering for the tool.
 DECISIONS: list[Literal["approve", "reject"]] = ["approve", "reject"]
 # The HITL node repeats the paused AIMessage when it resumes: its calls aren't new steps.
@@ -206,7 +220,11 @@ async def run_task(
         backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})
         facts = await load_facts(gateway)
 
-        def qbot_middleware() -> list[AgentMiddleware[Any, Any, Any]]:
+        steps = StepLimitMiddleware()
+
+        def qbot_middleware(
+            limit: StepLimitMiddleware | None = None,
+        ) -> list[AgentMiddleware[Any, Any, Any]]:
             """qbot's own middleware, fresh for the agent and for its Subagent, in this order.
             FactsMiddleware stays last: the Owner's Facts end the system prompt (qbot#11). The
             Skills middleware has a name of its own, so deepagents keeps it here, before the
@@ -216,6 +234,7 @@ async def run_task(
                     AgentMiddleware[Any, Any, Any],
                     PrivateReadMiddleware(read_before=request.read_private, closed=found.closed),
                 ),
+                limit or StepLimitMiddleware(),
                 RescanningSkillsMiddleware(backend),
                 FactsMiddleware(facts),
             ]
@@ -223,7 +242,7 @@ async def run_task(
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             TodoListMiddleware(),
             MessageFilesMiddleware(request),
-            *qbot_middleware(),
+            *qbot_middleware(steps),
         ]
         agent = create_deep_agent(
             model=model,
@@ -277,10 +296,13 @@ async def run_task(
             return
         text = answer_text(last) if last is not None else ""
         if text == "":
-            await emit(FailedEvent(reason="qbot's model gave no answer."))
+            reason = OUT_OF_STEPS if steps.reached else "qbot's model gave no answer."
+            await emit(FailedEvent(reason=reason))
             return
         await emit(AnswerEvent(text=text))
     except httpx.TransportError:
         raise  # The way out is gone: stop, as a dead container does, and the app resumes it.
+    except GraphRecursionError:
+        await emit(FailedEvent(reason=OUT_OF_STEPS))
     except Exception as error:
         await emit(FailedEvent(reason=f"qbot's agent failed: {type(error).__name__}: {error}"))

@@ -367,6 +367,14 @@ def test_the_system_prompt_says_to_look_things_up_or_ask_first() -> None:
     assert "do the web research first" in prompt
 
 
+def test_the_system_prompt_says_to_search_before_clicking_through_the_browser() -> None:
+    # qbot#76: a price check spent its steps on a site's filters and never answered.
+    prompt = system_prompt(datetime(2026, 12, 23, 7, 0, tzinfo=UTC))
+
+    assert "Open the Browser only when a page has to be clicked through" in prompt
+    assert "stop and answer with what you have" in prompt
+
+
 def test_the_system_prompts_today_is_in_the_owners_time_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
