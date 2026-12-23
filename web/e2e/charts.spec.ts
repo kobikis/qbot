@@ -18,7 +18,7 @@ test("a chart the Task drew shows under its answer, with its numbers", async ({ 
   const task = page.getByRole("listitem", { name: `Chart: ${title}` });
   const chart = task.getByRole("img", { name: new RegExp(`^${title}: a line chart`) });
   await expect(chart).toBeVisible({ timeout: 30_000 });
-  await expect(task.getByText(`Chart: ${title} (in qbot's web app)`)).toBeVisible();
+  await expect(task.getByRole("list", { name: "What qbot did" })).toHaveText(`Chart: ${title}`);
   await expect(task.getByText("Source: Yahoo Finance")).toBeVisible();
 
   const box = await chart.boundingBox();

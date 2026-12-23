@@ -24,6 +24,8 @@ from typing import Any, Concatenate
 
 from fastapi import HTTPException
 
+from qbot.charts import picture
+from qbot.charts.store import Chart
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
@@ -727,6 +729,7 @@ class TelegramBot:
         if followed.status_message is not None and followed.kind != "schedule":
             await self.edit(followed.chat_id, followed.status_message, status_line(view, now))
         message_id = await self.send(followed.chat_id, words.task_ended(view), "qbot's answer")
+        await self._send_charts(followed.chat_id, view.charts)
 
         def answered(db: sqlite3.Connection) -> None:
             if message_id is not None:
@@ -735,6 +738,29 @@ class TelegramBot:
 
         await self._db(answered)
         self._spawn(self.sweep())
+
+    async def _send_charts(self, chat_id: int, charts: list[Chart]) -> None:
+        """Each chart the Task drew, as a photo right after its answer (qbot#86). One Telegram
+        doesn't take is logged; the answer has gone either way."""
+        for chart in charts:
+            if self._stopped:
+                return
+            try:
+                png = await asyncio.to_thread(picture.png, chart)
+                sent = await self._client.send_photo(chat_id, png, chart.title)
+            except TelegramUnreachable as unreachable:
+                log.warning("The Telegram bot couldn't send a chart: %s", unreachable)
+                return
+            except Exception:
+                log.exception("Couldn't draw or send a chart for Telegram")
+                return
+            if not sent.get("ok"):
+                log.warning(
+                    "Telegram didn't take a chart (%s): %s",
+                    sent.get("error_code"),
+                    without_tokens(str(sent.get("description") or "no reason given")),
+                )
+                return
 
     # --- What waits for the Owner ---
 

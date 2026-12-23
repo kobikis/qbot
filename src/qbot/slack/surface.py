@@ -30,6 +30,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from qbot.charts import picture
+from qbot.charts.store import Chart
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
@@ -38,7 +40,14 @@ from qbot.lists import chat as list_chat
 from qbot.lists.items import ShowList, parse_list_command
 from qbot.skills.drafts import parse_save_as_skill
 from qbot.slack import render
-from qbot.slack.api import Posted, SlackApi, SlackMessage, with_rich_text
+from qbot.slack.api import (
+    Posted,
+    SlackApi,
+    SlackApiError,
+    SlackImage,
+    SlackMessage,
+    with_rich_text,
+)
 from qbot.surfaces import actions, owners, places
 from qbot.surfaces.actions import ActionRefused
 from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
@@ -54,6 +63,12 @@ from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.words import is_todo_list
 
 log = logging.getLogger("qbot.slack")
+
+CHARTS_NEED_SCOPE = (
+    "Slack refused a chart's picture: qbot's app lacks the files:write scope. In the app's "
+    "settings, under OAuth & Permissions, add files:write to the Bot Token Scopes and reinstall "
+    "the app. Its answers still come, with a line naming each chart."
+)
 
 _MENTION = re.compile(r"<@[A-Z0-9]+>")
 _CLAIM = re.compile(r"^\s*claim\s+#?(\d{4,12})\s*$", re.I)
@@ -126,6 +141,8 @@ class SlackSurface:
         self._claims = claims
         self.claim_refusal: str | None = None
         """Why the last claim sent to the bot was refused, for Settings → Slack."""
+        self.charts_problem: str | None = None
+        """Why the last chart's picture wasn't posted, for Settings → Slack (qbot#86)."""
         self.delivery = Delivery(
             database=database, tasks=tasks, clock=clock, surface="slack", send=self._send
         )
@@ -352,6 +369,7 @@ class SlackSurface:
         where = Where.of(item.place)
         if isinstance(item, AnswerOut):
             posted = await self._slack.post_message(where.message(render.answer(item.task)))
+            await self._post_charts(item.task.charts, posted.channel, where.thread_ts)
             if where.thread_ts is None and item.task.conversationId is not None:
                 # An answer posted on its own starts a thread: a reply there continues it.
                 async with self._database.transaction() as db:
@@ -380,6 +398,31 @@ class SlackSurface:
             channel, _, ts = item.under.partition(":")
             where = Where(channel=channel, thread_ts=ts)
         return _message_id(await self._slack.post_message(where.message(rendered)))
+
+    async def _post_charts(self, charts: list[Chart], channel: str, thread_ts: str | None) -> None:
+        """Each chart the Task drew, as a picture right under its answer. One Slack refuses is
+        logged and said in Settings → Slack; the answer has gone either way."""
+        for chart in charts:
+            try:
+                png = await asyncio.to_thread(picture.png, chart)
+                await self._slack.upload_image(
+                    SlackImage(
+                        channel=channel,
+                        png=png,
+                        title=chart.title,
+                        alt=picture.describe(chart),
+                        thread_ts=thread_ts,
+                    )
+                )
+            except SlackApiError as refused:
+                if refused.code == "missing_scope":
+                    self.charts_problem = CHARTS_NEED_SCOPE
+                log.warning("Slack didn't take a chart's picture: %s", refused.code)
+                return
+            except Exception:
+                log.exception("Couldn't post a chart's picture to Slack")
+                return
+            self.charts_problem = None
 
     # --- Save as skill ---
 

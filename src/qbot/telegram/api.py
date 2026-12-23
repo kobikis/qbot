@@ -1,8 +1,8 @@
 """Telegram's Bot API, as much of it as qbot uses (https://core.telegram.org/bots/api), ported from
 software-factory's packages/telegram `bot-api.ts`: `getMe` to check a token, `getUpdates` long
 polling (never a webhook, so qbot needs no public address), `sendMessage` and `editMessageText`
-with inline keyboards, `answerCallbackQuery` for button presses, and `getFile` with the download
-for what the Owner sends.
+with inline keyboards, `answerCallbackQuery` for button presses, `getFile` with the download
+for what the Owner sends, and `sendPhoto` for a chart qbot drew (qbot#86).
 
 The token is a separate argument of every call, so only `HttpBotApi` ever builds Telegram's
 `bot<token>` address: only for a value shaped like a bot token, never logged, never in an error.
@@ -24,8 +24,9 @@ type Button = tuple[str, str]
 """An inline keyboard button: its words, and the `callback_data` it sends back (1-64 bytes)."""
 type Keyboard = list[list[Button]]
 
-# Telegram takes 1-4096 characters of text in a message.
+# Telegram takes 1-4096 characters of text in a message, and 0-1024 in a photo's caption.
 MAX_MESSAGE_LENGTH = 4096
+MAX_CAPTION_LENGTH = 1024
 # The largest file the Bot API lets a bot download.
 DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_BASE = "https://api.telegram.org"
@@ -73,6 +74,10 @@ class BotApi(Protocol):
         Exception saying why Telegram wouldn't."""
         ...
 
+    async def send_photo(self, token: str, chat_id: int, png: bytes, caption: str) -> Result:
+        """`sendPhoto` with a PNG qbot drew, uploaded as a file; plain-text caption."""
+        ...
+
 
 def result_from(body: object, status: int) -> Result:
     """Telegram's answer, checked: nothing about its shape is trusted."""
@@ -118,6 +123,26 @@ class HttpBotApi:
             raise TelegramUnreachable("timeout") from None
         except httpx.HTTPError:
             # Whatever httpx raised may name the address: none of it goes on.
+            raise TelegramUnreachable("network") from None
+        try:
+            body = response.json()
+        except ValueError:
+            return {"ok": False, "error_code": response.status_code}
+        return result_from(body, response.status_code)
+
+    async def send_photo(self, token: str, chat_id: int, png: bytes, caption: str) -> Result:
+        if not is_bot_token(token):
+            return {"ok": False, "error_code": 401, "description": "Unauthorized"}
+        try:
+            response = await self._client.post(
+                f"{self._base}/bot{token}/sendPhoto",
+                data={"chat_id": str(chat_id), "caption": caption[:MAX_CAPTION_LENGTH]},
+                files={"photo": ("chart.png", png, "image/png")},
+                timeout=60.0,
+            )
+        except httpx.TimeoutException:
+            raise TelegramUnreachable("timeout") from None
+        except httpx.HTTPError:
             raise TelegramUnreachable("network") from None
         try:
             body = response.json()
@@ -218,3 +243,6 @@ class BotClient:
 
     async def download(self, file_path: str) -> bytes:
         return await self._api.download(self._token, file_path)
+
+    async def send_photo(self, chat_id: int, png: bytes, caption: str) -> Result:
+        return await self._api.send_photo(self._token, chat_id, png, caption)

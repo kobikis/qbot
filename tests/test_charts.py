@@ -72,7 +72,7 @@ def test_keeps_the_chart_with_the_task_and_names_it_under_the_answer(gateway: Ga
 
     assert response.status_code == 200, response.text
     assert response.json()["content"][0]["text"].startswith("Drawn under your answer.")
-    assert grant.answer_lines == ["Chart: NVDA over the past year (in qbot's web app)"]
+    assert grant.answer_lines == ["Chart: NVDA over the past year"]
     assert _charts(gateway) == [NVDA]
 
 
@@ -163,5 +163,5 @@ def test_the_owner_gets_the_chart_with_the_answer(owner: TestClient) -> None:
 
     assert done["status"] == "done", done
     assert done["charts"] == [NVDA]
-    assert done["lines"] == ["Chart: NVDA over the past year (in qbot's web app)"]
+    assert done["lines"] == ["Chart: NVDA over the past year"]
     assert owner.get("/api/tasks").json()[0]["charts"] == [NVDA]

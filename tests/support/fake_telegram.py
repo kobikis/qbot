@@ -71,6 +71,8 @@ class _State:
     presses: set[str] = field(default_factory=set[str])
     files: dict[str, tuple[bytes, int]] = field(default_factory=dict[str, tuple[bytes, int]])
     calls: list[str] = field(default_factory=list[str])
+    # Photos the bot sent (qbot#86): chat, caption and the PNG's bytes.
+    photos: list[tuple[int, str, bytes]] = field(default_factory=list[tuple[int, str, bytes]])
     conflicts: int = 0
     unreachable_sends: list[Literal["network", "timeout"]] = field(
         default_factory=list[Literal["network", "timeout"]]
@@ -222,6 +224,10 @@ class FakeTelegram:
         with self._lock:
             return list(self._s.calls)
 
+    def photos(self) -> list[tuple[int, str, bytes]]:
+        with self._lock:
+            return list(self._s.photos)
+
     def pending_updates(self) -> int:
         with self._lock:
             return len(self._s.updates)
@@ -276,6 +282,19 @@ class FakeTelegram:
                     "file_path": f"documents/{params['file_id']}",
                 },
             }
+
+    async def send_photo(self, token: str, chat_id: int, png: bytes, caption: str) -> Result:
+        with self._lock:
+            self._s.calls.append("sendPhoto")
+            if token != TOKEN:
+                return {"ok": False, "error_code": 401, "description": "Unauthorized"}
+            if chat_id not in self._s.chats:
+                return _bad("chat not found")
+            if not png.startswith(b"\x89PNG") or len(caption) > 1024:
+                return _bad("wrong photo")
+            self._s.photos.append((chat_id, caption, png))
+            message_id = self._next_message()
+        return {"ok": True, "result": {"message_id": message_id, "chat": {"id": chat_id}}}
 
     async def download(self, token: str, file_path: str) -> bytes:
         with self._lock:

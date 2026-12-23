@@ -44,6 +44,8 @@ class SlackView(BaseModel):
     owner: str | None
     claimExpiresAt: str | None
     claimRefusal: str | None
+    # Why the last chart's picture wasn't posted (qbot#86): files:write is missing.
+    chartsProblem: str | None = None
     manifest: str
     newAppUrl: str
 
@@ -70,6 +72,7 @@ def _view(slack: SlackService, database: Database) -> SlackView:
         owner=owner,
         claimExpiresAt=None if expires is None else timestamp(expires),
         claimRefusal=None if slack.surface is None else slack.surface.claim_refusal,
+        chartsProblem=None if slack.surface is None else slack.surface.charts_problem,
         manifest=manifest_json(),
         newAppUrl=new_app_url(),
     )

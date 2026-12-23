@@ -881,3 +881,35 @@ def test_a_file_over_20_mb_is_refused_with_where_to_add_it(phone: Phone) -> None
     eventually(lambda: len(phone.to_owner()) == 1)
     assert phone.to_owner()[0].startswith("That file is over 20 MB")
     assert phone.client.get("/api/tasks").json() == []
+
+
+# --- Charts (qbot#86) ---
+
+CHART = {
+    "title": "NVDA over the past year",
+    "kind": "line",
+    "unit": "$",
+    "labels": ["Jan", "Jun", "Dec"],
+    "series": [{"name": "NVDA", "values": [191.13, 200.09, 138.57]}],
+    "source": "Yahoo Finance",
+}
+
+
+def test_a_chart_the_task_drew_comes_as_a_photo_after_its_answer(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    call = {"name": "show_chart", "args": CHART, "id": "chart-1"}
+    phone = Phone(settings, authenticator, proposing(call), tools=discover_tools())
+    try:
+        phone.telegram.message(OWNER, "nvidia 1 year")
+
+        [(chat, caption, png)] = eventually(phone.telegram.photos)
+        answer = eventually(lambda: next((t for t in phone.to_owner() if "Chart:" in t), None))
+        assert (chat, caption) == (OWNER["id"], "NVDA over the past year")
+        assert png.startswith(b"\x89PNG")
+        assert "\n\nChart: NVDA over the past year\n" in answer
+        assert phone.telegram.calls().index("sendPhoto") > phone.telegram.calls().index(
+            "sendMessage"
+        )
+    finally:
+        phone.close()
