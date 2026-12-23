@@ -52,6 +52,12 @@
   --failed: #f85149;
   --on-state: #0a0a0b;
   --destructive: #f85149;
+  /* Chart series (qbot#84), in this fixed order, never cycled: checked for colour-blind
+   * separation and 3:1 contrast on --card in each theme. Text never wears them. */
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
 }
 
 /*
@@ -88,6 +94,10 @@
     --failed: #c22d29;
     --on-state: #ffffff;
     --destructive: #c9302c;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+    --series-4: #f2a600;
   }
 }
 :root[data-theme="light"] {
@@ -119,6 +129,10 @@
   --failed: #c22d29;
   --on-state: #ffffff;
   --destructive: #c9302c;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
 }
 
 @theme inline {

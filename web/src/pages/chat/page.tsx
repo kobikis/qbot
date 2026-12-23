@@ -2,6 +2,7 @@ import { CircleAlert, MessageSquarePlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Page } from "@/components/shell/page";
+import { ChartView } from "@/components/chart";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -355,6 +356,9 @@ function TaskItem({
         ) : (
           <Markdown source={task.answer} renderLink={webLink} compact testId="task-answer" className="text-sm" />
         ))}
+      {task.charts?.map((chart, index) => (
+        <ChartView key={`${index}:${chart.title}`} chart={chart} className="mt-1" />
+      ))}
       {task.failure !== null && <p className="m-0 text-sm text-failed">{task.failure}</p>}
       {task.lines.length > 0 && (
         <ul aria-label="What qbot did" className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-muted-foreground">

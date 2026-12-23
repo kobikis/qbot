@@ -1,11 +1,13 @@
 import { CalendarClock, CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { ChartView } from "@/components/chart";
 import { Page } from "@/components/shell/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import type { Chart } from "@/lib/chart";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -227,8 +229,8 @@ function ScheduleRow({
   );
 }
 
-/** The values a Schedule's runs track, each with its latest value and a table of its values,
- * newest first; the Owner can delete one. Charts come after cutover. */
+/** The values a Schedule's runs track, each with its latest value, a line chart once it has two
+ * (qbot#84) and a table of its values, newest first; the Owner can delete one. */
 function TrackedValues({ schedule, onChanged }: { schedule: Schedule; onChanged: () => Promise<void> }) {
   if (schedule.tracked.length === 0) return null;
   return (
@@ -246,6 +248,22 @@ function dayText(date: string): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${date}T00:00:00Z`));
 }
 
+function shortDay(date: string): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${date}T00:00:00Z`));
+}
+
+/** A tracked value as a chart: one line, a point a run, oldest first. */
+function trackedChart(series: TrackedSeries): Chart {
+  return {
+    title: series.name,
+    kind: "line",
+    unit: series.unit ?? "",
+    labels: series.points.map((point) => shortDay(point.date)),
+    series: [{ name: series.name, values: series.points.map((point) => point.value) }],
+    source: "",
+  };
+}
+
 function TrackedSeriesItem({ series, number, onChanged }: { series: TrackedSeries; number: number; onChanged: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false);
   const last = series.points.at(-1);
@@ -259,6 +277,7 @@ function TrackedSeriesItem({ series, number, onChanged }: { series: TrackedSerie
         <strong className="font-semibold text-foreground">{series.name}</strong>
         {last !== undefined && <span className="text-muted-foreground tabular-nums">{last.text}</span>}
       </span>
+      {series.points.length > 1 && <ChartView chart={trackedChart(series)} bare />}
       <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground">
           {series.points.length} {series.points.length === 1 ? "value" : "values"}

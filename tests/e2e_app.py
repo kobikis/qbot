@@ -112,6 +112,8 @@ BROWSER_PAGES = {
 SEND = "Send a message:"
 MCP_CALL = "MCP call:"
 REPLY = "Draft a reply:"
+# "Chart: <title>" draws a year of a share's price under the answer (qbot#84).
+CHART = "Chart:"
 # A question with this in it takes longer: long enough to write a follow-up while it works.
 SLOW = "(slow)"
 _slow = demo_model(delay=2.5)
@@ -143,6 +145,18 @@ def _model(request: TaskRequest) -> BaseChatModel:
         name = f"{connection}__create_task"
         call = {"name": name, "args": {"title": title[:200]}, "id": "mcp-1"}
         return ProposingChatModel(before=[searching(name)], calls=[call])
+    if request.text.startswith(CHART):
+        args = {
+            "title": request.text.removeprefix(CHART).strip()[:80] or "A chart",
+            "kind": "line",
+            "unit": "$",
+            "labels": ["Jan", "Mar", "May", "Jul", "Sep", "Nov", "Dec"],
+            "series": [
+                {"name": "NVDA", "values": [189.21, 172.4, 150.9, 160.5, 142, 131.3, 139.06]}
+            ],
+            "source": "Yahoo Finance",
+        }
+        return ProposingChatModel(calls=[{"name": "show_chart", "args": args, "id": "chart-1"}])
     if request.text.startswith(REPLY):
         body = request.text.removeprefix(REPLY).strip()[:2000] or "Thursday works."
         args = {
