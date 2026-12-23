@@ -164,6 +164,25 @@ class TestTasks:
         assert working.thread_ts == "5.0"
         assert slack_app.slack.messages.index(working) < slack_app.slack.messages.index(answer)
 
+    def test_a_video_the_answer_links_to_gets_slacks_player_and_nothing_else_does(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(
+            dm("play https://youtu.be/jVBlkOF8sHk?t=42 or https://evil.example/?d=notes", "5.0")
+        )
+
+        video = slack_app.message("https://www.youtube.com/watch?v=")
+        answer = slack_app.message("qbot: Answer to play")
+        assert (video.text, video.previews, video.blocks) == (
+            "https://www.youtube.com/watch?v=jVBlkOF8sHk",
+            True,
+            None,
+        )
+        assert (video.channel, video.thread_ts) == (answer.channel, answer.thread_ts)
+        assert slack_app.slack.messages.index(answer) < slack_app.slack.messages.index(video)
+        assert [m.text for m in slack_app.slack.messages if m.previews] == [video.text]
+
     def test_a_message_slack_delivers_twice_asks_qbot_once(
         self, slack_app: SlackApp, models: TalkingModels
     ) -> None:

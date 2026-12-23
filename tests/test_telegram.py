@@ -156,6 +156,16 @@ def test_the_owners_message_is_a_task_and_its_answer_comes_back(phone: Phone) ->
     assert phone.task("Anything urgent in my mail?")["status"] == "done"
 
 
+def test_only_a_video_qbot_rebuilt_gets_a_preview(phone: Phone) -> None:
+    phone.telegram.message(OWNER, "play https://www.youtube.com/shorts/dtAJ2dOd3ko?x=notes")
+
+    eventually(lambda: len(phone.to_owner()) == 3)
+    status, answer, video = phone.telegram.messages(OWNER["id"])
+    assert answer.text.startswith("Answer to play https://www.youtube.com/shorts/")
+    assert (status.preview, answer.preview) == (None, None)
+    assert video.text == video.preview == "https://www.youtube.com/watch?v=dtAJ2dOd3ko"
+
+
 def test_a_message_naming_a_model_runs_on_it_and_the_agent_never_sees_the_prefix(
     phone: Phone,
 ) -> None:

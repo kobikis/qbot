@@ -44,6 +44,7 @@ from qbot.lists.items import (
 from qbot.notes.store import NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import parse_save_as_skill
+from qbot.surfaces import videos
 from qbot.surfaces.words import (
     STATUS_EDIT_EVERY,
     audio_only,
@@ -204,7 +205,13 @@ class TelegramBot:
         job.add_done_callback(self._jobs.discard)
 
     async def send(
-        self, chat_id: int, text: str, what: str, keyboard: Keyboard | None = None
+        self,
+        chat_id: int,
+        text: str,
+        what: str,
+        keyboard: Keyboard | None = None,
+        *,
+        preview: str | None = None,
     ) -> int | None:
         """Sends a message; `what` names it in the log (never its text). When Telegram can't be
         reached it tries once more, a moment later: a message that timed out may have arrived
@@ -213,7 +220,7 @@ class TelegramBot:
             if self._stopped:
                 return None
             try:
-                sent = await self._client.send_message(chat_id, text, keyboard)
+                sent = await self._client.send_message(chat_id, text, keyboard, preview=preview)
             except TelegramUnreachable as unreachable:
                 if attempt == 2:
                     log.warning(
@@ -730,6 +737,10 @@ class TelegramBot:
             await self.edit(followed.chat_id, followed.status_message, status_line(view, now))
         message_id = await self.send(followed.chat_id, words.task_ended(view), "qbot's answer")
         await self._send_charts(followed.chat_id, view.charts)
+        for video in videos.video_ids(view.answer or ""):
+            # The one link Telegram previews: its address rebuilt by qbot from the video's id.
+            url = videos.video_url(video)
+            await self.send(followed.chat_id, url, "a video's link", preview=url)
 
         def answered(db: sqlite3.Connection) -> None:
             if message_id is not None:

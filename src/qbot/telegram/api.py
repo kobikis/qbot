@@ -188,6 +188,11 @@ def fitted(text: str) -> str:
     return text if len(text) <= MAX_MESSAGE_LENGTH else text[: MAX_MESSAGE_LENGTH - 1] + "…"
 
 
+# No link previews: every link in qbot's words may come from the model, and a preview makes
+# Telegram's servers open it as soon as the message arrives (qbot#90).
+_NO_PREVIEW: dict[str, Any] = {"is_disabled": True}
+
+
 def _markup(keyboard: Keyboard) -> dict[str, Any]:
     return {
         "inline_keyboard": [
@@ -211,9 +216,21 @@ class BotClient:
         return await self._api.call(self._token, method, params, timeout=timeout)
 
     async def send_message(
-        self, chat_id: int, text: str, keyboard: Keyboard | None = None
+        self,
+        chat_id: int,
+        text: str,
+        keyboard: Keyboard | None = None,
+        *,
+        preview: str | None = None,
     ) -> Result:
-        params: dict[str, Any] = {"chat_id": chat_id, "text": fitted(text)}
+        """Sends a message with no link preview, unless `preview` is an address qbot wrote itself
+        (a video's, `qbot.surfaces.videos`, qbot#90): a preview makes Telegram's servers open the
+        link as the message arrives."""
+        params: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": fitted(text),
+            "link_preview_options": _NO_PREVIEW if preview is None else {"url": preview},
+        }
         if keyboard is not None:
             params["reply_markup"] = _markup(keyboard)
         return await self.call("sendMessage", params)
@@ -226,6 +243,7 @@ class BotClient:
             "chat_id": chat_id,
             "message_id": message_id,
             "text": fitted(text),
+            "link_preview_options": _NO_PREVIEW,
         }
         if keyboard is not None:
             params["reply_markup"] = _markup(keyboard)
