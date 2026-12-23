@@ -93,10 +93,16 @@ SNAPSHOT_JS = r"""
     if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") return true;
     if (style.display !== "contents") {
       const box = el.getBoundingClientRect();
-      if (box.width === 0 && box.height === 0 && style.overflow !== "visible") return true;
+      // A box with no width or no height that clips what overflows it shows nothing. Not the
+      // body: its overflow is the page's own scrolling, never a clip.
+      if ((box.width === 0 || box.height === 0) && style.overflow !== "visible" &&
+          el !== document.body) return true;
       if ((box.width <= 1 && box.height <= 1) && style.overflow === "hidden") return true;
+      // Moved off the page, where no one sees it. Only a box with a size: an empty one (a body
+      // 0px tall, its page all positioned, as YouTube's) shows its children wherever they are,
+      // and each of them is judged on its own (qbot#88).
       const left = box.right + window.scrollX, top = box.bottom + window.scrollY;
-      if (left <= 0 || top <= 0) return true;  // Moved off the page, where no one sees it.
+      if (box.width > 0 && box.height > 0 && (left <= 0 || top <= 0)) return true;
     }
     return false;
   };

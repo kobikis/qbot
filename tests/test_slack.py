@@ -164,6 +164,21 @@ class TestTasks:
         assert working.thread_ts == "5.0"
         assert slack_app.slack.messages.index(working) < slack_app.slack.messages.index(answer)
 
+    def test_a_message_slack_delivers_twice_asks_qbot_once(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("Okay, thanks", "5.0"))
+        slack_app.message("qbot: Answer to Okay, thanks")
+        slack_app.send(dm("Okay, thanks", "5.0"))
+        slack_app.send(dm("Okay, thanks", "6.0"))
+
+        slack_app.until(lambda: len(models.seen) == 2, "the second message")
+        time.sleep(0.2)
+        assert [text for text, _ in models.seen] == ["Okay, thanks", "Okay, thanks"]
+        tasks = slack_app.client.get("/api/tasks").json()
+        assert [t["text"] for t in tasks].count("Okay, thanks") == 2
+
     def test_a_message_naming_a_model_runs_on_it_and_the_agent_never_sees_the_prefix(
         self, slack_app: SlackApp
     ) -> None:

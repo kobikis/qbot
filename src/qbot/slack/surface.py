@@ -26,7 +26,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -35,7 +35,7 @@ from qbot.charts.store import Chart
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
-from qbot.deps import Clock
+from qbot.deps import Clock, timestamp
 from qbot.lists import chat as list_chat
 from qbot.lists.items import ShowList, parse_list_command
 from qbot.skills.drafts import parse_save_as_skill
@@ -63,6 +63,9 @@ from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.words import is_todo_list
 
 log = logging.getLogger("qbot.slack")
+
+# How long a message is remembered as taken: Slack's retries come within minutes.
+SEEN_FOR = timedelta(days=1)
 
 CHARTS_NEED_SCOPE = (
     "Slack refused a chart's picture: qbot's app lacks the files:write scope. In the app's "
@@ -180,6 +183,9 @@ class SlackSurface:
             direct = True
         else:
             return
+        if not await self._first_time(channel, ts):
+            log.info("Slack delivered a message again; it was taken already")
+            return
         user = event.get("user") if isinstance(event.get("user"), str) else None
         said = render.unescape(text).strip()
         where = Where(channel=channel, thread_ts=thread_ts or ts)
@@ -192,6 +198,22 @@ class SlackSurface:
             await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
             return
         await self._from_owner(said, where, direct=direct, in_thread=thread_ts is not None)
+
+    async def _first_time(self, channel: str, ts: str) -> bool:
+        """Whether this message is new: Slack may deliver one more than once (its retries, or a
+        connection it opened again), and a message asks qbot once (qbot#88)."""
+        now = self._clock()
+        async with self._database.transaction() as db:
+            db.execute(
+                "DELETE FROM slack_seen_messages WHERE seen_at < ?",
+                (timestamp(now - SEEN_FOR),),
+            )
+            taken = db.execute(
+                "INSERT INTO slack_seen_messages (message, seen_at) VALUES (?, ?) "
+                "ON CONFLICT (message) DO NOTHING",
+                (f"{channel}:{ts}", timestamp(now)),
+            )
+            return taken.rowcount == 1
 
     def _owner(self) -> str | None:
         with self._database.read() as db:
