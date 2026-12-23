@@ -3,9 +3,10 @@
 The input is strict and capped: a title, a kind, a unit, the labels along the bottom, up to four
 series of finite numbers (one per label, or a gap), and where the figures came from. qbot keeps
 it with the Task (`qbot.charts.store`, once per call id, so a resumed Task's re-run adds nothing)
-and adds a line under the answer naming it, which is what Slack and Telegram show. The web UI
-draws it as SVG of its own (`web/src/components/chart.tsx`): no markup from the model, nothing
-remote. It reads nothing of the Owner's and sends nothing out.
+and adds a line under the answer naming it. The web UI draws it as SVG of its own
+(`web/src/components/chart.tsx`); Slack and Telegram get it as a picture qbot drew
+(`qbot.charts.picture`, qbot#86): no markup from the model, nothing remote. It reads nothing
+of the Owner's and sends nothing out.
 """
 
 import re
@@ -68,7 +69,7 @@ DESCRIPTION = (
     "`labels` run along the bottom (dates, months or names, oldest first), and each series has "
     "one value per label, null where you have none. Use only numbers from your tools, never "
     "made-up or estimated ones, say in `source` where they came from, and keep the key figures "
-    "in your answer's text too. The Owner sees it in qbot's web app."
+    "in your answer's text too. The Owner sees it in qbot's web app, Slack and Telegram."
 )
 
 
@@ -84,7 +85,7 @@ def _show(ctx: ToolContext, args: ShowChart) -> ToolResult:
         source=args.source,
     )
     if store.add(ctx.db, ctx.task_id, ctx.call_id, chart):
-        ctx.add_answer_line(f"Chart: {args.title} (in qbot's web app)")
+        ctx.add_answer_line(f"Chart: {args.title}")
     return ToolResult(text="Drawn under your answer. Don't describe the chart or link to it.")
 
 

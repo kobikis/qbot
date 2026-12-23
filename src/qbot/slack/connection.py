@@ -16,7 +16,8 @@ BOT_TOKEN_SECRET = "slack-bot-token"  # noqa: S105 (a name, not a value)
 APP_TOKEN_SECRET = "slack-app-token"  # noqa: S105 (a name, not a value)
 
 # What qbot's Slack app needs: mentions and DMs read, messages written, and buttons.
-BOT_SCOPES = ["app_mentions:read", "chat:write", "im:history", "im:write"]
+# files:write posts a chart qbot drew as a picture under its answer (qbot#86).
+BOT_SCOPES = ["app_mentions:read", "chat:write", "files:write", "im:history", "im:write"]
 
 MANIFEST: dict[str, Any] = {
     "display_information": {

@@ -9,6 +9,8 @@ export interface SlackView {
   readonly owner: string | null;
   readonly claimExpiresAt: string | null;
   readonly claimRefusal: string | null;
+  /** Why the last chart's picture wasn't posted (qbot#86): the app lacks files:write. */
+  readonly chartsProblem?: string | null;
   readonly manifest: string;
   readonly newAppUrl: string;
 }

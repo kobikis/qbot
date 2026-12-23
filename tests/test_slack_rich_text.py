@@ -6,7 +6,14 @@ from typing import Any
 
 import pytest
 
-from qbot.slack.api import Block, Posted, SlackApiError, SlackMessage, with_rich_text
+from qbot.slack.api import (
+    Block,
+    Posted,
+    SlackApiError,
+    SlackImage,
+    SlackMessage,
+    with_rich_text,
+)
 from qbot.slack.rich_text import rich_text, rich_text_blocks, rich_text_mrkdwn
 
 pytestmark = pytest.mark.anyio
@@ -286,6 +293,9 @@ class Recording:
 
     async def update_message(self, message: SlackMessage) -> None:
         await self.post_message(message)
+
+    async def upload_image(self, image: SlackImage) -> None:
+        raise AssertionError("No picture here.")
 
 
 class TestPostingAsRichText:

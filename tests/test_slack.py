@@ -363,6 +363,68 @@ def rule_app(
         client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
 
 
+# --- Charts (qbot#86) ---
+
+CHART = {
+    "title": "NVDA over the past year",
+    "kind": "line",
+    "unit": "$",
+    "labels": ["Jan", "Jun", "Dec"],
+    "series": [{"name": "NVDA", "values": [191.13, 200.09, 138.57]}],
+    "source": "Yahoo Finance",
+}
+
+
+@pytest.fixture
+def chart_app(
+    settings: Settings, clock: FakeClock, authenticator: SoftAuthenticator
+) -> Iterator[SlackApp]:
+    call = {"name": "show_chart", "args": CHART, "id": "chart-1"}
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, proposing(call)),
+        gateway_tools=discover_tools(),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+class TestCharts:
+    def test_a_chart_the_task_drew_is_posted_as_a_picture_under_its_answer(
+        self, chart_app: SlackApp
+    ) -> None:
+        chart_app.send(dm("nvidia 1 year", "5.0"))
+
+        [image] = chart_app.until(lambda: chart_app.slack.images, "the chart")
+        answer = chart_app.message("qbot: Approved:")
+        assert (image.channel, image.thread_ts) == (f"D{OWNER}", "5.0")
+        assert image.title == "NVDA over the past year"
+        assert image.alt == (
+            "Line chart, NVDA over the past year: NVDA from $191.13 (Jan) to $138.57 (Dec)."
+        )
+        assert image.png.startswith(b"\x89PNG")
+        assert "Chart: NVDA over the past year" in answer.words
+        assert chart_app.surface.charts_problem is None
+
+    def test_without_files_write_the_answer_still_comes_and_settings_say_why(
+        self, chart_app: SlackApp
+    ) -> None:
+        chart_app.slack.refuse_uploads = "missing_scope"
+        chart_app.send(dm("nvidia 1 year", "5.0"))
+
+        answer = chart_app.message("qbot: Approved:")
+        chart_app.until(lambda: chart_app.surface.charts_problem, "the problem")
+        assert "Chart: NVDA over the past year" in answer.words
+        assert chart_app.slack.images == []
+        view = chart_app.client.get("/api/slack").json()
+        assert view["chartsProblem"] == chart_app.surface.charts_problem
+        assert "files:write" in view["chartsProblem"]
+
+
 class TestProposedSchedulesAndWatches:
     def test_one_from_a_task_that_read_external_content_says_so(self, rule_app: SlackApp) -> None:
         rule_app.send(dm(f"{AFTER_READING} schedule tomorrow at 5:00 remind me to check in", "5.0"))

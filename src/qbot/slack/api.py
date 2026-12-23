@@ -44,6 +44,18 @@ class SlackMessage:
 
 
 @dataclass(frozen=True)
+class SlackImage:
+    """A picture to post where a message went (in its thread when `thread_ts` is set): a chart
+    qbot drew (qbot#86). `channel` is the one `chat.postMessage` answered, a `D…` id for a DM."""
+
+    channel: str
+    png: bytes
+    title: str
+    alt: str
+    thread_ts: str | None = None
+
+
+@dataclass(frozen=True)
 class Posted:
     """Where a posted message is: a post to a user id lands in the DM with them (a `D…` id)."""
 
@@ -56,11 +68,24 @@ class SlackApi(Protocol):
 
     async def update_message(self, message: SlackMessage) -> None: ...
 
+    async def upload_image(self, image: SlackImage) -> None: ...
+
+
+# Where Slack's upload addresses are: the bytes of a file go nowhere else.
+UPLOAD_PREFIX = "https://files.slack.com/"
+
 
 class SlackWeb(Protocol):
-    """One Web API method called with a token: Slack's JSON answer, `ok` and the rest."""
+    """One Web API method called with a token: Slack's JSON answer, `ok` and the rest. `form`
+    sends the parameters form-encoded, for the methods that take no JSON. `upload` sends a file's
+    bytes to the address `files.getUploadURLExternal` gave, with no token: True if Slack took
+    them."""
 
-    async def call(self, method: str, token: str, params: dict[str, Any]) -> dict[str, Any]: ...
+    async def call(
+        self, method: str, token: str, params: dict[str, Any], *, form: bool = False
+    ) -> dict[str, Any]: ...
+
+    async def upload(self, url: str, data: bytes) -> bool: ...
 
 
 class HttpSlackWeb:
@@ -71,11 +96,16 @@ class HttpSlackWeb:
     ) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, transport=transport, timeout=15.0)
 
-    async def call(self, method: str, token: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def call(
+        self, method: str, token: str, params: dict[str, Any], *, form: bool = False
+    ) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {token}"}
         try:
-            response = await self._client.post(
-                method, headers={"Authorization": f"Bearer {token}"}, json=params
-            )
+            if form:
+                fields = {key: str(value) for key, value in params.items()}
+                response = await self._client.post(method, headers=headers, data=fields)
+            else:
+                response = await self._client.post(method, headers=headers, json=params)
         except httpx.TimeoutException:
             return {"ok": False, "error": "timeout"}
         except httpx.HTTPError:
@@ -89,6 +119,20 @@ class HttpSlackWeb:
         except ValueError:
             return {"ok": False, "error": "not_json"}
         return answer if isinstance(answer, dict) else {"ok": False, "error": "not_json"}  # pyright: ignore[reportUnknownVariableType]
+
+    async def upload(self, url: str, data: bytes) -> bool:
+        if not url.startswith(UPLOAD_PREFIX):
+            return False
+        try:
+            response = await self._client.post(
+                url,
+                content=data,
+                headers={"Content-Type": "application/octet-stream"},
+                timeout=60.0,
+            )
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -125,6 +169,33 @@ class WebSlackApi:
         answer = await self._web.call("chat.update", self._token, self._params(message))
         if not answer.get("ok"):
             raise SlackApiError(str(answer.get("error") or "unknown"))
+
+    async def upload_image(self, image: SlackImage) -> None:
+        """Slack's three steps: an upload address for the file, its bytes to that address (a
+        `files.slack.com` one only, with no token), then the file shared where `image` says.
+        Needs the `files:write` scope: without it Slack answers `missing_scope`."""
+        ticket = await self._web.call(
+            "files.getUploadURLExternal",
+            self._token,
+            {"filename": "chart.png", "length": len(image.png), "alt_txt": image.alt[:1000]},
+            form=True,
+        )
+        url, file_id = ticket.get("upload_url"), ticket.get("file_id")
+        if not ticket.get("ok") or not isinstance(url, str) or not isinstance(file_id, str):
+            raise SlackApiError(str(ticket.get("error") or "no_upload_url"))
+        if not url.startswith(UPLOAD_PREFIX):
+            raise SlackApiError("upload_url_not_slack")
+        if not await self._web.upload(url, image.png):
+            raise SlackApiError("upload_failed")
+        params: dict[str, Any] = {
+            "files": [{"id": file_id, "title": image.title}],
+            "channel_id": image.channel,
+        }
+        if image.thread_ts is not None:
+            params["thread_ts"] = image.thread_ts
+        shared = await self._web.call("files.completeUploadExternal", self._token, params)
+        if not shared.get("ok"):
+            raise SlackApiError(str(shared.get("error") or "unknown"))
 
 
 # Slack's errors for blocks it won't take; the text alone still posts.
@@ -191,6 +262,9 @@ class _RichText:
 
     async def update_message(self, message: SlackMessage) -> None:
         await self._send(message, update=True)
+
+    async def upload_image(self, image: SlackImage) -> None:
+        await self._api.upload_image(image)
 
 
 def with_rich_text(api: SlackApi) -> SlackApi:

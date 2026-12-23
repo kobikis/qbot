@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from qbot.slack.api import Posted, SlackApiError, SlackMessage
+from qbot.slack.api import Posted, SlackApiError, SlackImage, SlackMessage
 from qbot.slack.rich_text import rich_text_plain
 
 BOT_TOKEN = "xoxb-fake-bot-token"  # noqa: S105 (a fake)
@@ -75,6 +75,12 @@ class FakeSlack:
         self._ts = itertools.count(1)
         self.refuse: str | None = None
         self.refuse_tables = False
+        # Pictures shared (qbot#86), and Slack's error for an upload, as without files:write.
+        self.images: list[SlackImage] = []
+        self.refuse_uploads: str | None = None
+        self._uploads: dict[str, tuple[str, int]] = {}
+        self._file_ids = itertools.count(1)
+        self._bytes: dict[str, bytes] = {}
 
     async def post_message(self, message: SlackMessage) -> Posted:
         return self.post(message)
@@ -104,6 +110,45 @@ class FakeSlack:
         sent = self.find(message.channel, message.ts or "")
         sent.edits.append(shown(message.text, message.blocks))
         sent.text, sent.blocks = message.text, message.blocks
+
+    async def upload_image(self, image: SlackImage) -> None:
+        if self.refuse_uploads is not None:
+            raise SlackApiError(self.refuse_uploads)
+        self.images.append(image)
+
+    def upload_ticket(self, filename: str, length: int) -> dict[str, Any]:
+        if self.refuse_uploads is not None:
+            return {"ok": False, "error": self.refuse_uploads}
+        file_id = f"F{next(self._file_ids):04d}"
+        self._uploads[file_id] = (filename, length)
+        return {
+            "ok": True,
+            "file_id": file_id,
+            "upload_url": f"https://files.slack.com/upload/v1/{file_id}",
+        }
+
+    def uploaded(self, file_id: str, data: bytes) -> bool:
+        if file_id not in self._uploads or len(data) != self._uploads[file_id][1]:
+            return False
+        self._uploads[file_id] = (self._uploads[file_id][0], -1)
+        self._bytes[file_id] = data
+        return True
+
+    def complete(self, body: dict[str, Any]) -> dict[str, Any]:
+        [entry] = body["files"]
+        data = self._bytes.pop(entry["id"], None)
+        if data is None:
+            return {"ok": False, "error": "file_not_found"}
+        self.images.append(
+            SlackImage(
+                channel=body["channel_id"],
+                png=data,
+                title=entry["title"],
+                alt="",
+                thread_ts=body.get("thread_ts"),
+            )
+        )
+        return {"ok": True, "files": [{"id": entry["id"], "title": entry["title"]}]}
 
     def find(self, channel: str, ts: str) -> Sent:
         for sent in self.messages:
@@ -177,6 +222,17 @@ def web_transport(
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
         if calls is not None:
             calls.append((method, token))
+        if request.url.host == "files.slack.com" and slack is not None:
+            # The upload address takes the bytes alone: a token sent here would be a leak.
+            assert token == "", "A token went to Slack's upload address."
+            return httpx.Response(200 if slack.uploaded(method, request.content) else 400)
+        if method == "files.getUploadURLExternal" and slack is not None:
+            form = dict(httpx.QueryParams(request.content.decode()))
+            return httpx.Response(
+                200, json=slack.upload_ticket(form["filename"], int(form["length"]))
+            )
+        if method == "files.completeUploadExternal" and slack is not None:
+            return httpx.Response(200, json=slack.complete(json.loads(request.content)))
         if method == "auth.test":
             if bot != "ok" or not token.startswith("xoxb-"):
                 return httpx.Response(200, json={"ok": False, "error": bot})
