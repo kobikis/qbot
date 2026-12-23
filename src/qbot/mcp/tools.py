@@ -10,7 +10,10 @@ the Owner set (ADR-0004). This is how they meet the rest of qbot's rules:
 - Every tool is `outbound` (its arguments go to the server's operator) and a `private_read` held
   by that operator (what it answers may be the Owner's mail or calendar): after a private read
   of anything another operator holds, On tools close (`qbot.gateway.private_reads`), unless the
-  Owner let the connection receive what qbot has read.
+  Owner let the connection receive what qbot has read. A connection the Owner said answers
+  public data (prices, news, web search) isn't a private read: calling it closes nothing
+  (qbot#82).
+- Every tool is `searchable`: the model loads it with `tool_search` (`qbot.agent.tool_search`).
 
 **Arguments** are a JSON object checked against the tool's input schema's top level (required
 fields, types, no unknown fields when the schema forbids them) and capped. The checked arguments
@@ -182,6 +185,7 @@ def gateway_tool(
     host: str,
     operator: str,
     may_receive_reads: bool,
+    public_answers: bool,
     definition: Definition,
     ask: bool,
     binding: str,
@@ -206,7 +210,8 @@ def gateway_tool(
         )
         if ask
         else None,
-        private_read=True,
+        # What a server answers may be the Owner's (mail, files), unless they said it is public.
+        private_read=not public_answers,
         outbound=Outbound(name=connection, operator=operator, may_receive_reads=may_receive_reads),
         # A connection may have a hundred tools: the model searches for the ones it needs.
         searchable=True,

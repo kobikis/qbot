@@ -29,6 +29,15 @@ test("adding an MCP server with OAuth, then approving an Ask call in the Inbox",
   await expect(create.getByRole("radio", { name: "Ask" })).toHaveAttribute("aria-checked", "true");
   await expect(tools.getByRole("listitem", { name: "search_tasks" }).getByText("Read", { exact: true })).toBeVisible();
 
+  // Its answers count as reading the Owner's data until they say it is public data (qbot#82).
+  const isPublic = card.getByRole("switch", { name: "Its answers are public data" });
+  await expect(isPublic).toHaveAttribute("aria-checked", "false");
+  await isPublic.click();
+  await expect(isPublic).toHaveAttribute("aria-checked", "true");
+  await expect(card.getByText("never closes your web search or the Browser")).toBeVisible();
+  await isPublic.click();
+  await expect(isPublic).toHaveAttribute("aria-checked", "false");
+
   // Switching an action On warns first; it stays at Ask unless the Owner goes on.
   await create.getByRole("radio", { name: "On" }).click();
   const warning = create.getByRole("alertdialog", { name: "Switch create_task On?" });

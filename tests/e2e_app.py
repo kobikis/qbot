@@ -90,7 +90,7 @@ from support.fakes import MemorySecretStore
 from support.github_scripts import github_script
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
-from support.proposing_model import ProposingChatModel, send_call
+from support.proposing_model import ProposingChatModel, searching, send_call
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
 from support.skill_model import drafting_model
@@ -140,8 +140,9 @@ def _model(request: TaskRequest) -> BaseChatModel:
         return ProposingChatModel(calls=[send_call("send-1", "Dana", text)])
     if request.text.startswith(MCP_CALL):
         connection, _, title = request.text.removeprefix(MCP_CALL).strip().partition(" ")
-        call = {"name": f"{connection}__create_task", "args": {"title": title[:200]}, "id": "mcp-1"}
-        return ProposingChatModel(calls=[call])
+        name = f"{connection}__create_task"
+        call = {"name": name, "args": {"title": title[:200]}, "id": "mcp-1"}
+        return ProposingChatModel(before=[searching(name)], calls=[call])
     if request.text.startswith(REPLY):
         body = request.text.removeprefix(REPLY).strip()[:2000] or "Thursday works."
         args = {

@@ -89,7 +89,7 @@ Something qbot would do or keep that only takes effect once the Owner approves i
 _Avoid_: Request, suggestion, pending action
 
 **Private read**:
-qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. A search that finds nothing isn't one. After one, tools that could carry what was read to someone else are closed for the rest of the Task.
+qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. A search that finds nothing isn't one. Nor is calling a connection the Owner said answers with public data. After one, tools that could carry what was read to someone else are closed for the rest of the Task.
 _Avoid_: Taint, sensitive read
 
 **Operator**:

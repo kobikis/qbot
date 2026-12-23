@@ -82,6 +82,10 @@ class MayReceiveReads(_Body):
     allowed: bool
 
 
+class PublicAnswers(_Body):
+    public: bool
+
+
 class SetSwitch(_Body):
     switch: Switch
     seen: Annotated[str, Field(max_length=64)]
@@ -168,6 +172,14 @@ async def paste_secret(name: str, body: PasteSecret, mcp: McpDep) -> ConnectionV
             client_id=(body.clientId or "").strip() or None,
             client_secret=(body.clientSecret or "").strip() or None,
         )
+    except McpRefused as refused:
+        raise _refused(refused) from None
+
+
+@router.put("/{name}/public-answers")
+async def public_answers(name: str, body: PublicAnswers, mcp: McpDep) -> ConnectionView:
+    try:
+        return await mcp.set_public_answers(name, body.public)
     except McpRefused as refused:
         raise _refused(refused) from None
 

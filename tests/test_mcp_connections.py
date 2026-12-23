@@ -27,7 +27,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.fake_mcp import FakeMcp, tool
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, agent_client
-from support.proposing_model import proposing
+from support.proposing_model import proposing, searching
 
 URL = "https://tasks.mcp.example/mcp"
 
@@ -501,6 +501,36 @@ def test_a_connection_may_receive_what_qbot_read_if_the_owner_says_so(connected:
     assert len(connected.fake.calls) == 1
 
 
+def test_a_connection_whose_answers_are_public_closes_nothing(connected: Setup) -> None:
+    # qbot#82: a market-data call closed web search for the rest of the Conversation.
+    connected.add("prices", "https://prices.other.example/mcp")
+    connected.connect("prices")
+    connected.switch("search_tasks", "on")
+    connected.switch("search_tasks", "on", connection="prices")
+    view = connected.client.put("/api/mcp/prices/public-answers", json={"public": True}).json()
+    assert view["publicAnswers"] is True
+    grant = connected.task()
+
+    read = _call(connected, grant, "prices__search_tasks", {"query": "NVDA"})
+    other = _call(connected, grant, "tasks__search_tasks", {"query": "rent"})
+
+    assert read.json()["private_read"] is False
+    assert _mcp_only(read.json()["closed"]) == []
+    assert other.status_code == 200
+
+
+def test_answers_are_private_until_the_owner_says_otherwise(connected: Setup) -> None:
+    assert connected.connection("tasks")["publicAnswers"] is False
+    connected.client.put("/api/mcp/tasks/public-answers", json={"public": True})
+    view = connected.client.put("/api/mcp/tasks/public-answers", json={"public": False}).json()
+    assert view["publicAnswers"] is False
+    connected.switch("search_tasks", "on")
+
+    response = _call(connected, connected.task(), "tasks__search_tasks", {"query": "rent"})
+
+    assert response.json()["private_read"] is True
+
+
 def test_a_read_from_one_operator_closes_another_operators_on_tools(connected: Setup) -> None:
     connected.add("mail", "https://mail.other.example/mcp")
     connected.connect("mail")
@@ -594,7 +624,9 @@ def asking(settings: Settings, authenticator: SoftAuthenticator, fake: FakeMcp) 
         secret_store=secrets,
         clock=FakeClock(),
         mcp_network=McpNetwork(transport=httpx.ASGITransport(fake)),
-        agent_runner=lambda gateway: InProcessAgentRunner(gateway, proposing(call)),
+        agent_runner=lambda gateway: InProcessAgentRunner(
+            gateway, proposing(call, before=[searching("tasks__create_task")])
+        ),
     ) as client:
         register_owner(client, authenticator)
         setup = Setup(client, fake, secrets)

@@ -60,6 +60,8 @@ class Connection:
     sign_in: SignIn
     header: str | None
     may_receive_reads: bool
+    # The Owner said its answers are public data: its tools aren't private reads (qbot#82).
+    public_answers: bool
     listed_at: str | None
     problem: str | None
     oauth_issuer: str | None
@@ -97,6 +99,7 @@ def connections(db: sqlite3.Connection) -> list[Connection]:
             sign_in=cast(SignIn, row["sign_in"]),
             header=row["header"],
             may_receive_reads=bool(row["may_receive_reads"]),
+            public_answers=bool(row["public_answers"]),
             listed_at=row["listed_at"],
             problem=row["problem"],
             oauth_issuer=row["oauth_issuer"],
@@ -188,6 +191,10 @@ def set_may_receive_reads(db: sqlite3.Connection, name: str, allowed: bool) -> N
     db.execute(
         "UPDATE mcp_connections SET may_receive_reads = ? WHERE name = ?", (int(allowed), name)
     )
+
+
+def set_public_answers(db: sqlite3.Connection, name: str, public: bool) -> None:
+    db.execute("UPDATE mcp_connections SET public_answers = ? WHERE name = ?", (int(public), name))
 
 
 def signed_in(db: sqlite3.Connection, name: str, *, issuer: str, now: str) -> None:

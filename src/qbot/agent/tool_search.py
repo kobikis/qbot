@@ -8,19 +8,32 @@ ToolSearchMiddleware, searching on the client (BM25 over names and descriptions)
 every model qbot runs on. Its description names every searchable tool, so the model knows what
 there is and can search by name.
 
-The search never finds a tool closed after a private read (ADR-0004): the catalog leaves out
-what `qbot.agent.private_reads` holds closed, and PrivateReadMiddleware still takes a closed
-tool out of a model call that was given it before it closed. The gateway refuses a closed call
-whatever the agent does, and runs only the tools it lists.
+A call to a searchable tool the model hasn't loaded (it read the name in the description, but
+not the arguments) becomes a `tool_search` for that exact name (qbot#82): nothing runs, no
+approval is asked for guessed arguments, and the model sees the tool's arguments next turn.
+
+The search never finds a tool closed after a private read (ADR-0004): its retriever leaves out
+what `qbot.agent.private_reads` holds closed. A closed tool stays out of sight until it's found,
+like any other searchable tool, so a closing adds nothing to the model's tools. The gateway
+refuses a closed call whatever the agent does, and runs only the tools it lists.
 
 qbot's Subagent carries a search of its own (`qbot.agent.run`), over the same tools.
 """
 
 import warnings
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, cast, override
 
-from langchain.agents.middleware import AgentMiddleware, BM25ToolRetriever, ToolSearchMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    BM25ToolRetriever,
+    ModelRequest,
+    ModelResponse,
+    ToolSearchMiddleware,
+)
+from langchain.agents.middleware.tool_search import SearchHit
+from langchain.tools import ToolRuntime
+from langchain_core.messages import AIMessage, ToolCall
 from langchain_core.tools import BaseTool
 
 from qbot.agent.private_reads import closed_now
@@ -42,28 +55,111 @@ def search_description(names: Sequence[str]) -> str:
     )
 
 
+class _OpenOnly:
+    """BM25 over the tools not closed now."""
+
+    def __init__(self, closed_at_start: Sequence[str]) -> None:
+        self._bm25 = BM25ToolRetriever(k=FOUND_PER_SEARCH)
+        self._closed = list(closed_at_start)
+
+    def retrieve(
+        self, query: str, tools: Sequence[BaseTool], runtime: ToolRuntime[Any, Any]
+    ) -> list[SearchHit]:
+        state: Any = runtime.state
+        shut = set(closed_now(state, self._closed))
+        open_tools = [t for t in tools if t.name not in shut]
+        return self._bm25.retrieve(query, open_tools, runtime)  # pyright: ignore[reportUnknownMemberType]
+
+
+class _LoadingFirst(ToolSearchMiddleware[Any, Any]):
+    """The search, turning a call to a tool not loaded yet into a search for it."""
+
+    def __init__(self, searchable: set[str], closed_at_start: Sequence[str]) -> None:
+        super().__init__(
+            retriever=_OpenOnly(closed_at_start),
+            searchable_tools=sorted(searchable),
+            loading="bind",
+            search_tool_name=SEARCH_TOOL,
+            search_tool_description=search_description(sorted(searchable)),
+        )
+        self._searchable = searchable
+        self._closed = list(closed_at_start)
+
+    @override
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> Any:
+        response: Any = await super().awrap_model_call(request, handler)
+        state: Any = request.state
+        loaded: Any = (
+            cast(Mapping[str, Any], state).get("tool_search_loaded")
+            if isinstance(state, Mapping)
+            else None
+        )
+        unseen = self._searchable - set(cast(Mapping[str, Any], loaded or {}))
+        unseen -= set(closed_now(state, self._closed))
+        if isinstance(response, AIMessage):
+            return _searching_for(response, unseen)
+        if isinstance(response, ModelResponse):
+            result = cast(ModelResponse[Any], response)
+            return ModelResponse(
+                result=[
+                    _searching_for(m, unseen) if isinstance(m, AIMessage) else m
+                    for m in result.result
+                ],
+                structured_response=result.structured_response,
+            )
+        return response
+
+
+def _searching_for(message: AIMessage, unseen: set[str]) -> AIMessage:
+    """`message`, its calls to `unseen` tools turned into searches for them by name."""
+    changed: dict[str, str] = {}
+    calls: list[ToolCall] = []
+    for call in message.tool_calls:
+        call_id = call.get("id")
+        if call["name"] in unseen and call_id:
+            changed[call_id] = call["name"]
+            search = {"query": call["name"]}
+            calls.append(ToolCall(name=SEARCH_TOOL, args=search, id=call_id, type="tool_call"))
+        else:
+            calls.append(call)
+    if not changed:
+        return message
+    content: Any = message.content
+    if isinstance(content, list):
+        content = [_search_block(block, changed) for block in cast(list[Any], content)]
+    return message.model_copy(update={"tool_calls": calls, "content": content})
+
+
+def _search_block(block: Any, changed: dict[str, str]) -> Any:
+    """A turned call's content block (Anthropic's `tool_use`, or a `tool_call`), as the search."""
+    if not isinstance(block, dict):
+        return block
+    found = cast(dict[str, Any], block)
+    name = changed.get(str(found.get("id", "")))
+    if name is None:
+        return found
+    turned: dict[str, Any] = {**found, "name": SEARCH_TOOL}
+    if found.get("type") == "tool_use":
+        return {**turned, "input": {"query": name}}
+    if found.get("type") == "tool_call":
+        return {**turned, "args": {"query": name}}
+    return found
+
+
 def tool_search(
     tools: Sequence[BaseTool], searchable: Sequence[str], closed: Sequence[str] = ()
 ) -> AgentMiddleware[Any, Any, Any] | None:
     """The search over the run's `searchable` tools, or None when there are none. `closed`: the
     tools the gateway said are closed as the run starts."""
-    names = set(searchable)
-    catalog = [tool for tool in tools if tool.name in names]
-    if not catalog:
+    names = {tool.name for tool in tools} & set(searchable)
+    if not names:
         return None
-
-    def open_tools(state: Mapping[str, Any], _runtime: Any) -> list[BaseTool]:
-        shut = set(closed_now(state, closed))
-        return [tool for tool in catalog if tool.name not in shut]
-
     # Both are marked beta: known, and held still by the exact langchain pin (ADR-0003), so their
     # warning would only fill the agent's log on every run.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return ToolSearchMiddleware(
-            retriever=BM25ToolRetriever(k=FOUND_PER_SEARCH),
-            searchable_tools=open_tools,
-            loading="bind",
-            search_tool_name=SEARCH_TOOL,
-            search_tool_description=search_description([tool.name for tool in catalog]),
-        )
+        return _LoadingFirst(names, closed)

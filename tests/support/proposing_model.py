@@ -17,7 +17,11 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from pydantic import Field
 
+from qbot.agent.private_reads import closed_note
 from qbot.agent.protocol import TaskRequest
+from qbot.agent.tool_search import SEARCH_TOOL
+
+CLOSED = closed_note([]).split(":")[0]
 
 
 class ProposingChatModel(BaseChatModel):
@@ -54,10 +58,22 @@ class ProposingChatModel(BaseChatModel):
             message = AIMessage(content="", tool_calls=self.calls)  # pyright: ignore[reportArgumentType]
         else:
             words = "; ".join(
-                f"{'Rejected' if m.status == 'error' else 'Approved'}: {m.text}" for m in results
+                f"{'Rejected' if m.status == 'error' else 'Approved'}: {_answer(m)}"
+                for m in results
             )
             message = AIMessage(content=words)
         return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def _answer(message: ToolMessage) -> str:
+    """The tool's answer, without the note on what its call closed (`qbot.agent.private_reads`)."""
+    return message.text.split(f"\n\n{CLOSED}")[0]
+
+
+def searching(name: str, call_id: str = "search-1") -> dict[str, Any]:
+    """A `tool_search` for `name`: what a model does before calling a connection's tool, which
+    it isn't given until it searches (`qbot.agent.tool_search`)."""
+    return {"name": SEARCH_TOOL, "args": {"query": name}, "id": call_id}
 
 
 def send_call(
@@ -73,10 +89,11 @@ def reply_call(
     return {"name": "draft_reply", "args": {"to": to, "text": text}, "id": call_id}
 
 
-def proposing(*calls: dict[str, Any]):
-    """A model factory: each run gets a fresh model that makes `calls` (one send by default)."""
+def proposing(*calls: dict[str, Any], before: Sequence[dict[str, Any]] = ()):
+    """A model factory: each run gets a fresh model that makes `calls` (one send by default),
+    after `before` in a step of their own."""
 
     def model(_: TaskRequest) -> BaseChatModel:
-        return ProposingChatModel(calls=list(calls) or [send_call()])
+        return ProposingChatModel(calls=list(calls) or [send_call()], before=list(before))
 
     return model
