@@ -42,6 +42,8 @@ class Sent:
     message_id: int
     text: str
     buttons: list[list[dict[str, str]]] | None = None
+    # The address Telegram previews (qbot#90), None when previews are off.
+    preview: str | None = None
 
     def data(self, label: str) -> str:
         """The callback data of the button with these words."""
@@ -208,7 +210,7 @@ class FakeTelegram:
     def messages(self, chat_id: int | None = None) -> list[Sent]:
         with self._lock:
             return [
-                Sent(m.chat_id, m.message_id, m.text, m.buttons)
+                Sent(m.chat_id, m.message_id, m.text, m.buttons, m.preview)
                 for m in self._s.messages
                 if chat_id is None or m.chat_id == chat_id
             ]
@@ -338,11 +340,15 @@ class FakeTelegram:
         if problem is not None:
             return _bad(problem)
         markup = params.get("reply_markup")
+        options: dict[str, Any] = params.get("link_preview_options") or {}
+        # qbot says what Telegram may preview on every message: off, or one address.
+        assert options, "A message without link_preview_options."
         sent = Sent(
             chat_id,
             self._next_message(),
             params["text"],
             None if markup is None else markup["inline_keyboard"],
+            None if options.get("is_disabled") is True else str(options["url"]),
         )
         self._s.messages.append(sent)
         return {"ok": True, "result": {"message_id": sent.message_id, "chat": {"id": chat_id}}}
@@ -364,6 +370,7 @@ class FakeTelegram:
         markup = params.get("reply_markup")
         if found.text == params["text"] and markup is None and found.buttons is None:
             return _bad("message is not modified")
+        assert params.get("link_preview_options") == {"is_disabled": True}, "An edit previews."
         found.text = params["text"]
         found.buttons = None if markup is None else markup["inline_keyboard"]
         return {"ok": True, "result": True}

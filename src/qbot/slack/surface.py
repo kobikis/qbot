@@ -48,7 +48,7 @@ from qbot.slack.api import (
     SlackMessage,
     with_rich_text,
 )
-from qbot.surfaces import actions, owners, places
+from qbot.surfaces import actions, owners, places, videos
 from qbot.surfaces.actions import ActionRefused
 from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
 from qbot.surfaces.owners import OneTimeCode
@@ -392,6 +392,7 @@ class SlackSurface:
         if isinstance(item, AnswerOut):
             posted = await self._slack.post_message(where.message(render.answer(item.task)))
             await self._post_charts(item.task.charts, posted.channel, where.thread_ts)
+            await self._post_videos(item.task.answer or "", posted.channel, where.thread_ts)
             if where.thread_ts is None and item.task.conversationId is not None:
                 # An answer posted on its own starts a thread: a reply there continues it.
                 async with self._database.transaction() as db:
@@ -445,6 +446,19 @@ class SlackSurface:
                 log.exception("Couldn't post a chart's picture to Slack")
                 return
             self.charts_problem = None
+
+    async def _post_videos(self, answer: str, channel: str, thread_ts: str | None) -> None:
+        """Each YouTube video the answer links to, as its own message with Slack's player: the
+        address qbot rebuilt from the video's id, the one link qbot lets Slack preview."""
+        for video in videos.video_ids(answer):
+            message = SlackMessage(
+                channel=channel, text=videos.video_url(video), thread_ts=thread_ts, previews=True
+            )
+            try:
+                await self._slack.post_message(message)
+            except Exception:
+                log.exception("Slack couldn't post a video's link")
+                return
 
     # --- Save as skill ---
 

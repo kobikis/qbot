@@ -30,6 +30,8 @@ class Sent:
     text: str
     blocks: list[dict[str, Any]] | None
     edits: list[str] = field(default_factory=list[str])
+    # Whether Slack would preview its link (qbot#90): only a video's address qbot wrote.
+    previews: bool = False
 
     @property
     def words(self) -> str:
@@ -99,6 +101,7 @@ class FakeSlack:
                 thread_ts=message.thread_ts,
                 text=message.text,
                 blocks=message.blocks,
+                previews=message.previews,
             )
         )
         return Posted(channel=channel, ts=ts)
@@ -253,6 +256,7 @@ def web_transport(
                 blocks=body.get("blocks"),
                 thread_ts=body.get("thread_ts"),
                 ts=body.get("ts"),
+                previews=body.get("unfurl_links") is True and body.get("unfurl_media") is True,
             )
             try:
                 if method == "chat.update":

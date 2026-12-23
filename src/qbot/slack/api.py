@@ -41,6 +41,9 @@ class SlackMessage:
     blocks: list[Block] | None = None
     thread_ts: str | None = None
     ts: str | None = None
+    # Slack's preview of the link in `text`, as plain text with no blocks: only for an address
+    # qbot wrote itself, a video's (`qbot.surfaces.videos`, qbot#90). Off for everything else.
+    previews: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,8 @@ class WebSlackApi:
 
     def _params(self, message: SlackMessage) -> dict[str, Any]:
         params: dict[str, Any] = {"channel": message.channel, "text": message.text, **_NO_PREVIEWS}
+        if message.previews:
+            params.update(unfurl_links=True, unfurl_media=True)
         if message.blocks is not None:
             params["blocks"] = message.blocks
         if message.thread_ts is not None:
@@ -234,6 +239,9 @@ class _RichText:
                 return None
             return await self._api.post_message(sent)
 
+        if message.previews:
+            # A video's address alone, as plain text, for Slack to preview.
+            return await write(replace(message, blocks=None))
         blocks = _fit_tables(
             message.blocks if message.blocks is not None else rich_text_blocks(message.text), True
         )
