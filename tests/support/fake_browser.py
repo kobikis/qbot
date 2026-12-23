@@ -165,7 +165,9 @@ class _Reader(HTMLParser):
             return
         if tag in ("ul", "ol"):
             self._depth += 1
-        if tag in _BLOCKS or tag in _HEADINGS or tag in ("a", "button", "select"):
+        in_heading = self._open is not None and self._open.role == "heading"
+        starts = tag in _BLOCKS or tag in _HEADINGS or tag in ("a", "button", "select")
+        if starts and not (in_heading and tag == "a"):
             self._flush()
         label = found.get("aria-label", "")
         if tag == "form":
@@ -178,6 +180,21 @@ class _Reader(HTMLParser):
         elif tag in _HEADINGS:
             self._open, self._open_tag = _Raw(role="heading", depth=self._depth), tag
             self.nodes.append(self._open)
+        elif tag == "a" and "href" in found and in_heading and self._open is not None:
+            # A heading that is a link: its address and number on the heading's line.
+            if self._open.href is None:
+                self._open.href = urljoin(self.url, found["href"])
+                self.fields.append(
+                    _Field(
+                        node=self.nodes.index(self._open),
+                        tag=tag,
+                        kind="",
+                        name=found.get("name", ""),
+                        id=found.get("id", ""),
+                        form=self._form,
+                        attrs=found,
+                    )
+                )
         elif tag == "a" and "href" in found:
             href = urljoin(self.url, found["href"])
             node = _Raw(role="link", name=label, href=href, depth=self._depth)

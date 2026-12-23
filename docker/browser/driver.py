@@ -160,7 +160,12 @@ SNAPSHOT_JS = r"""
     if (role !== null || block) flush();
     if (role === "heading") {
       const name = cut(words(el.innerText), MAX_NAME);
-      if (name) add({ role, name });
+      // A heading that is a link (a video's or an article's title): its address, and a number
+      // to click it by, on the heading's line (qbot#94).
+      const link = el.querySelector("a[href]");
+      if (name && link && !hidden(link)) {
+        add(number(link, { role, name, href: cut(String(link.href), MAX_URL) }));
+      } else if (name) add({ role, name });
       return;
     }
     if (role === "img") {
