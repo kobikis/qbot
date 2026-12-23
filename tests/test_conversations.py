@@ -372,6 +372,7 @@ def test_the_system_prompt_says_to_look_up_rather_than_offer_to() -> None:
     prompt = system_prompt(datetime(2026, 12, 23, 19, 0, tzinfo=UTC))
 
     assert "Never offer to look up what you can look up now: do it" in prompt
+    assert "When you name a video, article, listing or product you found, link it" in prompt
     assert "give the current figure from a tool" in prompt
 
 
