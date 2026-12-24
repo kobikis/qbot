@@ -86,7 +86,9 @@ CHARTS_NEED_SCOPE = (
     "the app. Its answers still come, with a line naming each chart."
 )
 
-_MENTION = re.compile(r"<@[A-Z0-9]+>")
+_FIRST_MENTION = re.compile(r"^\s*<@[A-Z0-9]+>")
+# A person's message: as it is, with files, or a thread's reply also sent to its DM.
+_WRITTEN = (None, "file_share", "thread_broadcast")
 _CLAIM = re.compile(r"^\s*claim\s+#?(\d{4,12})\s*$", re.I)
 
 CLAIM_REFUSALS = {
@@ -125,6 +127,14 @@ class Where:
         return SlackMessage(
             channel=self.channel, text=text, blocks=blocks, thread_ts=self.thread_ts
         )
+
+
+def _without_mention(text: str, bot_user_id: str | None) -> str:
+    """The words without qbot's own mention; anyone else's stays. Until qbot knows its own id
+    (Slack couldn't be asked as it started), that is a mention the message opens with."""
+    if bot_user_id is None:
+        return _FIRST_MENTION.sub(" ", text)
+    return text.replace(f"<@{bot_user_id}>", " ")
 
 
 def _message_id(posted: Posted) -> str:
@@ -188,25 +198,22 @@ class SlackSurface:
             return
         thread_ts = event.get("thread_ts") if isinstance(event.get("thread_ts"), str) else None
         if kind == "app_mention":
+            # Slack sends none for a DM, its docs say; one that came would be as private.
             direct = channel.startswith("D")
-            text = _MENTION.sub(" ", text)
         elif kind == "message":
             # Edits, joins and bots' own messages aren't for qbot.
-            if event.get("subtype") not in (None, "file_share") or event.get("bot_id") is not None:
+            if event.get("subtype") not in _WRITTEN or event.get("bot_id") is not None:
                 return
             if event.get("channel_type") != "im":
                 return  # A mention there is answered as its app_mention.
             direct = True
-            if bot_user_id is not None:
-                # Slack sends a DM that mentions qbot as a message alone.
-                text = text.replace(f"<@{bot_user_id}>", " ")
         else:
             return
         if not await self._first_time(channel, ts):
             log.info("Slack delivered a message again; it was taken already")
             return
         user = event.get("user") if isinstance(event.get("user"), str) else None
-        said = render.unescape(text).strip()
+        said = render.unescape(_without_mention(text, bot_user_id)).strip()
         where = Where(channel=channel, thread_ts=thread_ts or ts)
         claim = _CLAIM.match(said)
         if claim is not None:
@@ -276,6 +283,9 @@ class SlackSurface:
         in_thread: bool,
     ) -> None:
         """Raises `FileRefused` when the message's files can't be read: then nothing is done."""
+        if not text and not files:
+            await self._post(where, render.words(render.NO_WORDS))
+            return
         if (note := parse_chat_note(text, "Slack", self._clock())) is not None:
             read = await self._read(await slack_files.described(self._slack, files))
             held = [(file.name, file.mime_type, data) for file, data in read]

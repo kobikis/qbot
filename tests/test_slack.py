@@ -260,6 +260,27 @@ class TestTasks:
             'No open to-dos. Send "todo" and what to do to add one.'
         ]
 
+    @pytest.mark.parametrize("event", [dm(f"<@{BOT_USER}>", "5.0"), mention("", "5.0")])
+    def test_a_mention_with_nothing_else_is_answered_and_starts_no_task(
+        self, slack_app: SlackApp, event: dict[str, Any]
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(event, bot_user_id=BOT_USER)
+
+        replies = slack_app.slack.in_thread(event["channel"], "5.0")
+        assert [m.words for m in replies] == ["Your message had no words. What can I do for you?"]
+        assert slack_app.client.get("/api/tasks").json() == []
+
+    def test_only_qbots_own_mention_is_taken_off_a_message(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm(f"<@{BOT_USER}> who is <@UDANA>?", "5.0"), bot_user_id=BOT_USER)
+        slack_app.send(mention("who is <@UDANA>?", "6.0"), bot_user_id=BOT_USER)
+
+        slack_app.until(lambda: len(models.seen) == 2, "both")
+        assert [text for text, _ in models.seen] == ["who is <@UDANA>?"] * 2
+
     def test_a_mention_in_a_channel_is_answered_in_its_thread(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(mention("what's on today?", "8.0"))
