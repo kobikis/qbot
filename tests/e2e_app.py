@@ -81,6 +81,7 @@ from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
+from support.fake_hearing import FakeHearing
 from support.fake_mcp import GMAIL_HOST, FakeMcp, gmail_tools
 from support.fake_ollama import FakeOllama
 from support.fake_slack import FakeSlack, FakeSocketMode
@@ -256,6 +257,7 @@ def create_e2e_app() -> FastAPI:
         slack_transport=slack_transport(slack=FakeSlack()),
         slack_connect=FakeSocketMode().connect,
         browser=FakeBrowser(BROWSER_PAGES),
+        hearing=FakeHearing(otherwise="What should I pack for Lisbon?"),
     )
     # Ahead of the UI, which answers every other path.
     app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))

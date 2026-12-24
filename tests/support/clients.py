@@ -14,6 +14,7 @@ from qbot.browser.driver import BrowserDriver
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry
+from qbot.hearing.hearing import Ears
 from qbot.mcp.service import McpNetwork
 from qbot.secret_store import SecretStore
 from qbot.settings import Settings
@@ -24,6 +25,7 @@ from support.authenticator import SoftAuthenticator
 from support.fake_anthropic import FakeAnthropic
 from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
+from support.fake_hearing import FakeHearing
 from support.fake_slack import FakeSocketMode
 from support.fake_slack import web_transport as slack_web_transport
 from support.fakes import MemorySecretStore
@@ -57,6 +59,7 @@ def local_client(
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
     browser: BrowserDriver | None = None,
+    hearing: Ears | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
@@ -81,6 +84,7 @@ def local_client(
         slack_connect=slack_connect if slack_connect is not None else FakeSocketMode().connect,
         telegram_api=telegram_api,
         browser=browser if browser is not None else FakeBrowser(),
+        hearing=hearing if hearing is not None else FakeHearing(),
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

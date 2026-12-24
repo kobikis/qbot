@@ -9,6 +9,7 @@ import pytest
 
 from qbot.settings import Settings
 from qbot.slack.api import HttpSlackWeb, SlackApiError, WebSlackApi
+from qbot.surfaces.words import CANT_LISTEN
 from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
 from support.authenticator import SoftAuthenticator
@@ -171,12 +172,11 @@ class TestRefusals:
         assert slack_app.client.get("/api/tasks").json() == []
 
     def test_audio_with_no_words_is_refused_politely(self, slack_app: SlackApp) -> None:
-        clip = slack_app.slack.file("clip.webm", "audio/webm", b"x", subtype="slack_audio")
-        slack_app.send(with_files(dm("", "5.0"), clip))
+        song = slack_app.slack.file("song.m4a", "audio/mp4", b"x", user=OWNER)
+        slack_app.send(with_files(dm("", "5.0"), song))
 
-        assert replies(slack_app, "5.0") == [
-            "I can't listen to audio yet, so send it as text, or save it with `note`."
-        ]
+        assert replies(slack_app, "5.0") == [CANT_LISTEN]
+        assert slack_app.slack.downloads == []
 
     def test_a_command_says_it_did_without_the_files(self, slack_app: SlackApp) -> None:
         photo = slack_app.slack.file("milk.png", "image/png", PNG)

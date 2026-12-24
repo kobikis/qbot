@@ -48,8 +48,15 @@ class SlackFile:
     url: str | None
     # Kept outside Slack (Google Drive, say): `url` is not Slack's.
     external: bool
-    # Slack's own word for a kind of file, for the log.
+    # Slack's own word for a kind of file: a clip recorded in Slack is `slack_audio`.
     subtype: str
+    # Whose file it is, as Slack's user id.
+    user: str
+
+    def recorded_by(self, owner: str | None) -> bool:
+        """Whether it is a clip the Owner recorded in Slack. Slack marks an uploaded audio file
+        otherwise, and anyone else's voice isn't the Owner's words."""
+        return self.subtype == "slack_audio" and self.user != "" and self.user == owner
 
 
 def on_event(event: dict[str, Any]) -> list[dict[str, Any]]:
@@ -75,6 +82,7 @@ def _described(raw: dict[str, Any]) -> SlackFile:
         url=text("url_private") or None,
         external=raw.get("is_external") is True or text("mode") == "external",
         subtype=text("subtype") if _WORD.fullmatch(text("subtype")) else "",
+        user=text("user"),
     )
 
 

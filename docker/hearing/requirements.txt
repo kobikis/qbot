@@ -1,0 +1,6 @@
+# The hearing image's one Python dependency (docker/hearing.Dockerfile), pinned with its hashes:
+# PyAV, whose wheels hold FFmpeg's libraries, for Docker on the Mac (arm64) and in CI (x86_64).
+av==19.1.0 \
+    --hash=sha256:b12898d1d6179ebd544e9b10b857396f9656cb654c3c2ae0056772c06c10ddf0 \
+    --hash=sha256:11b038fd6a842030fb7d2bc9bb43c1fe3fe57009f98fe7c9ac9a5c26e1c4c190 \
+    --hash=sha256:dbd2f029659b1fa64ca56f4b6202829d344e9fd30714c6f1006013ae45f46685

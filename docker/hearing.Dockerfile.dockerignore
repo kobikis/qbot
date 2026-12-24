@@ -1,0 +1,5 @@
+# What the hearing image's build may see (BuildKit reads this file for docker/hearing.Dockerfile):
+# its own folder and nothing else of the repo.
+*
+!docker/hearing
+docker/hearing/**/__pycache__

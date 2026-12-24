@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.hearing.hearing import Ears
 from qbot.secret_store import SecretStore
 from qbot.slack.api import SlackApi, SlackWeb, WebSlackApi
 from qbot.slack.connection import (
@@ -39,10 +40,12 @@ class SlackService:
         web: SlackWeb,
         data_dir: Path,
         origin: str,
+        hearing: Ears,
         connect: Connect = connect_websocket,
     ) -> None:
         self._database = database
         self._origin = origin
+        self._hearing = hearing
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -70,6 +73,7 @@ class SlackService:
             claims=self.claims,
             data_dir=self._data_dir,
             origin=self._origin,
+            hearing=self._hearing,
         )
         return self.surface
 

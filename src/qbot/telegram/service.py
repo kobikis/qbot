@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.hearing.hearing import Ears
 from qbot.secret_store import SecretError, SecretStore
 from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
 from qbot.tasks.service import TaskService
@@ -119,6 +120,7 @@ class TelegramService:
         api: BotApi,
         data_dir: Path,
         origin: str,
+        hearing: Ears,
     ) -> None:
         self._database = database
         self._clock = clock
@@ -127,6 +129,7 @@ class TelegramService:
         self.api = api
         self._data_dir = data_dir
         self._origin = origin
+        self._hearing = hearing
         self._pairing = OneTimeCode(PAIRING_CODE, clock)
         self._lock = asyncio.Lock()
         self._bot: TelegramBot | None = None
@@ -226,6 +229,7 @@ class TelegramService:
             owner=lambda: self._owner,
             pair=self._redeem,
             origin=self._origin,
+            hearing=self._hearing,
             album_wait=self.album_wait,
             retry_delay=self.retry_delay,
         )

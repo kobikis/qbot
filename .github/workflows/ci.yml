@@ -100,3 +100,20 @@ jobs:
 
       - name: Build the Browser's image
         run: make browser-image
+
+  # The image that opens recordings (#96), built the same way for the same reason. Hearing itself
+  # (`make hearing-smoke`) needs a Mac's graphics chip, so it is the Owner's, opt-in.
+  hearing-image:
+    name: hearing image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.13"
+          enable-cache: true
+
+      - name: Build the hearing image
+        run: make hearing-image

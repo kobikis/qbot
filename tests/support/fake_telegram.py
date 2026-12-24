@@ -62,6 +62,8 @@ class FakeFile:
     name: str | None = None
     mime_type: str | None = None
     size: int | None = None
+    # Passed on from another chat, where someone else sent it.
+    forwarded: bool = False
 
 
 @dataclass
@@ -165,6 +167,8 @@ class FakeTelegram:
                 ]
             else:
                 message[sent.kind] = ref(sent.data, size)
+            if sent.forwarded:
+                message["forward_origin"] = {"type": "hidden_user", "sender_user_name": "Dana"}
             if sent.caption is not None:
                 message["caption"] = sent.caption
             if album is not None:

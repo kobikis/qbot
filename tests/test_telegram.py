@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 
 import support.approval_area
 from qbot.gateway.tools import ToolRegistry, discover_tools
+from qbot.hearing.hearing import Ears
 from qbot.settings import Settings
+from qbot.surfaces.words import CANT_LISTEN
 from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
@@ -57,8 +59,10 @@ class Phone:
         *,
         paired: bool = True,
         tools: ToolRegistry | None = None,
+        hearing: Ears | None = None,
     ) -> None:
         self.settings = settings
+        self.hearing = hearing
         self.tools = tools if tools is not None else discover_tools(support.approval_area)
         self.authenticator = authenticator
         self.model = model
@@ -79,6 +83,7 @@ class Phone:
             agent_runner=lambda gateway: InProcessAgentRunner(gateway, self.model),
             gateway_tools=self.tools,
             telegram_api=self.telegram,
+            hearing=self.hearing,
             github_transport=self.github.transport(),
         )
         client: TestClient = self._open.__enter__()
@@ -457,13 +462,8 @@ class TestCommands:
     def test_audio_alone_is_refused_politely_and_a_photo_goes_with_the_task(
         self, phone: Phone, models: TalkingModels
     ) -> None:
-        phone.telegram.file(OWNER, FakeFile("voice", OGG))
-        eventually(
-            lambda: (
-                phone.to_owner()
-                == ["I can't listen to audio yet, so send it as text, or save it with `note`."]
-            )
-        )
+        phone.telegram.file(OWNER, FakeFile("audio", OGG))
+        eventually(lambda: phone.to_owner() == [CANT_LISTEN])
 
         phone.telegram.file(
             OWNER,
