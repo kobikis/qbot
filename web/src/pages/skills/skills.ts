@@ -1,3 +1,6 @@
+import { api, ApiError } from "@/lib/api";
+import { base64Of } from "@/lib/base64";
+
 /** The Skill library as the API sends it (qbot.skills.library). */
 
 export interface SkillFileInfo {
@@ -70,6 +73,26 @@ export function skillsSummary(skills: readonly Skill[]): string {
 
 export function originText(skill: Skill): string {
   return skill.origin === "proposal" ? "Saved from an answer" : "Uploaded";
+}
+
+/** The largest zip the API takes (qbot.skills.unzip), checked here before a big file is read. */
+export const MAX_ZIP_BYTES = 2 * 1024 * 1024;
+
+/** An upload, checked: the review, and the files Add sends. */
+export interface Checked {
+  readonly files: readonly UploadFile[];
+  readonly review: Review;
+}
+
+export async function reviewFiles(files: Iterable<File>): Promise<Checked> {
+  const read = await readUpload(files);
+  return { files: read, review: await api<Review>("/api/skills/review", { body: { files: read } }) };
+}
+
+/** A zipped Skill: qbot unpacks it, and sends back the files it keeps. */
+export async function reviewZip(file: File): Promise<Checked> {
+  if (file.size > MAX_ZIP_BYTES) throw new ApiError(413, "The zip is too large: a Skill may be at most 1 MB.");
+  return api<Checked>("/api/skills/review-zip", { body: { data: await base64Of(file) } });
 }
 
 /** Picked files as the API takes them: each one's path in the folder (or its name) and its text. */

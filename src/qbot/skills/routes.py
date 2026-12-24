@@ -1,6 +1,8 @@
 """The Skills page's API (the Owner's session only): the library, Save as skill, and the offers
 under a Schedule's answers."""
 
+import base64
+import binascii
 from pathlib import Path
 from typing import Annotated
 
@@ -12,6 +14,7 @@ from qbot.deps import ClockDep, timestamp
 from qbot.skills import library, proposals
 from qbot.skills.library import MAX_BYTES, MAX_FILES, MAX_PATH, Review, SkillFile, SkillView
 from qbot.skills.proposals import OfferView
+from qbot.skills.unzip import MAX_ZIP_BYTES, TOO_LARGE, UNREADABLE, unzip
 from qbot.tasks.service import TaskService, TaskView
 
 router = APIRouter(prefix="/skills")
@@ -45,6 +48,19 @@ class Upload(BaseModel):
 
 class AddSkill(Upload):
     version: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class ZipUpload(BaseModel):
+    """A zipped Skill: its bytes as base64."""
+
+    data: str = Field(repr=False)
+
+
+class ZipReview(BaseModel):
+    """A zipped Skill, checked: the review, and the files it keeps, which Add sends back."""
+
+    review: Review
+    files: list[UploadedFile]
 
 
 class Switch(BaseModel):
@@ -81,6 +97,27 @@ def review(body: Upload, database: DatabaseDep) -> Review:
             return library.check_files(db, _files(body)).review
     except library.SkillRefused as refused:
         raise _refused(refused) from None
+
+
+@router.post("/review-zip")
+def review_zip(body: ZipUpload, database: DatabaseDep) -> ZipReview:
+    """Unpacks and checks a zipped Skill without saving anything."""
+    try:
+        if len(body.data) > MAX_ZIP_BYTES * 4 // 3 + 4:
+            raise library.SkillRefused(TOO_LARGE)
+        try:
+            data = base64.b64decode(body.data, validate=True)
+        except binascii.Error, ValueError:
+            raise library.SkillRefused(UNREADABLE) from None
+        files = unzip(data)
+        with database.connect() as db:
+            checked = library.check_files(db, files)
+    except library.SkillRefused as refused:
+        raise _refused(refused) from None
+    return ZipReview(
+        review=checked.review,
+        files=[UploadedFile(path=file.path, text=file.text) for file in checked.files],
+    )
 
 
 @router.post("", status_code=201)
