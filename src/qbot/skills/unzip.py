@@ -2,9 +2,9 @@
 
 The zip is untrusted. It is read in memory and never extracted to disk; what comes out goes
 through the library's own checks (`qbot.skills.library.check_files`), which refuse a path that
-leaves the folder, a script, and anything that isn't text. Here only the zip itself is checked: its
-size, how much it unpacks to (counted as it is read, never taken from what the zip says) and how
-many files it holds.
+leaves the folder and anything that isn't text, and leave scripts out. Here only the zip itself is
+checked: its size, how much it unpacks to (counted as it is read, never taken from what the zip
+says) and how many files it holds.
 """
 
 import io

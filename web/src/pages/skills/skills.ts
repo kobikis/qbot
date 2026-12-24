@@ -35,6 +35,8 @@ export interface Review {
   readonly version: string;
   readonly files: readonly SkillFileInfo[];
   readonly skipped: readonly string[];
+  /** Script files left out: qbot can't run them. */
+  readonly scripts: readonly string[];
 }
 
 export interface UploadFile {

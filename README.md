@@ -80,7 +80,8 @@ watch. At most 20 watches and 10 firings a watch a day; one whose check fails 10
 
 Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Skills page (a folder, a
 SKILL.md, or a zip of one Skill) or with **Save as skill** under an answer, which waits for your approval in
-the Inbox. Don't edit them there: a Skill whose files change on disk is left out until you add it again.
+the Inbox. qbot has no shell, so an upload's script files are left out, and the review says which. Don't edit
+Skills there: one whose files change on disk is left out until you add it again.
 
 Moving from software-factory's Assistant: follow `docs/cutover.md`. `make import-from-software-factory`
 (`DRY_RUN=1` first) copies its Notes, Lists, Facts, Memory, to-dos, Schedules, Watches, MCP connections and

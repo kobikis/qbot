@@ -51,7 +51,7 @@ describe("a zipped Skill", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("goes to qbot as base64, and comes back as the files Add sends", async () => {
-    const checked = { files: [{ path: "SKILL.md", text: "x" }], review: { name: "a", description: "d", version: "v", files: [], skipped: [] } };
+    const checked = { files: [{ path: "SKILL.md", text: "x" }], review: { name: "a", description: "d", version: "v", files: [], skipped: [], scripts: [] } };
     const fetched = vi.fn(() => Promise.resolve(new Response(JSON.stringify(checked))));
     vi.stubGlobal("fetch", fetched);
 

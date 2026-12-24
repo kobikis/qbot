@@ -120,7 +120,7 @@ export default function SkillsPage() {
       <div className="flex max-w-3xl flex-col gap-6">
         <p className="m-0 text-sm text-muted-foreground">
           A Skill is a folder of instructions with a SKILL.md. qbot reads one when a request fits its description. Skills are instructions only: qbot has no
-          shell, so a Skill with scripts is refused.
+          shell, so scripts are left out.
         </p>
         {refusal !== undefined && (
           <p role="alert" className="m-0 rounded-lg border border-failed/40 px-3 py-2 text-sm text-failed">
@@ -176,6 +176,12 @@ function ReviewPanel({ review, busy, onAdd, onCancel }: { review: Review; busy: 
           </li>
         ))}
       </ul>
+      {review.scripts.length > 0 && (
+        <p role="note" className="m-0 rounded-lg border border-needs-you/40 px-3 py-2 text-sm break-words text-needs-you">
+          Left out, because qbot can&apos;t run scripts: {review.scripts.join(", ")}. Whatever the Skill does with {review.scripts.length === 1 ? "it" : "them"} won&apos;t
+          work.
+        </p>
+      )}
       {review.skipped.length > 0 && <p className="m-0 text-xs text-muted-foreground">Left out: {review.skipped.join(", ")}</p>}
       <div className="flex gap-2 pt-1">
         <Button size="sm" disabled={busy} onClick={onAdd}>

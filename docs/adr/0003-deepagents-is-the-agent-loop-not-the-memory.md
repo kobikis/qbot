@@ -45,6 +45,8 @@ The container mounts no Owner data (ADR-0001, ADR-0002), so SkillsMiddleware can
 
 Skills are instructions only: the library refuses any file that would run (a script, a shebang, a SKILL.md that runs shell on load or declares hooks) and any Markdown code block that looks like a script, since qbot has no shell.
 
+Changed 2026-12-24 (qbot#102): in an upload the Owner reviews on the Skills page, script files are **left out** instead of refusing the whole Skill, and the review names them before Add. Many published Skills carry a helper script beside instructions that are useful alone. Nothing runnable is stored, so the agent still can't be handed any: the prompt tells it never to run what a Skill mentions, and it has no shell. A SKILL.md that would run something itself, and a Markdown script block, are still refused. So is any script where no one reviews the files (the import from software-factory).
+
 ## Amendment (qbot#19): Proposals the app makes from the Owner's own words
 
 `interrupt_on` stays the only way the **agent** gets anything approved. A watch asked for in chat (`watch mail … then …`) is different: the app reads the Owner's words itself, with no model, and opens an app-made Proposal (`app_proposals`, `qbot.inbox.store.AppProposalKind`) with no Task behind it. The Inbox lists it beside the agent's; Approve or Reject calls the area's `decided` hook in the same transaction, and Telegram's buttons work on it as on any Proposal. Nothing the agent says or reads can open one: only a chat command does.

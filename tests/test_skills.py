@@ -117,14 +117,35 @@ def test_a_folded_description_is_read(owner: TestClient) -> None:
     assert review(owner, ("SKILL.md", text))["description"] == "Plans a weekend trip."
 
 
-def test_nothing_in_a_skill_may_run_since_qbot_has_no_shell(owner: TestClient) -> None:
-    assert refused(owner, ("SKILL.md", SKILL), ("scripts/fetch.py", "print(1)")) == (
-        "trip-planner can't be a Skill, because this file runs code: scripts/fetch.py. "
-        "qbot has no shell."
+def test_an_uploads_scripts_are_left_out_and_named_in_the_review(
+    owner: TestClient, settings: Settings
+) -> None:
+    upload = (
+        ("trip/SKILL.md", SKILL),
+        ("trip/lisbon.md", "Trams."),
+        ("trip/scripts/fetch.py", "print(1)"),
+        ("trip/fetch", "#!/bin/sh\necho"),
+        ("trip/tool.so", "\x00\x01"),
     )
-    assert refused(owner, ("SKILL.md", SKILL), ("fetch", "#!/bin/sh\necho")) == (
-        "trip-planner can't be a Skill, because this file runs code: fetch. qbot has no shell."
-    )
+
+    reviewed = review(owner, *upload)
+
+    assert [file["path"] for file in reviewed["files"]] == ["SKILL.md", "lisbon.md"]
+    assert reviewed["scripts"] == ["fetch", "scripts/fetch.py", "tool.so"]
+    assert reviewed["skipped"] == []
+    # The version is of what is kept.
+    without = review(owner, ("SKILL.md", SKILL), ("lisbon.md", "Trams."))
+    assert (without["version"], without["scripts"]) == (reviewed["version"], [])
+
+    added = add(owner, *upload)
+
+    assert [file["path"] for file in added["files"]] == ["SKILL.md", "lisbon.md"]
+    assert added["problem"] is None
+    folder = settings.data_dir / "skills" / "trip-planner"
+    assert sorted(path.name for path in folder.rglob("*")) == ["SKILL.md", "lisbon.md"]
+
+
+def test_a_skills_instructions_may_not_run_since_qbot_has_no_shell(owner: TestClient) -> None:
     assert refused(owner, ("SKILL.md", f"{SKILL}\n\nToday is !`date`.")) == (
         "trip-planner can't be a Skill, because this file runs code: SKILL.md. qbot has no shell."
     )
@@ -256,8 +277,11 @@ def test_a_zipped_skill_is_reviewed_then_added_as_the_same_folder_would_be(
 
 
 def test_a_zipped_skill_passes_the_same_checks_as_a_folder(owner: TestClient) -> None:
-    assert zip_refused(owner, zipped(("SKILL.md", SKILL), ("run.sh", "echo"))) == (
-        "trip-planner can't be a Skill, because this file runs code: run.sh. qbot has no shell."
+    scripted = send_zip(owner, zipped(("SKILL.md", SKILL), ("run.sh", "echo"))).json()
+    assert scripted["review"]["scripts"] == ["run.sh"]
+    assert [file["path"] for file in scripted["files"]] == ["SKILL.md"]
+    assert zip_refused(owner, zipped(("SKILL.md", f"{SKILL}\n!`date`"))) == (
+        "trip-planner can't be a Skill, because this file runs code: SKILL.md. qbot has no shell."
     )
     assert zip_refused(owner, zipped(("SKILL.md", SKILL), ("../../evil.md", "x"))) == (
         'The file "../../evil.md" has a name qbot can\'t keep.'

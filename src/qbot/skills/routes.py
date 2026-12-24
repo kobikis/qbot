@@ -94,7 +94,7 @@ def review(body: Upload, database: DatabaseDep) -> Review:
     """Checks an upload without saving anything: what the review screen shows."""
     try:
         with database.connect() as db:
-            return library.check_files(db, _files(body)).review
+            return library.check_files(db, _files(body), leave_out_scripts=True).review
     except library.SkillRefused as refused:
         raise _refused(refused) from None
 
@@ -111,7 +111,7 @@ def review_zip(body: ZipUpload, database: DatabaseDep) -> ZipReview:
             raise library.SkillRefused(UNREADABLE) from None
         files = unzip(data)
         with database.connect() as db:
-            checked = library.check_files(db, files)
+            checked = library.check_files(db, files, leave_out_scripts=True)
     except library.SkillRefused as refused:
         raise _refused(refused) from None
     return ZipReview(
@@ -131,6 +131,7 @@ def add(body: AddSkill, database: DatabaseDep, root: RootDep, clock: ClockDep) -
                 now=timestamp(clock()),
                 origin="upload",
                 reviewed=body.version,
+                leave_out_scripts=True,
             )
     except library.SkillRefused as refused:
         raise _refused(refused) from None

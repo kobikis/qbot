@@ -10,7 +10,8 @@ the Skills page (reviewed first), or a proposed Skill they approved (`qbot.skill
 Every Skill, however it comes, passes the same checks (`check_files`): one SKILL.md with a name
 and a description in its front matter, size caps, text only, and nothing that runs (a script
 file, a shebang, shell run on load, a code block that looks like a script), since qbot has no
-shell.
+shell. In an upload the Owner reviews, script files are left out instead (`leave_out_scripts`),
+and the review names them; the instructions themselves are still refused if they would run.
 
 The agent never sees this folder (ADR-0001, ADR-0002): it lists the enabled Skills and reads their
 files through the gateway (`/skills/list`, `/skills/read`), which records each Skill a Task read.
@@ -98,6 +99,8 @@ class Review(BaseModel):
     version: str
     files: list[FileInfo]
     skipped: list[str]
+    # Script files left out, since qbot can't run them.
+    scripts: list[str]
 
 
 class SkillView(BaseModel):
@@ -213,9 +216,12 @@ def _taken(db: sqlite3.Connection, name: str) -> bool:
     return db.execute("SELECT 1 FROM skills WHERE name = ?", (name,)).fetchone() is not None
 
 
-def check_files(db: sqlite3.Connection, uploaded: list[SkillFile]) -> Checked:
+def check_files(
+    db: sqlite3.Connection, uploaded: list[SkillFile], *, leave_out_scripts: bool = False
+) -> Checked:
     """An upload's files, cut to the folder of its one SKILL.md and checked: the Skill as it
-    would be added, or `SkillRefused` with one plain reason."""
+    would be added, or `SkillRefused` with one plain reason. With `leave_out_scripts`, a script
+    file beside the SKILL.md is left out and named in the review, not a reason to refuse."""
     seen: set[str] = set()
     for file in uploaded:
         path = file.path.removeprefix("./")
@@ -241,6 +247,10 @@ def check_files(db: sqlite3.Connection, uploaded: list[SkillFile]) -> Checked:
     skipped = [f.path for f in tidied if not f.path.startswith(folder)]
     skipped += [f.path for f in inside if _skipped(f.path)]
     files = sorted((f for f in inside if not _skipped(f.path)), key=lambda f: f.path)
+    scripts: list[str] = []
+    if leave_out_scripts:
+        scripts = [f.path for f in files if f.path != ENTRY and _runs_code(f)]
+        files = [f for f in files if f.path not in scripts]
     if len(files) > MAX_FILES:
         raise SkillRefused(
             f"The Skill has {len(files)} files; a Skill may have at most {MAX_FILES}."
@@ -293,6 +303,7 @@ def check_files(db: sqlite3.Connection, uploaded: list[SkillFile]) -> Checked:
         version=content_hash(files),
         files=[FileInfo(path=file.path, size=file.size) for file in files],
         skipped=skipped,
+        scripts=scripts,
     )
     return Checked(review=review, files=files)
 
@@ -306,10 +317,11 @@ def add(
     origin: Origin,
     reviewed: str | None = None,
     enabled: bool = True,
+    leave_out_scripts: bool = False,
 ) -> SkillView:
     """Checks and adds a Skill: its files to the library's folder, its row (`enabled`) to the
     database. With `reviewed`, only if the files are still the version the Owner reviewed."""
-    checked = check_files(db, files)
+    checked = check_files(db, files, leave_out_scripts=leave_out_scripts)
     review = checked.review
     if reviewed is not None and reviewed != review.version:
         raise SkillRefused(
