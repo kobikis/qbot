@@ -1,6 +1,7 @@
 """The words Slack and Telegram both say: about a Task, the same as the web's (`web/src/pages/
 chat/progress.ts` and `cost.ts`, ported from software-factory's assistant-task-progress.ts), and
-about what the Owner sends (`note …`, audio with no words). Nothing here knows a Surface."""
+about what the Owner sends (`note …`, audio or video with no words). Nothing here knows a
+Surface."""
 
 import re
 from datetime import datetime, timedelta
@@ -88,6 +89,10 @@ def footer_lines(task: TaskView) -> list[str]:
 # --- What the Owner sends ---
 
 CANT_LISTEN = "I can't listen to audio yet, so send it as text, or save it with `note`."
+CANT_WATCH = (
+    "I can't watch videos yet, so tell me in text what you need, send a screenshot, or save it "
+    "with `note`."
+)
 FILES_ONLY = "Here are some files."
 """What a message with files and no words asks."""
 NOTE_TITLE_LENGTH = 80
@@ -95,11 +100,14 @@ _NOTE = re.compile(r"note(?:\s|$)", re.I)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def audio_only(text: str, mime_types: list[str]) -> str | None:
-    """What to say instead of starting a Task when the message has no words and only audio."""
+def unreadable_only(text: str, mime_types: list[str]) -> str | None:
+    """What to say instead of starting a Task when the message has no words and only audio or
+    video: the model gets those by name alone, so it would have nothing to answer."""
     if text.strip() or not mime_types:
         return None
-    return CANT_LISTEN if all(t.startswith("audio/") for t in mime_types) else None
+    if not all(t.startswith(("audio/", "video/")) for t in mime_types):
+        return None
+    return CANT_WATCH if any(t.startswith("video/") for t in mime_types) else CANT_LISTEN
 
 
 def parse_chat_note(text: str, surface: str, now: datetime) -> tuple[str, str] | None:

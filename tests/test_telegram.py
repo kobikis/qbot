@@ -472,6 +472,13 @@ class TestCommands:
 
         eventually(lambda: any(t.startswith("Answer to What's this?") for t in phone.to_owner()))
 
+    def test_a_video_alone_is_refused_politely_and_starts_no_task(self, phone: Phone) -> None:
+        phone.telegram.file(OWNER, FakeFile("video", b"\0\0\0\x18ftypmp42"))
+
+        eventually(lambda: len(phone.to_owner()) == 1)
+        assert phone.to_owner()[0].startswith("I can't watch videos yet")
+        assert phone.client.get("/api/tasks").json() == []
+
     def test_an_unknown_command_gets_the_help(self, phone: Phone) -> None:
         phone.telegram.message(OWNER, "/start")
         phone.telegram.message(OWNER, None)

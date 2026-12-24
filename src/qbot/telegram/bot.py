@@ -47,9 +47,9 @@ from qbot.surfaces import actions, videos
 from qbot.surfaces.words import (
     FILES_ONLY,
     STATUS_EDIT_EVERY,
-    audio_only,
     parse_chat_note,
     status_line,
+    unreadable_only,
 )
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import QUEUED, TaskService, TaskView, UnknownConversation
@@ -353,9 +353,9 @@ class TelegramBot:
         if note is not None:
             await self._save_note(chat_id, note, files)
             return
-        cant = audio_only(text, [f.mime_type for f in files])
+        cant = unreadable_only(text, [f.mime_type for f in files])
         if cant is not None:
-            await self.send(chat_id, cant, "the can't-listen reply")
+            await self.send(chat_id, cant, "the can't-listen-or-watch reply")
             return
         if await self._commands(chat_id, text, reply_to):
             return

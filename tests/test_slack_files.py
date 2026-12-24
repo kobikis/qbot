@@ -150,6 +150,14 @@ class TestRefusals:
             "I can't listen to audio yet, so send it as text, or save it with `note`."
         ]
 
+    def test_a_video_with_no_words_is_refused_politely(self, slack_app: SlackApp) -> None:
+        clip = slack_app.slack.file("clip.mp4", "video/mp4", b"x")
+        slack_app.send(with_files(dm("", "5.0"), clip))
+
+        [reply] = replies(slack_app, "5.0")
+        assert reply.startswith("I can't watch videos yet")
+        assert slack_app.client.get("/api/tasks").json() == []
+
     def test_a_command_says_it_did_without_the_files(self, slack_app: SlackApp) -> None:
         photo = slack_app.slack.file("milk.png", "image/png", PNG)
         slack_app.send(with_files(dm("list groceries: milk", "5.0"), photo))

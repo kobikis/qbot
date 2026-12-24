@@ -7,7 +7,13 @@ from qbot.inbox.store import EditView, ProposalView
 from qbot.lists.items import EntryItem, PlainItem
 from qbot.notes.store import Note
 from qbot.surfaces.owners import PAIRING_CODE, OneTimeCode
-from qbot.surfaces.words import audio_only, duration_text, parse_chat_note, status_line
+from qbot.surfaces.words import (
+    CANT_WATCH,
+    duration_text,
+    parse_chat_note,
+    status_line,
+    unreadable_only,
+)
 from qbot.tasks.service import PlanStep, Step, TaskView
 from qbot.telegram import words
 from qbot.telegram.api import MAX_MESSAGE_LENGTH, fitted, is_bot_token, without_tokens
@@ -222,9 +228,15 @@ class TestWhatTheOwnerSends:
         assert parse_chat_note("notes are great", "Telegram", NOW) is None
 
     def test_audio_alone_cant_be_heard(self) -> None:
-        assert audio_only("", ["audio/ogg"]) is not None
-        assert audio_only("transcribe this", ["audio/ogg"]) is None
-        assert audio_only("", ["audio/ogg", "image/jpeg"]) is None
+        assert unreadable_only("", ["audio/ogg"]) is not None
+        assert unreadable_only("transcribe this", ["audio/ogg"]) is None
+        assert unreadable_only("", ["audio/ogg", "image/jpeg"]) is None
+
+    def test_video_alone_cant_be_watched(self) -> None:
+        assert unreadable_only("", ["video/mp4"]) == CANT_WATCH
+        assert unreadable_only("", ["video/mp4", "audio/ogg"]) == CANT_WATCH
+        assert unreadable_only("what's this?", ["video/mp4"]) is None
+        assert unreadable_only("", ["video/mp4", "image/jpeg"]) is None
 
 
 class TestTokens:

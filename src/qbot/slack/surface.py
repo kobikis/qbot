@@ -67,9 +67,9 @@ from qbot.surfaces.words import (
     OWNER_ONLY,
     STATUS_EDIT_EVERY,
     WORKING,
-    audio_only,
     parse_chat_note,
     status_line,
+    unreadable_only,
 )
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
@@ -373,10 +373,10 @@ class SlackSurface:
     async def _message_files(self, text: str, sent: list[dict[str, Any]]) -> list[MessageFile]:
         """The message's files, checked, as its Task's agent gets them."""
         files = await slack_files.described(self._slack, sent)
-        cant = audio_only(text, [file.mime_type for file in files])
+        cant = unreadable_only(text, [file.mime_type for file in files])
         if cant is not None:
             kinds = ", ".join(f"{file.mime_type} {file.subtype}".strip() for file in files)
-            log.warning("Slack: audio with no words: %s", kinds)
+            log.warning("Slack: audio or video with no words: %s", kinds)
             raise FileRefused(cant)
         for file in files:
             # Refused by its type before it is downloaded.
