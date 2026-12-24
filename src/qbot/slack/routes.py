@@ -46,6 +46,8 @@ class SlackView(BaseModel):
     claimRefusal: str | None
     # Why the last chart's picture wasn't posted (qbot#86): files:write is missing.
     chartsProblem: str | None = None
+    # Why the last file sent wasn't read (qbot#100): files:read is missing.
+    filesProblem: str | None = None
     manifest: str
     newAppUrl: str
 
@@ -73,6 +75,7 @@ def _view(slack: SlackService, database: Database) -> SlackView:
         claimExpiresAt=None if expires is None else timestamp(expires),
         claimRefusal=None if slack.surface is None else slack.surface.claim_refusal,
         chartsProblem=None if slack.surface is None else slack.surface.charts_problem,
+        filesProblem=None if slack.surface is None else slack.surface.files_problem,
         manifest=manifest_json(),
         newAppUrl=new_app_url(),
     )
