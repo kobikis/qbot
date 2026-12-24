@@ -51,6 +51,19 @@ qbot's agent runs in Docker Desktop, from an image you build once and again afte
 make agent-image   # builds qbot-agent; qbot refuses a stale image and says to run this
 ```
 
+To talk to qbot instead of typing (Slack clips, Telegram voice messages, **Record** in web chat; Hebrew and
+English, up to 5 minutes each), set up hearing once:
+
+```sh
+make hearing         # builds the image that opens recordings, and downloads the transcriber's models (about 3.7 GB)
+make hearing-smoke   # optional: the Mac speaks a sentence in each language, and qbot writes it down
+```
+
+Recordings are written down on this Mac, by ivrit.ai's Whisper for Hebrew and OpenAI's for English: no
+transcription service gets the audio, and qbot doesn't keep it. The words then go to the model like a typed
+question. In Slack and Telegram only what you recorded yourself is heard, not an audio file or a forwarded
+message.
+
 Choose the model in Settings → Model:
 - **Claude** (the default, Sonnet 5.5): paste your Anthropic API key there, and **Check** it with one tiny
   request. It stays in the Keychain (listed in Settings → Secrets as `anthropic-api-key`): the agent never

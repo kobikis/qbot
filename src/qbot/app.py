@@ -21,6 +21,10 @@ from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.github.client import GitHubApi
 from qbot.github.service import GitHub
+from qbot.hearing import setup as hearing_setup
+from qbot.hearing.container import Unpacker
+from qbot.hearing.hearing import Ears, Hearing
+from qbot.hearing.whisper import Whisper
 from qbot.mcp.service import MCP_SIGNED_IN_PATH, McpConnections, McpNetwork
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
@@ -62,6 +66,7 @@ def create_app(
     slack_connect: Connect | None = None,
     telegram_api: BotApi | None = None,
     browser: BrowserDriver | None = None,
+    hearing: Ears | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -88,6 +93,10 @@ def create_app(
     `app.state.browser` is the Browser (`qbot.browser`): one fresh browser per Task, through
     `browser`, a driver. Tests pass a fake serving fixture pages; otherwise it is a locked-down
     container per Task, behind the app's filtering proxy (`qbot.browser.container`).
+
+    `app.state.hearing` turns the Owner's recordings into words (`qbot.hearing`), for Slack,
+    Telegram and web chat. Tests pass a fake; otherwise a locked-down container opens each one
+    and a process on the Mac writes it down.
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -136,6 +145,14 @@ def create_app(
     the_browser = Browser(browser if browser is not None else browser_from_env())
     the_browser.follow(tasks)
     state.browser = the_browser
+    ears = (
+        hearing
+        if hearing is not None
+        else Hearing(
+            unpack=Unpacker(), transcriber=Whisper(hearing_setup.home_in(settings.data_dir))
+        )
+    )
+    state.hearing = ears
     slack_web = HttpSlackWeb(slack_transport)
     slack = SlackService(
         database=database,
@@ -145,6 +162,7 @@ def create_app(
         web=slack_web,
         data_dir=settings.data_dir,
         origin=settings.origin,
+        hearing=ears,
         **({"connect": slack_connect} if slack_connect is not None else {}),
     )
     http_telegram: HttpBotApi | None = None
@@ -158,6 +176,7 @@ def create_app(
         api=telegram_api,
         data_dir=settings.data_dir,
         origin=settings.origin,
+        hearing=ears,
     )
 
     @asynccontextmanager
@@ -175,6 +194,7 @@ def create_app(
             await http_telegram.aclose()
         await tasks.aclose()
         await the_browser.aclose()
+        await ears.aclose()
         await ollama.aclose()
         await mcp.aclose()
         await github_api.aclose()

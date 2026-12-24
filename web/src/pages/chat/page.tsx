@@ -15,6 +15,7 @@ import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
 import { AUTO, conversationPath, pickerChoices, type PickerSource } from "./model-picker";
 import { inProgress, statusLine } from "./progress";
+import { RecordButton, withHeard } from "./record-button";
 import { canSaveAsSkill, SaveAsSkill, SkillOfferBox, type SkillChat } from "./skill-actions";
 import { TaskProgress } from "./task-progress";
 import { isCommandReply, type CommandReply, type Task } from "./tasks";
@@ -60,6 +61,7 @@ export default function ChatPage() {
   const [picked, setPicked] = useState(AUTO);
   const followed = useRef(new Map<string, () => void>());
   const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const navigate = useNavigate();
 
   const update = useCallback((task: Task) => {
@@ -187,6 +189,12 @@ export default function ChatPage() {
     }
   }
 
+  // What the Owner said, in the box for them to look over and send.
+  function heard(words: string) {
+    setText((typed) => withHeard(typed, words));
+    box.current?.focus();
+  }
+
   function askOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -232,6 +240,7 @@ export default function ChatPage() {
           </label>
           <Textarea
             id="ask"
+            ref={box}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={askOnEnter}
@@ -270,6 +279,7 @@ export default function ChatPage() {
               </>
             )}
             <MessageFiles files={files} onChange={setFiles} onRefused={setError} />
+            <RecordButton onHeard={heard} onProblem={setError} />
             <span id="ask-hint" className="text-xs text-muted-foreground">
               Enter to send, Shift+Enter for a new line
             </span>

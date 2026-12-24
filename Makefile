@@ -95,6 +95,23 @@ browser-image: $(PY_STAMP) ## Build the Browser's image (qbot-browser), labelled
 browser-smoke: $(PY_STAMP) ## Read a real public page in the built Browser image, through the app's proxy (needs agent-image too, for the relay)
 	QBOT_BROWSER_CONTAINER_TEST=1 $(UV) pytest tests/test_browser_container.py -k real_container -v
 
+##@ Hearing recordings (needs Docker and a Mac; default tests never build or run it)
+
+HEARING_IMAGE := qbot-hearing
+
+.PHONY: hearing
+hearing: hearing-image ## Set up hearing, once: the image that opens recordings, and the transcriber with its models (about 3.7 GB)
+	$(UV) python -m qbot.hearing.setup
+
+.PHONY: hearing-image
+hearing-image: $(PY_STAMP) ## Build the image that opens recordings (qbot-hearing), labelled with the hash of what it holds
+	docker build --file docker/hearing.Dockerfile --tag $(HEARING_IMAGE) \
+		--label qbot.hearing-code=$$($(UV) python -m qbot.hearing.container) .
+
+.PHONY: hearing-smoke
+hearing-smoke: $(PY_STAMP) ## Hear a Hebrew and an English recording the Mac's own voices speak (after make hearing)
+	QBOT_HEARING_TEST=1 $(UV) pytest tests/test_hearing_real.py -v
+
 ##@ Run
 
 .PHONY: dev

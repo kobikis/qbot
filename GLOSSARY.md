@@ -72,6 +72,10 @@ _Avoid_: Facts, history, context
 A place where the Owner talks to qbot: its web UI, Slack or Telegram.
 _Avoid_: Channel, client, frontend
 
+**Recording**:
+Speech the Owner recorded to qbot. Its words are the Owner's own, asked as a question and never run as a command. Audio from anyone else is a file, not a Recording.
+_Avoid_: Voice note, clip, audio message
+
 **Plan**:
 qbot's own working checklist for one Task: the steps it means to take and which are done. It is not the Owner's to-do list.
 _Avoid_: To-do, todo list, checklist

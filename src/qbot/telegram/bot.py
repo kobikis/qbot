@@ -30,6 +30,7 @@ from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.hearing.hearing import CantHear, Ears
 from qbot.inbox import store as inbox
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
@@ -46,9 +47,12 @@ from qbot.skills.drafts import parse_save_as_skill
 from qbot.surfaces import actions, videos
 from qbot.surfaces.words import (
     FILES_ONLY,
+    LISTENING,
     STATUS_EDIT_EVERY,
     audio_only,
+    heard_words,
     parse_chat_note,
+    spoken_message,
     status_line,
 )
 from qbot.tasks.files import SentFile, message_files
@@ -108,7 +112,9 @@ def _sender_label(user: dict[str, Any]) -> str:
 class SentFileRef:
     """A file on the Owner's message, with the name and type qbot gets it by."""
 
-    def __init__(self, ref: dict[str, Any], name: str, mime_type: str) -> None:
+    def __init__(
+        self, ref: dict[str, Any], name: str, mime_type: str, *, recorded: bool = False
+    ) -> None:
         self.file_id = str(ref.get("file_id", ""))
         size = _int(ref.get("file_size"))
         self.size = size or 0
@@ -116,6 +122,8 @@ class SentFileRef:
         self.name = file_name if isinstance(file_name, str) and file_name else name
         mime = ref.get("mime_type")
         self.mime_type = mime if isinstance(mime, str) and mime else mime_type
+        # A voice message its sender recorded, not one they passed on: its words are theirs.
+        self.recorded = recorded
 
 
 def sent_file(message: dict[str, Any]) -> SentFileRef | None:
@@ -131,7 +139,8 @@ def sent_file(message: dict[str, Any]) -> SentFileRef | None:
         ("voice", "voice.ogg", "audio/ogg"),
     ):
         if isinstance(message.get(field), dict):
-            return SentFileRef(_dict(message.get(field)), name, mime)
+            recorded = field == "voice" and not any(key.startswith("forward_") for key in message)
+            return SentFileRef(_dict(message.get(field)), name, mime, recorded=recorded)
     return None
 
 
@@ -147,6 +156,7 @@ class TelegramBot:
         owner: Callable[[], int | None],
         pair: Callable[[str, int], Awaitable[bool]],
         origin: str,
+        hearing: Ears,
         album_wait: float = ALBUM_WAIT,
         retry_delay: float = RETRY_DELAY,
     ) -> None:
@@ -159,6 +169,7 @@ class TelegramBot:
         self._pair = pair
         # Where the web UI is (`Settings.origin`), for a link to a page of it.
         self._origin = origin
+        self._hearing = hearing
         self._album_wait = album_wait
         self._retry_delay = retry_delay
         self._stopped = False
@@ -353,7 +364,8 @@ class TelegramBot:
         if note is not None:
             await self._save_note(chat_id, note, files)
             return
-        cant = audio_only(text, [f.mime_type for f in files])
+        recorded = any(f.recorded for f in files)
+        cant = None if recorded else audio_only(text, [f.mime_type for f in files])
         if cant is not None:
             await self.send(chat_id, cant, "the can't-listen reply")
             return
@@ -362,7 +374,39 @@ class TelegramBot:
         if said.startswith("/"):
             await self.send(chat_id, words.HELP, "the help reply")
             return
+        if recorded:
+            heard = await self._listen(chat_id, [f for f in files if f.recorded])
+            if heard is None:
+                return
+            text = spoken_message(text, heard)
+            files = [f for f in files if not f.recorded]
         await self._ask(chat_id, text or FILES_ONLY, files, reply_to)
+
+    async def _listen(self, chat_id: int, recordings: list[SentFileRef]) -> list[str] | None:
+        """What the Owner's voice messages say (`qbot.hearing`, qbot#96), shown in the chat: they
+        are the question, never a command, since a word heard wrong mustn't change anything by
+        itself. None when one can't be heard, which is said instead."""
+        message_id = await self.send(chat_id, LISTENING, '"listening"')
+
+        async def say(text: str) -> None:
+            if message_id is None:
+                await self.send(chat_id, text, "what qbot heard")
+            else:
+                await self.edit(chat_id, message_id, text)
+
+        heard: list[str] = []
+        for recording in recordings:
+            data = await self._download(recording)
+            if isinstance(data, str):
+                await say(data)
+                return None
+            try:
+                heard.append((await self._hearing.hear(data)).text)
+            except CantHear as why:
+                await say(str(why))
+                return None
+        await say(heard_words("\n\n".join(heard)))
+        return heard
 
     async def _commands(self, chat_id: int, text: str, reply_to: int | None) -> bool:
         """Answers the words when they are a chat command, with buttons where it has them."""

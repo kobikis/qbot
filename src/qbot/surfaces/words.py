@@ -87,7 +87,13 @@ def footer_lines(task: TaskView) -> list[str]:
 
 # --- What the Owner sends ---
 
-CANT_LISTEN = "I can't listen to audio yet, so send it as text, or save it with `note`."
+CANT_LISTEN = (
+    "I only listen to messages you record here, not to audio files. Send it as text, or save it "
+    "with `note`."
+)
+LISTENING = "Listening…"
+"""Said at once for a recording, then edited to what qbot heard."""
+HEARD_LENGTH = 1500
 FILES_ONLY = "Here are some files."
 """What a message with files and no words asks."""
 NOTE_TITLE_LENGTH = 80
@@ -117,6 +123,18 @@ def parse_chat_note(text: str, surface: str, now: datetime) -> tuple[str, str] |
         stamp = f"{local.day} {_MONTHS[local.month - 1]} {local.year} {local:%H:%M}"
         return f"Note from {surface}, {stamp}", body
     return first[:NOTE_TITLE_LENGTH], body
+
+
+def heard_words(text: str) -> str:
+    """What qbot heard in a recording, so the Owner sees a word it got wrong: its start, when it
+    is long."""
+    shown = text if len(text) <= HEARD_LENGTH else f"{text[:HEARD_LENGTH].rstrip()}…"
+    return f"Heard: “{shown}”"
+
+
+def spoken_message(typed: str, heard: list[str]) -> str:
+    """The message a Task gets: what was typed with the recordings, then what they say."""
+    return "\n\n".join(part for part in (typed.strip(), *heard) if part)
 
 
 def note_saved(title: str) -> str:

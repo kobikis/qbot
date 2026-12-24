@@ -18,6 +18,9 @@ software-factory's slack-surface.ts).
 - **Files** on the Owner's message go with it to its Task, or into the Note it saves
   (`qbot.slack.files`, qbot#100). They are read only once it is known to be the Owner's, and one
   that can't be read is answered in the thread.
+- **A clip the Owner recorded** is listened to (`qbot.hearing`, qbot#96): "Listening…" becomes what
+  qbot heard, and its words are the question. They never run a command: a word heard wrong
+  mustn't change anything by itself.
 - **Buttons:** Approve/Reject on each Proposal a Task waits on, and on Skill offers; the message
   changes once it is decided, wherever (`qbot.surfaces.delivery`).
 """
@@ -43,6 +46,7 @@ from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
+from qbot.hearing.hearing import CantHear, Ears
 from qbot.lists import chat as list_chat
 from qbot.lists.items import ShowList, parse_list_command
 from qbot.notes.files import type_problem
@@ -64,11 +68,14 @@ from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, Prop
 from qbot.surfaces.owners import OneTimeCode
 from qbot.surfaces.words import (
     FILES_ONLY,
+    LISTENING,
     OWNER_ONLY,
     STATUS_EDIT_EVERY,
     WORKING,
     audio_only,
+    heard_words,
     parse_chat_note,
+    spoken_message,
     status_line,
 )
 from qbot.tasks.files import SentFile, message_files
@@ -156,10 +163,12 @@ class SlackSurface:
         claims: OneTimeCode,
         data_dir: Path,
         origin: str,
+        hearing: Ears,
     ) -> None:
         self._database = database
         # Where the web UI is (`Settings.origin`), for Edit…'s link to a Proposal's page.
         self._origin = origin
+        self._hearing = hearing
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -369,7 +378,16 @@ class SlackSurface:
         message's own)."""
         sent: list[MessageFile] = []
         if files:
-            sent = await self._message_files(text, files)
+            owner = self._owner()
+            described = await slack_files.described(self._slack, files)
+            clips = [file for file in described if file.recorded_by(owner)]
+            rest = [file for file in described if not file.recorded_by(owner)]
+            sent = await self._message_files(text, rest, alone=not clips)
+            if clips:
+                heard = await self._listen(clips, where)
+                if heard is None:
+                    return
+                text = spoken_message(text, heard)
             text = text or FILES_ONLY
         key = _thread_key(where.channel, where.thread_ts or "")
         with self._database.read() as db:
@@ -381,10 +399,45 @@ class SlackSurface:
             view = await self._tasks.start(text, sent, then=record)
         await self._follow(view, where)
 
-    async def _message_files(self, text: str, sent: list[dict[str, Any]]) -> list[MessageFile]:
-        """The message's files, checked, as its Task's agent gets them."""
-        files = await slack_files.described(self._slack, sent)
-        cant = audio_only(text, [file.mime_type for file in files])
+    async def _listen(self, clips: list[SlackFile], where: Where) -> list[str] | None:
+        """What the Owner's recordings say, shown in the thread; None when one can't be heard,
+        which is said there instead."""
+        read = await self._read(clips)
+        posted = await self._post(where, render.words(LISTENING))
+        heard: list[str] = []
+        shown = ""
+        try:
+            for _, data in read:
+                heard.append((await self._hearing.hear(data)).text)
+            shown = heard_words("\n\n".join(heard))
+        except CantHear as why:
+            shown = str(why)
+            return None
+        finally:
+            if shown:
+                await self._replace_or_post(posted, where, render.words(shown))
+        return heard
+
+    async def _replace_or_post(
+        self, posted: Posted | None, where: Where, rendered: render.Rendered
+    ) -> None:
+        if posted is not None:
+            text, blocks = rendered
+            try:
+                await self._slack.update_message(
+                    SlackMessage(channel=posted.channel, ts=posted.ts, text=text, blocks=blocks)
+                )
+                return
+            except Exception:
+                log.exception("Slack couldn't update what qbot heard")
+        await self._post(where, rendered)
+
+    async def _message_files(
+        self, text: str, files: list[SlackFile], *, alone: bool
+    ) -> list[MessageFile]:
+        """The message's files, checked, as its Task's agent gets them. `alone`: no recording
+        came with them."""
+        cant = audio_only(text, [file.mime_type for file in files]) if alone else None
         if cant is not None:
             kinds = ", ".join(f"{file.mime_type} {file.subtype}".strip() for file in files)
             log.warning("Slack: audio with no words: %s", kinds)

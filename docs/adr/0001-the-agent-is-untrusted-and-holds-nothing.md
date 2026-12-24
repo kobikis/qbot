@@ -101,3 +101,27 @@ itself. The agent never holds a GitHub token and can't name a URL.
   and is outbound to github.com, so GitHub closes after a private read held by anyone else (ADR-0004
   amendment qbot#14).
 - Commenting or opening issues, each approved by the Owner, comes later as Proposal kinds.
+
+## Amendment (qbot#96): the Owner's recordings are opened in a container, and heard on the Mac
+
+**A recording is opened where it can reach nothing.** Audio decoders are written in C and read whatever a
+file says it is, so a crafted file would strike there. Each recording gets a container of its own
+(`qbot-hearing`), locked down as the agent's is and with no network at all: the file goes in on stdin and
+plain samples come out on stdout, five minutes of them at most.
+
+**The words are written down by a process on the Mac**, outside Docker, because containers can't use the
+Mac's graphics chip: in a container the same recordings took 11 to 39 seconds, on the chip 1 to 3. That
+process runs as the Owner's user, so it isn't contained; what makes that acceptable is that it is given
+nothing but samples (any bytes at all are valid ones), and none of the app's env or secrets. Its Python
+packages are pinned by hash in an environment of their own, so none reaches the app or the agent's image, and
+its models are pinned by revision and SHA-256. No transcription service hears the Owner.
+
+- **Only what the Owner recorded counts as their words**: in Slack a clip Slack marks as recorded there, by
+  the Owner; in Telegram a voice message that wasn't forwarded; in web chat the Record button. An audio file
+  is someone else's voice as far as qbot knows, and is not heard.
+- **What is said is a question, never a chat command.** A word heard wrong must not save, change or delete
+  anything by itself. Slack and Telegram show what was heard; web chat puts it in the question box, for the
+  Owner to fix and send. Anything the Task then proposes waits for approval as always.
+- **Two models, chosen by language**, since no one model writes both well: ivrit.ai's got 8% of Hebrew words
+  wrong where OpenAI's got 20%, but writes English in Hebrew letters (34% wrong against 2.4%). A small model
+  picks the language first.
