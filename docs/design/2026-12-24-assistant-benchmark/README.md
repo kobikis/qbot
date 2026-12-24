@@ -103,7 +103,7 @@ bot that reported doing it when none is scored.
 
 | Use case | Leader | qbot |
 |---|---|---|
-| 6 Add events from anywhere | Poke 7 | partway: from text, a photo or mail, yes. From a voice note, no: audio reaches the model by name only (G1). |
+| 6 Add events from anywhere | Poke 7 | partway: from text, a photo or mail, yes (a photo not from Slack, #100). From a voice note, no: audio reaches the model by name only (G1). |
 | 19 Find every recurring charge | none scored | can: a Gmail search and a List |
 | 39 Ads, leads and meetings, self-hosted | personal OpenClaw (reported) | won't: spends money |
 | 42 Magic decks from the cards you own | Skydive (reported) | partway: only with a collection exported to a Note |
@@ -177,7 +177,8 @@ bot that reported doing it when none is scored.
 ## Gaps
 
 - **G1 qbot hears voice notes** (#96). An audio Attachment reaches the model by name only
-  (`src/qbot/agent/message_files.py`), and a voice message alone gets "I can't listen to audio yet".
+  (`src/qbot/agent/message_files.py`), a Telegram voice message alone gets "I can't listen to audio yet",
+  and Slack takes no files at all: a DM message with one is dropped with no reply (#100).
   Transcribing it on the Mac, with no new operator, unlocks use case 6 from a voice note and part of 22.
 - **G2 The morning digest looks at tomorrow** (#97). It flags tomorrow's flights and early events, which lifts
   Proactive behavior from 3 to about 7 without qbot acting unasked. The digest is a Skill of the Owner's, so
