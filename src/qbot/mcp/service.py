@@ -74,6 +74,13 @@ type SignIn = Literal["none", "header-token", "oauth"]
 MCP_SIGNED_IN_PATH = "/settings/connections/signed-in"
 SIGN_IN_SECONDS = 10 * 60
 MAX_ATTEMPTS = 5
+# What the model is told to do when a tool can't be used now. The others it finds are ones the
+# Owner allows, each at its own switch.
+TRY_ANOTHER = (
+    "If another of your tools can do this, use it (find one with tool_search). If none can, "
+    "answer without it, and say so."
+)
+
 # A connection added with no sign-in whose server asks for OAuth (qbot#78).
 NEEDS_OAUTH = "This server needs an OAuth sign-in. Remove it and add it again with Sign-in: OAuth."
 TOKEN_LIMIT = 4096
@@ -452,7 +459,7 @@ class McpConnections:
         ):
             return (
                 f"{tool} on {name} isn't available now: the Owner changed its setting, or the "
-                "server changed it since the Owner reviewed it. Answer without it."
+                f"server changed it since the Owner reviewed it. {TRY_ANOTHER}"
             )
         return None
 
@@ -951,7 +958,7 @@ class McpConnections:
         why_not = self._unusable_now(name, tool, pinned_version)
         connection = self._connections.get(name)
         if why_not is not None or connection is None:
-            return ToolResult(text=why_not or f"{name} isn't connected now. Answer without it.")
+            return ToolResult(text=why_not or f"{name} isn't connected now. {TRY_ANOTHER}")
         # What comes back is external content (the server's words), whatever it is.
         await _write_for_task(
             ctx, lambda db: external_reads.mark(db, ctx.task_id, f"MCP {name}", ctx.clock())
@@ -970,8 +977,7 @@ class McpConnections:
             return ToolResult(
                 text=(
                     f"{tool} changed on {name} since the Owner reviewed it, so qbot won't call it "
-                    "until the Owner reviews it again in Settings → Connections. Answer without "
-                    "it, and say so."
+                    f"until the Owner reviews it again in Settings → Connections. {TRY_ANOTHER}"
                 )
             )
         if result.is_error:

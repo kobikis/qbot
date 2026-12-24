@@ -416,8 +416,14 @@ def test_a_tool_the_server_changed_isnt_called_until_the_owner_reviews_it(
     response = _call(connected, grant, "tasks__search_tasks", {"query": "rent"})
 
     assert response.status_code == 200
-    assert response.json()["content"][0]["text"].startswith(
+    words = response.json()["content"][0]["text"]
+    assert words.startswith(
         "search_tasks changed on tasks since the Owner reviewed it, so qbot won't call it"
+    )
+    # Not the end of the request: another tool the Owner allows may do it.
+    assert words.endswith(
+        "If another of your tools can do this, use it (find one with tool_search). If none can, "
+        "answer without it, and say so."
     )
     assert connected.fake.calls == []
     search = connected.tool("search_tasks")
