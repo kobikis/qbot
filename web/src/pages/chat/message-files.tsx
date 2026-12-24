@@ -1,6 +1,7 @@
 import { Paperclip, X } from "lucide-react";
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
+import { base64Of } from "@/lib/base64";
 import { ATTACHMENT_MAX_BYTES, attachmentRefusal } from "@/pages/notes/notes";
 
 /** Files on one chat message (qbot.tasks.files): they reach that Task only, and aren't kept. */
@@ -23,15 +24,6 @@ export function messageFilesRefusal(files: readonly File[]): string | undefined 
     if (file.type.startsWith("image/") && file.size > IMAGE_MAX_BYTES) return `${file.name} is too large for qbot to see: an image on a message can be at most 5 MB.`;
   }
   return undefined;
-}
-
-function base64Of(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
-    reader.onerror = () => reject(reader.error ?? new Error(`${file.name} couldn't be read.`));
-    reader.readAsDataURL(file);
-  });
 }
 
 /** The files as the API takes them: each one's bytes as base64. */

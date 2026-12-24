@@ -25,7 +25,7 @@ export function Page({
           <h1 className="m-0 text-xl font-semibold">{title}</h1>
           {summary !== undefined && <span className="text-xs text-muted-foreground">{summary}</span>}
         </div>
-        {actions !== undefined && <div className="flex items-center gap-2.5">{actions}</div>}
+        {actions !== undefined && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
       </header>
       <div className={cn("px-4 py-6 md:px-gutter", className)}>{children}</div>
     </main>

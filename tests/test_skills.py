@@ -2,12 +2,18 @@
 enable, disable and remove. Each Skill is fixed at its content hash; its files are checked
 strictly, since qbot has no shell. Ported from software-factory's Skill Library (#128, #139)."""
 
+import base64
+import io
+import stat
+import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from qbot.settings import Settings
+from qbot.skills import unzip
 
 SKILL = "---\nname: trip-planner\ndescription: Plans a weekend trip.\n---\n# Trip planner\n\nAsk."
 
@@ -111,14 +117,35 @@ def test_a_folded_description_is_read(owner: TestClient) -> None:
     assert review(owner, ("SKILL.md", text))["description"] == "Plans a weekend trip."
 
 
-def test_nothing_in_a_skill_may_run_since_qbot_has_no_shell(owner: TestClient) -> None:
-    assert refused(owner, ("SKILL.md", SKILL), ("scripts/fetch.py", "print(1)")) == (
-        "trip-planner can't be a Skill, because this file runs code: scripts/fetch.py. "
-        "qbot has no shell."
+def test_an_uploads_scripts_are_left_out_and_named_in_the_review(
+    owner: TestClient, settings: Settings
+) -> None:
+    upload = (
+        ("trip/SKILL.md", SKILL),
+        ("trip/lisbon.md", "Trams."),
+        ("trip/scripts/fetch.py", "print(1)"),
+        ("trip/fetch", "#!/bin/sh\necho"),
+        ("trip/tool.so", "\x00\x01"),
     )
-    assert refused(owner, ("SKILL.md", SKILL), ("fetch", "#!/bin/sh\necho")) == (
-        "trip-planner can't be a Skill, because this file runs code: fetch. qbot has no shell."
-    )
+
+    reviewed = review(owner, *upload)
+
+    assert [file["path"] for file in reviewed["files"]] == ["SKILL.md", "lisbon.md"]
+    assert reviewed["scripts"] == ["fetch", "scripts/fetch.py", "tool.so"]
+    assert reviewed["skipped"] == []
+    # The version is of what is kept.
+    without = review(owner, ("SKILL.md", SKILL), ("lisbon.md", "Trams."))
+    assert (without["version"], without["scripts"]) == (reviewed["version"], [])
+
+    added = add(owner, *upload)
+
+    assert [file["path"] for file in added["files"]] == ["SKILL.md", "lisbon.md"]
+    assert added["problem"] is None
+    folder = settings.data_dir / "skills" / "trip-planner"
+    assert sorted(path.name for path in folder.rglob("*")) == ["SKILL.md", "lisbon.md"]
+
+
+def test_a_skills_instructions_may_not_run_since_qbot_has_no_shell(owner: TestClient) -> None:
     assert refused(owner, ("SKILL.md", f"{SKILL}\n\nToday is !`date`.")) == (
         "trip-planner can't be a Skill, because this file runs code: SKILL.md. qbot has no shell."
     )
@@ -192,3 +219,137 @@ def test_a_skill_whose_files_changed_on_disk_says_so(owner: TestClient, settings
         "Its files changed on disk since it was added, so qbot leaves it out. Remove it and add "
         "it again."
     )
+
+
+# --- A zip ---
+
+
+def zipped(*pairs: tuple[str | zipfile.ZipInfo, str | bytes], method: int = 8) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        for path, content in pairs:
+            archive.writestr(path, content)
+    return buffer.getvalue()
+
+
+def send_zip(owner: TestClient, data: bytes) -> Any:
+    return owner.post("/api/skills/review-zip", json={"data": base64.b64encode(data).decode()})
+
+
+def zip_refused(owner: TestClient, data: bytes) -> str:
+    response = send_zip(owner, data)
+    assert response.status_code == 400, response.text
+    return response.json()["detail"]
+
+
+def test_a_zipped_skill_is_reviewed_then_added_as_the_same_folder_would_be(
+    owner: TestClient, settings: Settings
+) -> None:
+    lisbon = "# Lisbon\nTrams, צ'פס."
+    data = zipped(
+        ("trip/", ""),
+        ("trip/SKILL.md", SKILL),
+        ("trip/references/lisbon.md", lisbon),
+        ("trip/.DS_Store", b"\x00\x01"),
+        ("__MACOSX/trip/._SKILL.md", b"\x00\x05"),
+    )
+
+    response = send_zip(owner, data)
+
+    assert response.status_code == 200, response.text
+    reviewed = response.json()
+    assert reviewed["review"]["name"] == "trip-planner"
+    assert reviewed["review"]["skipped"] == [".DS_Store"]
+    assert [file["path"] for file in reviewed["files"]] == ["SKILL.md", "references/lisbon.md"]
+    assert listed(owner) == []
+    folder = review(owner, ("trip/SKILL.md", SKILL), ("trip/references/lisbon.md", lisbon))
+    assert reviewed["review"]["version"] == folder["version"]
+
+    added = owner.post(
+        "/api/skills",
+        json={"files": reviewed["files"], "version": reviewed["review"]["version"]},
+    )
+
+    assert added.status_code == 201, added.text
+    assert added.json()["enabled"] is True
+    kept = settings.data_dir / "skills" / "trip-planner" / "references" / "lisbon.md"
+    assert kept.read_text() == lisbon
+
+
+def test_a_zipped_skill_passes_the_same_checks_as_a_folder(owner: TestClient) -> None:
+    scripted = send_zip(owner, zipped(("SKILL.md", SKILL), ("run.sh", "echo"))).json()
+    assert scripted["review"]["scripts"] == ["run.sh"]
+    assert [file["path"] for file in scripted["files"]] == ["SKILL.md"]
+    assert zip_refused(owner, zipped(("SKILL.md", f"{SKILL}\n!`date`"))) == (
+        "trip-planner can't be a Skill, because this file runs code: SKILL.md. qbot has no shell."
+    )
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), ("../../evil.md", "x"))) == (
+        'The file "../../evil.md" has a name qbot can\'t keep.'
+    )
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), ("a.png", b"\x89PNG\x00"))) == (
+        'The file "a.png" isn\'t text: a Skill is text only.'
+    )
+    assert zip_refused(owner, zipped(("notes.md", "x"))) == (
+        "No SKILL.md in the upload. Found notes.md."
+    )
+
+
+def test_a_macs_zip_keeps_a_hebrew_file_name(owner: TestClient) -> None:
+    # Finder writes the name in UTF-8 and leaves out the flag (0x800) that says so.
+    data = bytearray(zipped(("SKILL.md", SKILL), ("ליסבון.md", "# Lisbon")))
+    for header, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        data[data.rindex(header) + flags + 1] &= ~0x08
+
+    reviewed = send_zip(owner, bytes(data)).json()
+
+    assert [file["path"] for file in reviewed["files"]] == ["SKILL.md", "ליסבון.md"]
+
+
+def test_a_file_that_isnt_a_zip_qbot_reads_is_refused(owner: TestClient) -> None:
+    whole = zipped(("SKILL.md", SKILL * 50))
+    broken = bytearray(whole)
+    broken[60:70] = b"\xff" * 10
+    for data in (b"", b"not a zip", whole[:-30], bytes(broken)):
+        assert zip_refused(owner, data) == unzip.UNREADABLE
+    # bzip2 and LZMA can't be unpacked in bounded steps.
+    for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        assert zip_refused(owner, zipped(("SKILL.md", SKILL), method=method)) == unzip.UNREADABLE
+    response = owner.post("/api/skills/review-zip", json={"data": "%%%"})
+    assert (response.status_code, response.json()["detail"]) == (400, unzip.UNREADABLE)
+
+
+def test_a_zip_with_a_password_or_a_link_is_refused(owner: TestClient) -> None:
+    locked = bytearray(zipped(("SKILL.md", SKILL)))
+    locked[locked.index(b"PK\x01\x02") + 8] |= 0x1
+    assert zip_refused(owner, bytes(locked)) == unzip.LOCKED
+
+    link = zipfile.ZipInfo("secrets.md")
+    link.external_attr = (stat.S_IFLNK | 0o777) << 16
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), (link, "/etc/passwd"))) == (
+        "The zip has a link in it: a Skill is text files only."
+    )
+
+
+def test_a_zip_is_capped_by_what_it_unpacks_to(owner: TestClient) -> None:
+    bomb = zipped(("SKILL.md", SKILL), ("big.md", b"0" * (50 * 1024 * 1024)))
+    assert len(bomb) < 100_000
+    assert zip_refused(owner, bomb) == unzip.TOO_LARGE
+    # Many files that are each small enough count together.
+    parts = [(f"r/{index}.md", b"0" * (1024 * 1024)) for index in range(3)]
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), *parts)) == unzip.TOO_LARGE
+    # Within the zip's room, but over a Skill's own cap.
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), parts[0])) == (
+        "The Skill is 1.0 MB; a Skill may be at most 1 MB."
+    )
+    many = [(f"r/{index}.md", "x") for index in range(400)]
+    assert zip_refused(owner, zipped(("SKILL.md", SKILL), *many)) == unzip.TOO_MANY
+
+
+def test_a_zip_over_the_upload_cap_is_refused_unread(
+    owner: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*_: object) -> None:
+        raise AssertionError("the zip was opened")
+
+    monkeypatch.setattr(unzip.zipfile, "ZipFile", never)
+    assert zip_refused(owner, b"0" * (unzip.MAX_ZIP_BYTES + 1)) == unzip.TOO_LARGE
