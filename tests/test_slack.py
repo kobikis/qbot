@@ -33,7 +33,7 @@ from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.fake_github import FakeGitHub
-from support.fake_slack import OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
+from support.fake_slack import BOT_USER, OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.fakes import MemorySecretStore
 from support.proposing_model import proposing, reply_call
 from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
@@ -59,8 +59,8 @@ class SlackApp:
         self.claims = self.service.claims
         self.surface = self.service.attach(self.slack)
 
-    def send(self, event: dict[str, Any]) -> None:
-        self.client.portal.call(self.surface.on_event, event)  # pyright: ignore[reportOptionalMemberAccess]
+    def send(self, event: dict[str, Any], bot_user_id: str | None = None) -> None:
+        self.client.portal.call(self.surface.on_event, event, bot_user_id)  # pyright: ignore[reportOptionalMemberAccess]
 
     def press(self, payload: dict[str, Any]) -> None:
         self.client.portal.call(self.surface.on_block_actions, payload)  # pyright: ignore[reportOptionalMemberAccess]
@@ -234,6 +234,52 @@ class TestTasks:
         held.set()
         slack_app.message("qbot: Answer to next one")
         slack_app.until(lambda: queued.edits and queued.edits[-1].startswith("Done in"), "Done")
+
+    def test_a_dm_that_mentions_qbot_is_answered_once(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        event = dm(f"<@{BOT_USER}> what's on today?", "5.0")
+        # Slack's docs say a DM comes as a message alone; if a mention ever comes too, it is one.
+        slack_app.send(event, bot_user_id=BOT_USER)
+        slack_app.send({**event, "type": "app_mention"}, bot_user_id=BOT_USER)
+
+        slack_app.message("qbot: Answer to what's on today?")
+        assert [text for text, _ in models.seen] == ["what's on today?"]
+
+    @pytest.mark.parametrize("kind", ["message", "app_mention"])
+    def test_a_command_in_a_dm_that_mentions_qbot_is_answered_there(
+        self, slack_app: SlackApp, kind: str
+    ) -> None:
+        slack_app.claim()
+        event = {**dm(f"<@{BOT_USER}> todos", "5.0"), "type": kind}
+        slack_app.send(event, bot_user_id=BOT_USER)
+
+        replies = slack_app.slack.in_thread(f"D{OWNER}", "5.0")
+        assert [m.words for m in replies] == [
+            'No open to-dos. Send "todo" and what to do to add one.'
+        ]
+
+    @pytest.mark.parametrize("event", [dm(f"<@{BOT_USER}>", "5.0"), mention("", "5.0")])
+    def test_a_mention_with_nothing_else_is_answered_and_starts_no_task(
+        self, slack_app: SlackApp, event: dict[str, Any]
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(event, bot_user_id=BOT_USER)
+
+        replies = slack_app.slack.in_thread(event["channel"], "5.0")
+        assert [m.words for m in replies] == ["Your message had no words. What can I do for you?"]
+        assert slack_app.client.get("/api/tasks").json() == []
+
+    def test_only_qbots_own_mention_is_taken_off_a_message(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm(f"<@{BOT_USER}> who is <@UDANA>?", "5.0"), bot_user_id=BOT_USER)
+        slack_app.send(mention("who is <@UDANA>?", "6.0"), bot_user_id=BOT_USER)
+
+        slack_app.until(lambda: len(models.seen) == 2, "both")
+        assert [text for text, _ in models.seen] == ["who is <@UDANA>?"] * 2
 
     def test_a_mention_in_a_channel_is_answered_in_its_thread(self, slack_app: SlackApp) -> None:
         slack_app.claim()

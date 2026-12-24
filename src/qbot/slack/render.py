@@ -81,6 +81,7 @@ CLAIM_REFUSED = (
     "the one-time code it shows."
 )
 ANSWERED_BY_DM = "I've sent you that in a DM: what qbot keeps for you is for your eyes only."
+NO_WORDS = "Your message had no words. What can I do for you?"
 FILES_UNUSED = (
     "I did that without the files on your message: only a question or `note` takes files."
 )

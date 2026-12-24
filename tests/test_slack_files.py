@@ -13,7 +13,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
-from support.fake_slack import BOT_TOKEN, OWNER, STRANGER, dm, mention, with_files
+from support.fake_slack import BOT_TOKEN, BOT_USER, OWNER, STRANGER, dm, mention, with_files
 from support.media import JPEG, OGG, PNG
 from test_slack import SlackApp
 
@@ -55,6 +55,26 @@ class TestTasks:
         assert "menu.png" in "\n".join(models.sent("What's this?"))
         assert slack_app.slack.downloads == [photo["url_private"]]
 
+    def test_a_dm_that_mentions_qbot_brings_its_file_too(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        photo = slack_app.slack.file("menu.png", "image/png", PNG)
+        event = with_files(dm(f"<@{BOT_USER}> What's this?", "5.0"), photo)
+        slack_app.send(event, bot_user_id=BOT_USER)
+
+        slack_app.message("qbot: Answer to What's this?")
+        assert "menu.png" in "\n".join(models.sent("What's this?"))
+
+    def test_a_reply_also_sent_to_the_dm_brings_its_file_too(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        photo = slack_app.slack.file("menu.png", "image/png", PNG)
+        reply = with_files(dm("What's this?", "5.0", thread_ts="4.0"), photo)
+        slack_app.send({**reply, "subtype": "thread_broadcast"})
+
+        slack_app.message("qbot: Answer to What's this?")
+        assert "menu.png" in "\n".join(models.sent("What's this?"))
+
     def test_files_with_no_words_are_asked_about(self, slack_app: SlackApp) -> None:
         files = [slack_app.slack.file(f"{n}.jpg", "image/jpeg", JPEG) for n in range(2)]
         slack_app.send(with_files(dm("", "5.0"), *files))
@@ -95,6 +115,14 @@ class TestNotes:
             "in qbot's Notes."
         ]
         assert slack_app.client.get("/api/notes").json()["notes"] == []
+
+    def test_a_dm_that_mentions_qbot_saves_one_even_before_qbot_knows_its_own_id(
+        self, slack_app: SlackApp
+    ) -> None:
+        photo = slack_app.slack.file("receipt.jpg", "image/jpeg", JPEG)
+        slack_app.send(with_files(dm(f"<@{BOT_USER}> note Receipt", "5.0"), photo))
+
+        assert replies(slack_app, "5.0") == ["Saved note: Receipt"]
 
 
 class TestRefusals:
