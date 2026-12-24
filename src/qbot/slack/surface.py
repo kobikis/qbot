@@ -188,17 +188,18 @@ class SlackSurface:
             return
         thread_ts = event.get("thread_ts") if isinstance(event.get("thread_ts"), str) else None
         if kind == "app_mention":
-            direct = False
+            direct = channel.startswith("D")
             text = _MENTION.sub(" ", text)
         elif kind == "message":
             # Edits, joins and bots' own messages aren't for qbot.
             if event.get("subtype") not in (None, "file_share") or event.get("bot_id") is not None:
                 return
-            if bot_user_id is not None and f"<@{bot_user_id}>" in text:
-                return  # A mention: answered as its app_mention.
             if event.get("channel_type") != "im":
-                return
+                return  # A mention there is answered as its app_mention.
             direct = True
+            if bot_user_id is not None:
+                # Slack sends a DM that mentions qbot as a message alone.
+                text = text.replace(f"<@{bot_user_id}>", " ")
         else:
             return
         if not await self._first_time(channel, ts):
