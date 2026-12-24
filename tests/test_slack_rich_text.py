@@ -298,6 +298,12 @@ class Recording:
     async def upload_image(self, image: SlackImage) -> None:
         raise AssertionError("No picture here.")
 
+    async def file_info(self, file_id: str) -> dict[str, Any]:
+        raise AssertionError("No file here.")
+
+    async def download(self, url: str, limit: int) -> bytes:
+        raise AssertionError("No file here.")
+
 
 class TestPostingAsRichText:
     async def test_gives_a_text_only_message_its_rich_text_and_leaves_own_blocks_alone(

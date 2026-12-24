@@ -41,14 +41,13 @@ from qbot.lists.items import (
     list_lines,
     parse_list_command,
 )
-from qbot.notes.store import NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import parse_save_as_skill
-from qbot.surfaces import videos
+from qbot.surfaces import actions, videos
 from qbot.surfaces.words import (
+    FILES_ONLY,
     STATUS_EDIT_EVERY,
     audio_only,
-    note_saved,
     parse_chat_note,
     status_line,
 )
@@ -71,8 +70,6 @@ log = logging.getLogger("qbot.telegram")
 ALBUM_WAIT = 1.5
 # How long the bot waits before sending a message again when Telegram couldn't be reached.
 RETRY_DELAY = 2.0
-# What a message with files and no words asks.
-FILES_ONLY = "Here are some files."
 
 _PAIR = re.compile(r"/pair(?:@\w+)?(?:\s+(.*))?", re.I | re.S)
 _NEW = re.compile(r"\s*(?:/new(?:@\w+)?(?:\s+(.*))?|new\s*)", re.I | re.S)
@@ -416,28 +413,14 @@ class TelegramBot:
     ) -> None:
         """`note …` saves a Note with the message's files, and starts no Task. A file that
         can't be read stops the whole message."""
-        read: list[tuple[SentFileRef, bytes]] = []
+        read: list[tuple[str, str, bytes]] = []
         for file in files:
             got = await self._download(file)
             if isinstance(got, str):
                 await self.send(chat_id, got, "why a file couldn't be read")
                 return
-            read.append((file, got))
-        notes = Notes(self._database, self._data_dir, self._clock)
-        title, text = note
-        try:
-            saved = await asyncio.to_thread(notes.create, title, text)
-        except NoteError as refused:
-            await self.send(
-                chat_id, f"Couldn't save the note: {refused.words}", "why a note wasn't saved"
-            )
-            return
-        reply = note_saved(saved.title)
-        for file, data in read:
-            try:
-                await asyncio.to_thread(notes.attach, saved.id, file.name, file.mime_type, data)
-            except NoteError as refused:
-                reply += f"\nIt doesn't hold {file.name}: {refused.words}"
+            read.append((file.name, file.mime_type, got))
+        reply = await actions.save_note(self._database, self._data_dir, self._clock, note, read)
         await self.send(chat_id, reply, "how a note was saved")
 
     async def _download(self, file: SentFileRef) -> bytes | str:

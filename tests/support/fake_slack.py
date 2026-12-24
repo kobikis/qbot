@@ -83,6 +83,48 @@ class FakeSlack:
         self._uploads: dict[str, tuple[str, int]] = {}
         self._file_ids = itertools.count(1)
         self._bytes: dict[str, bytes] = {}
+        # Files people sent (qbot#100): each one's bytes by its address, what files.info says of
+        # it, every download made, and Slack's error for both, as without files:read.
+        self.sent_files: dict[str, bytes] = {}
+        self.file_infos: dict[str, dict[str, Any]] = {}
+        self.downloads: list[str] = []
+        self.refuse_files: str | None = None
+
+    def file(
+        self, name: str, mime_type: str, data: bytes, *, size: int | None = None, **more: Any
+    ) -> dict[str, Any]:
+        """A file someone uploaded, as Slack puts it on their message's event."""
+        file_id = f"F{next(self._file_ids):04d}"
+        url = f"https://files.slack.com/files-pri/T0-{file_id}/{name}"
+        self.sent_files[url] = data
+        self.file_infos[file_id] = {
+            "id": file_id,
+            "name": name,
+            "mimetype": mime_type,
+            "size": len(data) if size is None else size,
+            "mode": "hosted",
+            "is_external": False,
+            "url_private": url,
+            **more,
+        }
+        return dict(self.file_infos[file_id])
+
+    async def file_info(self, file_id: str) -> dict[str, Any]:
+        if self.refuse_files is not None:
+            raise SlackApiError(self.refuse_files)
+        if file_id not in self.file_infos:
+            raise SlackApiError("file_not_found")
+        return self.file_infos[file_id]
+
+    async def download(self, url: str, limit: int) -> bytes:
+        self.downloads.append(url)
+        if self.refuse_files is not None:
+            raise SlackApiError("http_302")
+        if url not in self.sent_files:
+            raise SlackApiError("http_404")
+        if len(self.sent_files[url]) > limit:
+            raise SlackApiError("too_large")
+        return self.sent_files[url]
 
     async def post_message(self, message: SlackMessage) -> Posted:
         return self.post(message)
@@ -194,6 +236,12 @@ def mention(
     if thread_ts is not None:
         event["thread_ts"] = thread_ts
     return event
+
+
+def with_files(event: dict[str, Any], *files: dict[str, Any]) -> dict[str, Any]:
+    """The event of a message that carries files."""
+    shared = {"subtype": "file_share"} if event["type"] == "message" else {}
+    return {**event, **shared, "files": list(files), "upload": True}
 
 
 def click(sent: Sent, label: str, *, user: str = OWNER) -> dict[str, Any]:

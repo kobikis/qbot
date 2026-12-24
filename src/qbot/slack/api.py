@@ -5,8 +5,9 @@ text (ported from software-factory's slack-api.ts).
 fake transport). The bot token goes in the Authorization header, never a URL or a log line.
 """
 
+import asyncio
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 
@@ -73,22 +74,36 @@ class SlackApi(Protocol):
 
     async def upload_image(self, image: SlackImage) -> None: ...
 
+    async def file_info(self, file_id: str) -> dict[str, Any]:
+        """What Slack says of a file someone sent. Raises `SlackApiError`."""
+        ...
 
-# Where Slack's upload addresses are: the bytes of a file go nowhere else.
-UPLOAD_PREFIX = "https://files.slack.com/"
+    async def download(self, url: str, limit: int) -> bytes:
+        """A sent file's bytes, from the address Slack gave for it. Raises `SlackApiError`:
+        `too_large` once there are more than `limit`."""
+        ...
+
+
+# Where Slack keeps files: a file's bytes go nowhere else, and the bot token goes with a
+# download from nowhere else.
+FILES_PREFIX = "https://files.slack.com/"
+# The longest one file's download may take.
+DOWNLOAD_SECONDS = 120.0
 
 
 class SlackWeb(Protocol):
     """One Web API method called with a token: Slack's JSON answer, `ok` and the rest. `form`
     sends the parameters form-encoded, for the methods that take no JSON. `upload` sends a file's
     bytes to the address `files.getUploadURLExternal` gave, with no token: True if Slack took
-    them."""
+    them. `download` reads a sent file with the token, from `files.slack.com` only."""
 
     async def call(
         self, method: str, token: str, params: dict[str, Any], *, form: bool = False
     ) -> dict[str, Any]: ...
 
     async def upload(self, url: str, data: bytes) -> bool: ...
+
+    async def download(self, url: str, token: str, limit: int) -> bytes: ...
 
 
 class HttpSlackWeb:
@@ -124,7 +139,7 @@ class HttpSlackWeb:
         return answer if isinstance(answer, dict) else {"ok": False, "error": "not_json"}  # pyright: ignore[reportUnknownVariableType]
 
     async def upload(self, url: str, data: bytes) -> bool:
-        if not url.startswith(UPLOAD_PREFIX):
+        if not url.startswith(FILES_PREFIX):
             return False
         try:
             response = await self._client.post(
@@ -136,6 +151,36 @@ class HttpSlackWeb:
         except httpx.HTTPError:
             return False
         return response.status_code == 200
+
+    async def download(self, url: str, token: str, limit: int) -> bytes:
+        """No redirect is followed, so the token reaches no other host; and a page (Slack's
+        sign-in, say) is never taken for the file."""
+        if not url.startswith(FILES_PREFIX):
+            raise SlackApiError("file_url_not_slack")
+        data = bytearray()
+        try:
+            async with (
+                asyncio.timeout(DOWNLOAD_SECONDS),
+                self._client.stream(
+                    "GET",
+                    url,
+                    headers={"Authorization": f"Bearer {token}"},
+                    follow_redirects=False,
+                ) as response,
+            ):
+                if response.status_code != 200:
+                    raise SlackApiError(f"http_{response.status_code}")
+                if response.headers.get("Content-Type", "").startswith("text/html"):
+                    raise SlackApiError("not_a_file")
+                async for chunk in response.aiter_bytes():
+                    data += chunk
+                    if len(data) > limit:
+                        raise SlackApiError("too_large")
+        except TimeoutError, httpx.TimeoutException:
+            raise SlackApiError("timeout") from None
+        except httpx.HTTPError:
+            raise SlackApiError("unreachable") from None
+        return bytes(data)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -188,7 +233,7 @@ class WebSlackApi:
         url, file_id = ticket.get("upload_url"), ticket.get("file_id")
         if not ticket.get("ok") or not isinstance(url, str) or not isinstance(file_id, str):
             raise SlackApiError(str(ticket.get("error") or "no_upload_url"))
-        if not url.startswith(UPLOAD_PREFIX):
+        if not url.startswith(FILES_PREFIX):
             raise SlackApiError("upload_url_not_slack")
         if not await self._web.upload(url, image.png):
             raise SlackApiError("upload_failed")
@@ -201,6 +246,16 @@ class WebSlackApi:
         shared = await self._web.call("files.completeUploadExternal", self._token, params)
         if not shared.get("ok"):
             raise SlackApiError(str(shared.get("error") or "unknown"))
+
+    async def file_info(self, file_id: str) -> dict[str, Any]:
+        answer = await self._web.call("files.info", self._token, {"file": file_id}, form=True)
+        file = answer.get("file")
+        if not answer.get("ok") or not isinstance(file, dict):
+            raise SlackApiError(str(answer.get("error") or "no_file"))
+        return cast(dict[str, Any], file)
+
+    async def download(self, url: str, limit: int) -> bytes:
+        return await self._web.download(url, self._token, limit)
 
 
 # Slack's errors for blocks it won't take; the text alone still posts.
@@ -273,6 +328,12 @@ class _RichText:
 
     async def upload_image(self, image: SlackImage) -> None:
         await self._api.upload_image(image)
+
+    async def file_info(self, file_id: str) -> dict[str, Any]:
+        return await self._api.file_info(file_id)
+
+    async def download(self, url: str, limit: int) -> bytes:
+        return await self._api.download(url, limit)
 
 
 def with_rich_text(api: SlackApi) -> SlackApi:

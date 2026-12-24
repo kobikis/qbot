@@ -11,6 +11,8 @@ export interface SlackView {
   readonly claimRefusal: string | null;
   /** Why the last chart's picture wasn't posted (qbot#86): the app lacks files:write. */
   readonly chartsProblem?: string | null;
+  /** Why the last file sent to qbot wasn't read (qbot#100): the app lacks files:read. */
+  readonly filesProblem?: string | null;
   readonly manifest: string;
   readonly newAppUrl: string;
 }

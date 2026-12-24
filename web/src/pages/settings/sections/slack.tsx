@@ -188,6 +188,11 @@ export function Slack() {
           {view.chartsProblem}
         </p>
       )}
+      {view.filesProblem != null && (
+        <p data-testid="slack-files-problem" className="m-0 text-sm text-needs-you">
+          {view.filesProblem}
+        </p>
+      )}
       {error !== undefined && <p className="m-0 text-sm text-failed">{error}</p>}
     </div>
   );

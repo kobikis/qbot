@@ -88,6 +88,8 @@ def footer_lines(task: TaskView) -> list[str]:
 # --- What the Owner sends ---
 
 CANT_LISTEN = "I can't listen to audio yet, so send it as text, or save it with `note`."
+FILES_ONLY = "Here are some files."
+"""What a message with files and no words asks."""
 NOTE_TITLE_LENGTH = 80
 _NOTE = re.compile(r"note(?:\s|$)", re.I)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

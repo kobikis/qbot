@@ -15,11 +15,15 @@ software-factory's slack-surface.ts).
   `list`/`lists` (with tick buttons, and Delete/Keep), `remember`/`facts`, `schedule`/
   `schedules`, `watch`/`watches` (once #19 adds them) and `save as skill`. Asked in a channel,
   their replies go to the Owner's DM, since what qbot keeps is theirs.
+- **Files** on the Owner's message go with it to its Task, or into the Note it saves
+  (`qbot.slack.files`, qbot#100). They are read only once it is known to be the Owner's, and one
+  that can't be read is answered in the thread.
 - **Buttons:** Approve/Reject on each Proposal a Task waits on, and on Skill offers; the message
   changes once it is decided, wherever (`qbot.surfaces.delivery`).
 """
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -30,6 +34,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
+from fastapi import HTTPException
+
+from qbot.agent.protocol import MessageFile
 from qbot.charts import picture
 from qbot.charts.store import Chart
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
@@ -38,7 +45,9 @@ from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.lists import chat as list_chat
 from qbot.lists.items import ShowList, parse_list_command
+from qbot.notes.files import type_problem
 from qbot.skills.drafts import parse_save_as_skill
+from qbot.slack import files as slack_files
 from qbot.slack import render
 from qbot.slack.api import (
     Posted,
@@ -48,17 +57,21 @@ from qbot.slack.api import (
     SlackMessage,
     with_rich_text,
 )
+from qbot.slack.files import FileRefused, SlackFile
 from qbot.surfaces import actions, owners, places, videos
 from qbot.surfaces.actions import ActionRefused
 from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
 from qbot.surfaces.owners import OneTimeCode
 from qbot.surfaces.words import (
+    FILES_ONLY,
     OWNER_ONLY,
     STATUS_EDIT_EVERY,
     WORKING,
+    audio_only,
     parse_chat_note,
     status_line,
 )
+from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.words import is_todo_list
 
@@ -146,6 +159,8 @@ class SlackSurface:
         """Why the last claim sent to the bot was refused, for Settings → Slack."""
         self.charts_problem: str | None = None
         """Why the last chart's picture wasn't posted, for Settings → Slack (qbot#86)."""
+        self.files_problem: str | None = None
+        """Why the last file sent wasn't read, for Settings → Slack (qbot#100)."""
         self.delivery = Delivery(
             database=database, tasks=tasks, clock=clock, surface="slack", send=self._send
         )
@@ -166,6 +181,9 @@ class SlackSurface:
         """A `message` or `app_mention` event from Slack's Events API."""
         kind = event.get("type")
         channel, ts, text = event.get("channel"), event.get("ts"), event.get("text")
+        files = slack_files.on_event(event)
+        if files and text is None:
+            text = ""
         if not isinstance(channel, str) or not isinstance(ts, str) or not isinstance(text, str):
             return
         thread_ts = event.get("thread_ts") if isinstance(event.get("thread_ts"), str) else None
@@ -173,8 +191,8 @@ class SlackSurface:
             direct = False
             text = _MENTION.sub(" ", text)
         elif kind == "message":
-            # Edits, joins, bots' own messages and files aren't for qbot.
-            if event.get("subtype") is not None or event.get("bot_id") is not None:
+            # Edits, joins and bots' own messages aren't for qbot.
+            if event.get("subtype") not in (None, "file_share") or event.get("bot_id") is not None:
                 return
             if bot_user_id is not None and f"<@{bot_user_id}>" in text:
                 return  # A mention: answered as its app_mention.
@@ -197,7 +215,14 @@ class SlackSurface:
         if owner is None or user != owner:
             await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
             return
-        await self._from_owner(said, where, direct=direct, in_thread=thread_ts is not None)
+        in_thread = thread_ts is not None
+        try:
+            await self._from_owner(said, files, where, direct=direct, in_thread=in_thread)
+        except FileRefused as refused:
+            if refused.code == "missing_scope":
+                self.files_problem = slack_files.FILES_NEED_SCOPE
+            log.warning("Slack: files weren't read (%s)", refused.code or "not ones qbot takes")
+            await self._post(where, render.words(str(refused)))
 
     async def _first_time(self, channel: str, ts: str) -> bool:
         """Whether this message is new: Slack may deliver one more than once (its retries, or a
@@ -240,18 +265,43 @@ class SlackSurface:
             log.warning("Slack claim refused: %s", self.claim_refusal)
         await self._post(where, render.words(render.CLAIMED if claimed else render.CLAIM_REFUSED))
 
-    async def _from_owner(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> None:
+    async def _from_owner(
+        self,
+        text: str,
+        files: list[dict[str, Any]],
+        where: Where,
+        *,
+        direct: bool,
+        in_thread: bool,
+    ) -> None:
+        """Raises `FileRefused` when the message's files can't be read: then nothing is done."""
         if (note := parse_chat_note(text, "Slack", self._clock())) is not None:
-            saved = await actions.save_note(self._database, self._data_dir, self._clock, note)
+            read = await self._read(await slack_files.described(self._slack, files))
+            held = [(file.name, file.mime_type, data) for file, data in read]
+            saved = await actions.save_note(self._database, self._data_dir, self._clock, note, held)
             await self._privately(where, direct, render.words(saved))
             return
+        if await self._command(text, where, direct=direct, in_thread=in_thread):
+            if files:
+                await self._post(where, render.mrkdwn(render.FILES_UNUSED))
+            return
+        await self._ask(text, files, where)
+
+    async def _read(self, files: list[SlackFile]) -> list[tuple[SlackFile, bytes]]:
+        read = await slack_files.download(self._slack, files)
+        if read:
+            self.files_problem = None
+        return read
+
+    async def _command(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> bool:
+        """Answers the words when they are a chat command."""
         if (asked := parse_save_as_skill(text)) is not None:
             await self._save_as_skill(asked, where, in_thread)
-            return
+            return True
         if is_todo_list(text):
             open_ = await actions.open_todos(self._database, self._clock)
             await self._privately(where, direct, render.todos(open_))
-            return
+            return True
         if (command := parse_list_command(text)) is not None:
             reply = await asyncio.to_thread(self._list_reply, command)
             if reply.confirm_delete is not None:
@@ -261,7 +311,7 @@ class SlackSurface:
             else:
                 rendered = render.words(reply.text)
             await self._privately(where, direct, rendered)
-            return
+            return True
         try:
             reply = await asyncio.to_thread(
                 run_chat_command,
@@ -273,11 +323,11 @@ class SlackSurface:
             )
         except ChatCommandRefused as refused:
             await self._privately(where, direct, render.words(str(refused)))
-            return
+            return True
         if reply is not None:
             await self._privately(where, direct, render.words(reply.text))
-            return
-        await self._ask(text, where)
+            return True
+        return False
 
     def _list_reply(self, command: Any) -> list_chat.ListReply:
         with self._database.connect() as db:
@@ -303,17 +353,53 @@ class SlackSurface:
 
     # --- Tasks ---
 
-    async def _ask(self, text: str, where: Where) -> None:
-        """A Task for the Owner's message; `where` is always in a thread (the message's own)."""
+    async def _ask(self, text: str, files: list[dict[str, Any]], where: Where) -> None:
+        """A Task for the Owner's message and its files; `where` is always in a thread (the
+        message's own)."""
+        sent: list[MessageFile] = []
+        if files:
+            sent = await self._message_files(text, files)
+            text = text or FILES_ONLY
         key = _thread_key(where.channel, where.thread_ts or "")
         with self._database.read() as db:
             conversation = places.conversation_for(db, "slack", key)
         record = self._recorder(where, key)
         try:
-            view = await self._tasks.start(text, conversation_id=conversation, then=record)
+            view = await self._tasks.start(text, sent, conversation_id=conversation, then=record)
         except UnknownConversation:
-            view = await self._tasks.start(text, then=record)
+            view = await self._tasks.start(text, sent, then=record)
         await self._follow(view, where)
+
+    async def _message_files(self, text: str, sent: list[dict[str, Any]]) -> list[MessageFile]:
+        """The message's files, checked, as its Task's agent gets them."""
+        files = await slack_files.described(self._slack, sent)
+        cant = audio_only(text, [file.mime_type for file in files])
+        if cant is not None:
+            kinds = ", ".join(f"{file.mime_type} {file.subtype}".strip() for file in files)
+            log.warning("Slack: audio with no words: %s", kinds)
+            raise FileRefused(cant)
+        for file in files:
+            # Refused by its type before it is downloaded.
+            if (refusal := type_problem(file.name, file.mime_type, file.size)) is not None:
+                raise FileRefused(refusal)
+        read = await self._read(files)
+
+        def check() -> list[MessageFile]:
+            return message_files(
+                [
+                    SentFile(
+                        name=file.name,
+                        mimeType=file.mime_type,
+                        data=base64.b64encode(data).decode(),
+                    )
+                    for file, data in read
+                ]
+            )
+
+        try:
+            return await asyncio.to_thread(check)
+        except HTTPException as refused:
+            raise FileRefused(str(refused.detail)) from None
 
     def _recorder(self, where: Where, key: str | None) -> Callable[[sqlite3.Connection, str], None]:
         """What a Task started here writes with it: where it answers, and (asked in a thread)
