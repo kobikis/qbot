@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
+import { textDirection } from "@/lib/text-direction";
 
 /** One edited Send, as /api/replies/examples sends it (qbot.replies.routes): qbot's draft, and what the Owner sent. */
 export interface ReplyExample {
@@ -148,11 +149,11 @@ function ExampleRow({ example, onForget }: { example: ReplyExample; onForget: ()
       </span>
       <p className="m-0 font-medium break-words">{title}</p>
       <span className="text-xs font-medium text-muted-foreground">qbot&apos;s draft</span>
-      <p data-testid="example-draft" className="m-0 line-clamp-4 rounded-md bg-muted px-3 py-2 break-words whitespace-pre-wrap">
+      <p data-testid="example-draft" dir={textDirection(example.draft)} className="m-0 line-clamp-4 rounded-md bg-muted px-3 py-2 break-words whitespace-pre-wrap">
         {example.draft}
       </p>
       <span className="text-xs font-medium text-muted-foreground">You sent</span>
-      <p data-testid="example-sent" className="m-0 line-clamp-4 rounded-md bg-muted px-3 py-2 break-words whitespace-pre-wrap">
+      <p data-testid="example-sent" dir={textDirection(example.sent)} className="m-0 line-clamp-4 rounded-md bg-muted px-3 py-2 break-words whitespace-pre-wrap">
         {example.sent}
       </p>
       <div className="pt-1">

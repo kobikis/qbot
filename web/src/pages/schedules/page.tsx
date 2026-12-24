@@ -10,6 +10,7 @@ import { api, problem } from "@/lib/api";
 import type { Chart } from "@/lib/chart";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { textDirection } from "@/lib/text-direction";
 import {
   answersOnChoices,
   EMPTY_SCHEDULE_DRAFT,
@@ -174,7 +175,7 @@ function ScheduleRow({
         />
       ) : (
         <>
-          <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
+          <p dir={textDirection(schedule.text)} className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
           <p className="m-0 text-xs text-muted-foreground">{schedule.when}</p>
           <p className="m-0 text-xs text-muted-foreground" data-testid="schedule-runs">
             {schedule.nextRun} · {schedule.lastResult}

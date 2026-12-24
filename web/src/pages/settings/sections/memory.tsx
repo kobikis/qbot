@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { textDirection } from "@/lib/text-direction";
 import { chatHref } from "../../chat/conversations";
 import {
   FORGET_EVERYTHING_WORD,
@@ -200,7 +201,7 @@ function MemoryRow({ entry, onForget }: { entry: MemoryEntry; onForget: () => Pr
           </span>
         )}
       </span>
-      <p className="m-0 font-medium break-words">{title}</p>
+      <p dir={textDirection(title)} className="m-0 font-medium break-words">{title}</p>
       {entry.attachments.length > 0 && <p className="m-0 text-xs text-muted-foreground">Attached: {entry.attachments.join(", ")}</p>}
       <Markdown
         source={entry.failed ? `Failed: ${entry.content}` : entry.content}

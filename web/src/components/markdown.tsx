@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import { splitFigures, textDirection } from "@/lib/text-direction";
 import { cn } from "@/lib/utils";
 
 /**
@@ -40,7 +41,8 @@ export const webLink: LinkRenderer = (href, content) => {
  * Notes. Ported from software-factory. Raw HTML stays text, and images are shown as their
  * alt text, so nothing remote ever loads. `compact` is for chat bubbles, log
  * lines and Inbox rows: the size of the text around it, headings no bigger
- * than the text, and tight spacing.
+ * than the text, and tight spacing. Hebrew text reads right to left, all of it: its lists, tables
+ * and quotes too.
  */
 export function Markdown({
   source,
@@ -55,13 +57,47 @@ export function Markdown({
   className?: string;
   testId?: string;
 }) {
+  const direction = textDirection(source);
   return (
-    <div data-testid={testId} className={cn(compact ? "min-w-0 break-words [&>*+*]:mt-1.5" : "flex flex-col gap-3 text-base leading-[1.65] text-foreground", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={compact ? compactComponents(renderLink, source) : components(renderLink, source)} urlTransform={(url) => url}>
+    <div data-testid={testId} dir={direction} className={cn(compact ? "min-w-0 break-words [&>*+*]:mt-1.5" : "flex flex-col gap-3 text-base leading-[1.65] text-foreground", className)}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} rehypePlugins={direction === "rtl" ? [figuresLeftToRight] : []} components={compact ? compactComponents(renderLink, source) : components(renderLink, source)} urlTransform={(url) => url}>
         {source}
       </ReactMarkdown>
     </div>
   );
+}
+
+/** The parts of a rendered tree that `figuresLeftToRight` reads. */
+interface TreeNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: TreeNode[];
+}
+
+/** Draws each run of figures (`3×5–6`) left to right inside right-to-left text; code is already. */
+function figuresLeftToRight() {
+  function walk(node: TreeNode) {
+    node.children = node.children?.flatMap((child): TreeNode[] => {
+      if (child.type !== "text" || child.value === undefined) {
+        if (child.tagName !== "code" && child.tagName !== "pre") walk(child);
+        return [child];
+      }
+      return splitFigures(child.value).map(({ text, figures }) => {
+        const words = { type: "text", value: text };
+        return figures ? { type: "element", tagName: "span", properties: { dir: "ltr" }, children: [words] } : words;
+      });
+    });
+  }
+  return walk;
+}
+
+/** A table column's own alignment (`:--`, `--:`), as the start or end of the line. */
+function aligned(style: CSSProperties | undefined): CSSProperties | undefined {
+  if (style?.textAlign === "left") return { ...style, textAlign: "start" };
+  if (style?.textAlign === "right") return { ...style, textAlign: "end" };
+  return style;
 }
 
 /**
@@ -71,7 +107,7 @@ export function Markdown({
  */
 function shared(renderLink: LinkRenderer, source: string): Components {
   return {
-    code: ({ children }) => <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.85em]">{children}</code>,
+    code: ({ children }) => <code dir="ltr" className="rounded-sm bg-muted px-1 py-px font-mono text-[0.85em]">{children}</code>,
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     a: ({ href, children, node }) => {
       const link = (href !== undefined && renderLink(href, children)) ?? children;
@@ -81,7 +117,7 @@ function shared(renderLink: LinkRenderer, source: string): Components {
     img: ({ alt }) => <>{alt ?? ""}</>,
     // A task list's box (`- [ ]`, `- [x]`): read-only, and named, since it has no label of its own.
     input: ({ type, checked }) =>
-      type === "checkbox" ? <input type="checkbox" disabled aria-label={checked ? "Done" : "Not done"} checked={checked === true} className="mr-1.5 align-middle" /> : null,
+      type === "checkbox" ? <input type="checkbox" disabled aria-label={checked ? "Done" : "Not done"} checked={checked === true} className="me-1.5 align-middle" /> : null,
   };
 }
 
@@ -102,17 +138,17 @@ function compactComponents(renderLink: LinkRenderer, source: string): Components
     h5: heading,
     h6: heading,
     p: ({ children }) => <p className="m-0">{children}</p>,
-    ul: ({ children }) => <ul className="m-0 list-disc pl-5 marker:text-muted-foreground [&>li+li]:mt-0.5">{children}</ul>,
+    ul: ({ children }) => <ul className="m-0 list-disc ps-5 marker:text-muted-foreground [&>li+li]:mt-0.5">{children}</ul>,
     ol: ({ children, start }) => (
-      <ol start={start === 1 ? undefined : start} className="m-0 list-decimal pl-5 marker:text-muted-foreground [&>li+li]:mt-0.5">
+      <ol start={start === 1 ? undefined : start} className="m-0 list-decimal ps-5 marker:text-muted-foreground [&>li+li]:mt-0.5">
         {children}
       </ol>
     ),
-    li: ({ children }) => <li className="pl-0.5 [&>*+*]:mt-1">{children}</li>,
-    blockquote: ({ children }) => <blockquote className="m-0 border-l-2 border-border pl-2.5 text-muted-foreground [&>*+*]:mt-1">{children}</blockquote>,
+    li: ({ children }) => <li className="ps-0.5 [&>*+*]:mt-1">{children}</li>,
+    blockquote: ({ children }) => <blockquote className="m-0 border-s-2 border-border ps-2.5 text-muted-foreground [&>*+*]:mt-1">{children}</blockquote>,
     hr: () => <hr className="my-1 border-border-subtle" />,
     pre: ({ children }) => (
-      <pre className="m-0 overflow-x-auto rounded-md border border-border-subtle bg-sidebar px-2.5 py-1.5 font-mono text-[0.85em] leading-normal [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[inherit]">
+      <pre dir="ltr" className="m-0 overflow-x-auto rounded-md border border-border-subtle bg-sidebar px-2.5 py-1.5 font-mono text-[0.85em] leading-normal [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[inherit]">
         {children}
       </pre>
     ),
@@ -121,15 +157,15 @@ function compactComponents(renderLink: LinkRenderer, source: string): Components
         <table className="w-full border-collapse text-[0.9em]">{children}</table>
       </div>
     ),
-    thead: ({ children }) => <thead className="bg-card text-left text-muted-foreground">{children}</thead>,
+    thead: ({ children }) => <thead className="bg-card text-muted-foreground">{children}</thead>,
     tr: ({ children }) => <tr className="border-b border-border-subtle last:border-0">{children}</tr>,
     th: ({ children, style }) => (
-      <th scope="col" className="border-b border-border-subtle px-2 py-1 font-medium" style={style}>
+      <th scope="col" className="text-start border-b border-border-subtle px-2 py-1 font-medium" style={aligned(style)}>
         {children}
       </th>
     ),
     td: ({ children, style }) => (
-      <td className="px-2 py-1" style={style}>
+      <td className="px-2 py-1" style={aligned(style)}>
         {children}
       </td>
     ),
@@ -146,17 +182,17 @@ function components(renderLink: LinkRenderer, source: string): Components {
     h5: ({ children }) => <h5 className="m-0 mt-2 text-sm leading-snug font-semibold text-muted-foreground">{children}</h5>,
     h6: ({ children }) => <h6 className="m-0 mt-2 text-xs leading-snug font-semibold text-muted-foreground uppercase">{children}</h6>,
     p: ({ children }) => <p className="m-0">{children}</p>,
-    ul: ({ children }) => <ul className="m-0 flex list-disc flex-col gap-1 pl-5 marker:text-muted-foreground">{children}</ul>,
+    ul: ({ children }) => <ul className="m-0 flex list-disc flex-col gap-1 ps-5 marker:text-muted-foreground">{children}</ul>,
     ol: ({ children, start }) => (
-      <ol start={start === 1 ? undefined : start} className="m-0 flex list-decimal flex-col gap-1 pl-6 marker:text-muted-foreground">
+      <ol start={start === 1 ? undefined : start} className="m-0 flex list-decimal flex-col gap-1 ps-6 marker:text-muted-foreground">
         {children}
       </ol>
     ),
-    li: ({ children }) => <li className="pl-1 [&>p]:mb-1.5">{children}</li>,
-    blockquote: ({ children }) => <blockquote className="m-0 flex flex-col gap-2 border-l-2 border-border pl-3.5 text-muted-foreground">{children}</blockquote>,
+    li: ({ children }) => <li className="ps-1 [&>p]:mb-1.5">{children}</li>,
+    blockquote: ({ children }) => <blockquote className="m-0 flex flex-col gap-2 border-s-2 border-border ps-3.5 text-muted-foreground">{children}</blockquote>,
     hr: () => <hr className="my-2 border-border-subtle" />,
     pre: ({ children }) => (
-      <pre className="m-0 overflow-x-auto rounded-lg border border-border-subtle bg-sidebar px-3.5 py-3 font-mono text-xs leading-relaxed [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[inherit]">
+      <pre dir="ltr" className="m-0 overflow-x-auto rounded-lg border border-border-subtle bg-sidebar px-3.5 py-3 font-mono text-xs leading-relaxed [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[inherit]">
         {children}
       </pre>
     ),
@@ -165,15 +201,15 @@ function components(renderLink: LinkRenderer, source: string): Components {
         <table className="w-full border-collapse text-sm">{children}</table>
       </div>
     ),
-    thead: ({ children }) => <thead className="bg-card text-left text-muted-foreground">{children}</thead>,
+    thead: ({ children }) => <thead className="bg-card text-muted-foreground">{children}</thead>,
     tr: ({ children }) => <tr className="border-b border-border-subtle last:border-0">{children}</tr>,
     th: ({ children, style }) => (
-      <th scope="col" className="border-b border-border-subtle px-3 py-2 font-medium" style={style}>
+      <th scope="col" className="text-start border-b border-border-subtle px-3 py-2 font-medium" style={aligned(style)}>
         {children}
       </th>
     ),
     td: ({ children, style }) => (
-      <td className="px-3 py-2" style={style}>
+      <td className="px-3 py-2" style={aligned(style)}>
         {children}
       </td>
     ),

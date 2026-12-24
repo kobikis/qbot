@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { problem } from "@/lib/api";
+import { textDirection } from "@/lib/text-direction";
 import {
   addAttachment,
   attachmentPath,
@@ -125,9 +126,9 @@ export default function NotesPage() {
                     type="button"
                     aria-current={open && "view" in open && open.view.id === note.id ? "true" : undefined}
                     onClick={() => setOpen({ view: note, focus: true })}
-                    className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary"
+                    className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-start text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary"
                   >
-                    <span className="font-medium">{untitled(note)}</span>
+                    <span dir={textDirection(untitled(note))} className="font-medium">{untitled(note)}</span>
                     {isList(note) ? (
                       <span className="text-xs text-muted-foreground">List · {listCounts(note.items)}</span>
                     ) : (
@@ -198,7 +199,7 @@ function NoteView({ note, focus, onEdit, onDeleted }: { note: Note; focus: boole
 
   return (
     <article aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
-      <h2 ref={heading} tabIndex={-1} className="m-0 text-lg font-semibold outline-none">
+      <h2 ref={heading} tabIndex={-1} dir={textDirection(title)} className="m-0 text-lg font-semibold outline-none">
         {title}
       </h2>
       {note.text.trim() !== "" && <Markdown source={note.text} renderLink={webLink} testId="note-text" className="text-sm" />}

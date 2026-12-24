@@ -26,6 +26,7 @@ from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
+from qbot.tasks.service import TaskView
 from support.agents import TalkingModels
 from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
@@ -1046,3 +1047,40 @@ def test_a_proposal_too_long_to_show_whole_gets_no_approve_button() -> None:
         "Edit…",
         "Reject",
     ]
+    # A Reply in Hebrew reads right to left; the detail the Owner approves has nothing added.
+    hebrew = short.model_copy(
+        update={
+            "detail": "אל: דנה",
+            "edit": EditView(label="Body", agentText="תשע בערב.", maxLength=200, ownerText=None),
+        }
+    )
+    shown = [b["text"]["text"] for b in render.proposal(hebrew, "")[1] if b["type"] == "section"]
+    assert shown[1:] == ["אל: דנה", "\u200f\u2067Body:\u2069\n\u200f\u2067תשע בערב.\u2069"]
+
+
+def test_a_hebrew_answer_puts_qbots_name_on_the_right_too() -> None:
+    task = TaskView(
+        id="t",
+        conversationId=None,
+        text="מתי הרכבת?",
+        status="done",
+        notice=None,
+        startedAt="2026-12-24T15:00:00+00:00",
+        endedAt="2026-12-24T15:00:05+00:00",
+        answer="הרכבת הבאה ב-18:22.",
+        failure=None,
+        steps=[],
+        stepCount=0,
+        plan=[],
+        lines=[],
+        model=None,
+        cost=None,
+    )
+
+    def opening(view: TaskView) -> list[str]:
+        [block, *_] = render.answer(view)[1]
+        return [leaf["text"] for leaf in block["elements"][0]["elements"]]
+
+    assert opening(task) == ["\u200fqbot: ", "\u200f\u2067הרכבת הבאה ב-18:22.\u2069"]
+    english = task.model_copy(update={"answer": "The next train is at 18:22."})
+    assert opening(english) == ["qbot: ", "The next train is at 18:22."]
