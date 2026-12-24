@@ -14,6 +14,7 @@ from qbot.lists.items import PlainItem, in_order, item_line, list_lines
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
 from qbot.slack.api import Block
+from qbot.slack.direction import RLM, marked, right_to_left
 from qbot.slack.rich_text import rich_text, rich_text_blocks, rich_text_elements
 from qbot.surfaces.words import footer_lines
 from qbot.tasks.service import TaskView
@@ -64,6 +65,7 @@ ACTIONS = (
 )
 
 # Slack caps a section's text at 3000 characters, and a button's at 75.
+SECTION_LIMIT = 3000
 SECTION_LENGTH = 2900
 BUTTON_LENGTH = 75
 # Plain List items with a tick button: two rows of Slack's 25 elements.
@@ -103,8 +105,17 @@ def _plain(text: str) -> Block:
     return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
 
 
-def _plain_sections(text: str) -> list[Block]:
-    """Plain words in sections Slack takes: lines kept together while they fit."""
+def _reading(text: str) -> str:
+    """Hebrew words marked to read right to left, unless the marks no longer fit a section."""
+    if not right_to_left(text):
+        return text
+    turned = marked(text)
+    return turned if len(turned) <= SECTION_LIMIT else text
+
+
+def _plain_sections(text: str, *, exact: bool = False) -> list[Block]:
+    """Plain words in sections Slack takes: lines kept together while they fit. `exact`: shown
+    with no marks added, as what the Owner approves is."""
     sections: list[str] = []
     for line in text.split("\n"):
         while len(line) > SECTION_LENGTH:
@@ -114,7 +125,8 @@ def _plain_sections(text: str) -> list[Block]:
             sections[-1] = f"{sections[-1]}\n{line}"
         else:
             sections.append(line)
-    return [_plain(section) for section in sections if section.strip() != ""]
+    kept = [section for section in sections if section.strip() != ""]
+    return [_plain(section if exact else _reading(section)) for section in kept]
 
 
 def _button(action_id: str, label: str, value: str, style: str | None = None) -> dict[str, Any]:
@@ -153,13 +165,14 @@ def answer(task: TaskView) -> Rendered:
             plain.append(rich_text("\n".join(footer_text)))
         return text, plain
     blocks = rich_text_blocks(task.answer or "", "markdown")
-    label: dict[str, Any] = {"type": "text", "text": "qbot: ", "style": {"bold": True}}
+    name = f"{RLM}qbot:" if right_to_left(task.answer or "") else "qbot:"
+    label: dict[str, Any] = {"type": "text", "text": f"{name} ", "style": {"bold": True}}
     first = blocks[0]
     opening = first["elements"] if first["type"] == "rich_text" else None
     if opening is not None and opening[0]["type"] == "rich_text_section":
         opening[0] = {**opening[0], "elements": [label, *opening[0]["elements"]]}
     else:
-        heading = {"type": "rich_text_section", "elements": [{**label, "text": "qbot:"}]}
+        heading = {"type": "rich_text_section", "elements": [{**label, "text": name}]}
         if opening is not None:
             opening.insert(0, heading)
         else:
@@ -182,7 +195,7 @@ def proposal(view: ProposalView, origin: str) -> Rendered:
     editable field's text shows under the detail as it is: Edit… opens the Proposal's page in
     the web Inbox at `origin` (`Settings.origin`), where it is edited."""
     heading = f"{view.kindLabel}: {view.title}"
-    sections = _plain_sections(view.detail)
+    sections = _plain_sections(view.detail, exact=True)
     edit_text = view.edit_text()
     if view.edit is not None and edit_text is not None:
         sections += _plain_sections(f"{view.edit.label}:\n{edit_text}")
@@ -255,7 +268,10 @@ def todos(open_: list[TodoView]) -> Rendered:
             {
                 "type": "section",
                 "block_id": f"todo-text:{todo.id}",
-                "text": {"type": "plain_text", "text": _cut(todo_line(todo), SECTION_LENGTH)},
+                "text": {
+                    "type": "plain_text",
+                    "text": _reading(_cut(todo_line(todo), SECTION_LENGTH)),
+                },
             }
         )
         blocks.append(

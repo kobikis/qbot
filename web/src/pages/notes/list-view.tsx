@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
+import { textDirection } from "@/lib/text-direction";
 import { LIST_NAME_MAX, changeList, createList, deleteNote, isEntry, isPlainItem, listCounts, type List, type ListChange, type ListItem, type ListPlainItem } from "./notes";
 
 // A List on the Notes page (qbot#10, ported from software-factory #273): its plain items as
@@ -135,6 +136,8 @@ export function ListView({ list: initial, focus, confirmDelete, onChanged, onDel
       </Button>
     </span>
   );
+  // One side for the whole List, so a Hebrew one with an English item doesn't zigzag.
+  const direction = textDirection([...open, ...done].map((item) => item.text).join(" "));
   const checkbox = (group: readonly ListItem[], item: ListPlainItem) => (
     <li key={item.id} className="flex items-center gap-2">
       <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
@@ -149,7 +152,7 @@ export function ListView({ list: initial, focus, confirmDelete, onChanged, onDel
   return (
     <article aria-label={list.title} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <div className="flex flex-col gap-0.5">
-        <h2 ref={heading} tabIndex={-1} className="m-0 text-lg font-semibold outline-none">
+        <h2 ref={heading} tabIndex={-1} dir={textDirection(list.title)} className="m-0 text-lg font-semibold outline-none">
           {list.title}
         </h2>
         <p className="m-0 text-xs text-muted-foreground">List · {listCounts(list.items)}</p>
@@ -185,7 +188,7 @@ export function ListView({ list: initial, focus, confirmDelete, onChanged, onDel
         </table>
       )}
       {open.length > 0 && (
-        <ul aria-label="Items" className="m-0 flex list-none flex-col gap-1 p-0">
+        <ul aria-label="Items" dir={direction} className="m-0 flex list-none flex-col gap-1 p-0">
           {open.map((item) => checkbox(open, item))}
         </ul>
       )}
@@ -199,7 +202,7 @@ export function ListView({ list: initial, focus, confirmDelete, onChanged, onDel
               Clear done
             </Button>
           </div>
-          <ul aria-label="Done items" className="m-0 flex list-none flex-col gap-1 p-0">
+          <ul aria-label="Done items" dir={direction} className="m-0 flex list-none flex-col gap-1 p-0">
             {done.map((item) => checkbox(done, item))}
           </ul>
         </section>

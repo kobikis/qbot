@@ -12,11 +12,16 @@ Read: `*bold*` (or `**bold**`), `_italic_`, `~strike~`, `` `code` ``, code block
 `<url|text>`, `<@user>`, `<#channel>` and `<!date^…>` tokens, Markdown `[text](url)` links and
 bare web addresses. A message's first well-formed table within Slack's limits is a table block;
 any other table reads as padded monospace columns, never raw pipes.
+
+A message that is mainly Hebrew is marked to read right to left (`qbot.slack.direction`), and its
+table block has its first column on the right.
 """
 
 import re
 from dataclasses import dataclass
 from typing import Any, Literal, cast
+
+from qbot.slack.direction import marked_elements, right_to_left, unmarked
 
 type Dialect = Literal["mrkdwn", "markdown"]
 type Block = dict[str, Any]
@@ -63,14 +68,15 @@ def rich_text_elements(text: str, dialect: Dialect = "mrkdwn") -> list[Element]:
 def rich_text_blocks(text: str, dialect: Dialect = "mrkdwn") -> list[Block]:
     """Text as the blocks of one message: rich text, with its first Markdown table a table block
     (so a message may be rich text, a table, then rich text)."""
+    rtl = right_to_left(text)
     blocks: list[Block] = []
     words: list[Element] = []
     tabled = False
     for piece in _pieces(text, dialect):
         if not isinstance(piece, _Table):
-            words.append(piece)
+            words.append(_right_to_left(piece) if rtl else piece)
             continue
-        table = None if tabled else _table_block(piece, dialect)
+        table = None if tabled else _table_block(piece, dialect, rtl=rtl)
         if table is None:
             words.append(_table_monospace(piece, dialect))
             continue
@@ -82,6 +88,15 @@ def rich_text_blocks(text: str, dialect: Dialect = "mrkdwn") -> list[Block]:
     if words or not blocks:
         blocks.append({"type": "rich_text", "elements": words or [_blank()]})
     return blocks
+
+
+def _right_to_left(piece: Element) -> Element:
+    """A paragraph, heading, quote or list marked to read right to left; code stays as it is."""
+    if piece["type"] == "rich_text_preformatted":
+        return piece
+    if piece["type"] == "rich_text_list":
+        return {**piece, "elements": [_right_to_left(item) for item in piece["elements"]]}
+    return {**piece, "elements": marked_elements(piece["elements"])}
 
 
 def _blank() -> Element:
@@ -317,31 +332,32 @@ def _table_cells(line: str, dialect: Dialect) -> list[str]:
     return cells
 
 
-def _table_block(table: _Table, dialect: Dialect) -> Block | None:
+def _table_block(table: _Table, dialect: Dialect, *, rtl: bool = False) -> Block | None:
+    """The table as Slack's table block, or None when Slack won't take it. Slack draws columns
+    from the left, so a right-to-left table's are given last first, each on its right side."""
     if (
         not table.well_formed
         or len(table.rows) > TABLE_MAX_ROWS
         or len(table.align) > TABLE_MAX_COLUMNS
     ):
         return None
-    rows = [
-        [
-            {
-                "type": "rich_text",
-                "elements": [
-                    {
-                        "type": "rich_text_section",
-                        "elements": _inline(cell, dialect, {"bold": True} if index == 0 else {}),
-                    }
-                ],
-            }
-            for cell in row
-        ]
-        for index, row in enumerate(table.rows)
-    ]
+
+    def shown(cell: str, header: bool) -> Block:
+        words = _inline(cell, dialect, {"bold": True} if header else {})
+        section = {
+            "type": "rich_text_section",
+            "elements": marked_elements(words) if rtl else words,
+        }
+        return {"type": "rich_text", "elements": [section]}
+
+    rows = [[shown(cell, index == 0) for cell in row] for index, row in enumerate(table.rows)]
+    align = table.align
+    if rtl:
+        rows = [row[::-1] for row in rows]
+        align = ["center" if a == "center" else "right" for a in reversed(align)]
     block: Block = {"type": "table"}
-    if any(align is not None for align in table.align):
-        block["column_settings"] = [{} if a is None else {"align": a} for a in table.align]
+    if any(a is not None for a in align):
+        block["column_settings"] = [{} if a is None else {"align": a} for a in align]
     block["rows"] = rows
     return None if table_characters(block) > TABLE_MAX_CHARACTERS else block
 
@@ -386,6 +402,7 @@ def table_as_monospace(table: Block) -> Block:
 
 
 def _monospace(rows: list[list[str]], align: list[Align], headed: bool) -> str:
+    rows = [[unmarked(cell) for cell in row] for row in rows]
     columns = max([0, *(len(row) for row in rows)])
     widths = [
         max([1, *(len(row[c]) if c < len(row) else 0 for row in rows)]) for c in range(columns)

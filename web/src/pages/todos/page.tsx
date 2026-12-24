@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
+import { textDirection } from "@/lib/text-direction";
 import { origin, TODO_TEXT_LIMIT, type Todo, type TodoChange, type TodoList } from "./todos";
 
 /**
@@ -108,7 +109,7 @@ function TodoRow({ todo, onChanged }: { todo: Todo; onChanged: () => Promise<voi
         {todo.doneAt !== null && <span>· done {new Date(todo.doneAt).toLocaleDateString()}</span>}
         <span>· {origin(todo)}</span>
       </span>
-      <p className={`m-0 leading-relaxed break-words whitespace-pre-wrap ${open ? "" : "text-muted-foreground line-through"}`}>{todo.text}</p>
+      <p dir={textDirection(todo.text)} className={`m-0 leading-relaxed break-words whitespace-pre-wrap ${open ? "" : "text-muted-foreground line-through"}`}>{todo.text}</p>
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {open && (
           <Button size="xs" variant="outline" onClick={() => void change("done")}>

@@ -14,6 +14,7 @@ from qbot.slack.api import (
     SlackMessage,
     with_rich_text,
 )
+from qbot.slack.direction import right_to_left
 from qbot.slack.rich_text import rich_text, rich_text_blocks, rich_text_mrkdwn
 
 pytestmark = pytest.mark.anyio
@@ -392,3 +393,60 @@ class TestPostingAsRichText:
             await with_rich_text(Recording("channel_not_found")).post_message(
                 SlackMessage(channel="C1", text="hi")
             )
+
+
+# --- Hebrew ---
+
+RLM, RLI, LRI, PDI = "\u200f", "\u2067", "\u2066", "\u2069"
+
+
+def rtl(words: str) -> str:
+    return f"{RLM}{RLI}{words}{PDI}"
+
+
+def test_text_is_hebrew_by_all_its_letters_not_its_first() -> None:
+    assert right_to_left("Moovit החזיר לי שגיאה 403.")
+    assert right_to_left("[הסרטון](https://www.youtube.com/watch?v=a-very-long-latin-address)")
+    assert not right_to_left("What does the word שלום mean in English?")
+    assert not right_to_left("7–8")
+
+
+def test_a_hebrew_answer_is_marked_to_read_right_to_left() -> None:
+    answer = (
+        "RDL מחליף דדליפט,\n3–5 דקות.\n\n"
+        "- [קישור](https://example.com)\n- הריצו `uv run`\n\n"
+        "```\nקשת 3–5\n```"
+    )
+
+    [block] = rich_text_blocks(answer, "markdown")
+
+    paragraph, items, code = block["elements"]
+    first, second = rtl("RDL מחליף דדליפט,"), rtl(f"{LRI}3–5{PDI} דקות.")
+    assert paragraph == section(text(f"{first}\n{second}"))
+    link = {"type": "link", "url": "https://example.com", "text": "קישור"}
+    assert items["elements"] == [
+        section(text(f"{RLM}{RLI}"), link, text(PDI)),
+        section(text(f"{RLM}{RLI}הריצו "), text("uv run", {"code": True}), text(PDI)),
+    ]
+    assert code["elements"] == [text("קשת 3–5")]
+
+
+def test_a_hebrew_table_starts_on_the_right() -> None:
+    table = "| תרגיל | סטים |\n|---|:-:|\n| סקוואט | 3\u00d75–6 |"
+
+    [block] = rich_text_blocks(table, "markdown")
+
+    bold = {"bold": True}
+    assert block == {
+        "type": "table",
+        "column_settings": [{"align": "center"}, {"align": "right"}],
+        "rows": [
+            [cell(text(rtl("סטים"), bold)), cell(text(rtl("תרגיל"), bold))],
+            [cell(text(rtl(f"{LRI}3\u00d75–6{PDI}"))), cell(text(rtl("סקוואט")))],
+        ],
+    }
+
+
+def test_an_english_answer_has_no_marks() -> None:
+    blocks = rich_text_blocks("The word שלום means hello: 3–5 times.\n\n- one", "markdown")
+    assert not any(mark in json.dumps(blocks, ensure_ascii=False) for mark in (RLM, RLI, LRI))

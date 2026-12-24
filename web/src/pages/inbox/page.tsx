@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { showToast } from "@/lib/toast";
 import { chatHref } from "@/pages/chat/conversations";
+import { textDirection } from "@/lib/text-direction";
 import {
   ALL,
   approval,
@@ -233,7 +234,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
               {edit.label}
               {edit.ownerText !== null && edit.ownerText !== edit.agentText ? " (as you edited it)" : ""}
             </span>
-            <p data-testid="proposal-edit" className="m-0 rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
+            <p data-testid="proposal-edit" dir={textDirection(edit.ownerText ?? edit.agentText)} className="m-0 rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
               {edit.ownerText ?? edit.agentText}
             </p>
           </div>

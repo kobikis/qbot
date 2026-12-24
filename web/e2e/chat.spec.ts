@@ -38,3 +38,19 @@ test("an empty question can't be sent", async ({ page }) => {
   await page.getByRole("textbox", { name: "Ask qbot" }).fill("   ");
   await expect(page.getByRole("button", { name: "Ask", exact: true })).toBeDisabled();
 });
+
+test("a Hebrew question is on the right, as it is typed and in the chat", async ({ page }) => {
+  const question = `מתי הרכבת הבאה לנתניה? ${test.info().workerIndex}-${Date.now()}`;
+  await page.goto("/chat");
+  const box = page.getByRole("textbox", { name: "Ask qbot" });
+  await expect(box).toHaveCSS("direction", "ltr");
+
+  await box.fill(question);
+  await expect(box).toHaveCSS("direction", "rtl");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+
+  const task = page.getByRole("listitem", { name: question });
+  await expect(task.getByText(question, { exact: true })).toHaveCSS("direction", "rtl");
+  await expect(task.getByTestId("task-status")).toHaveCSS("direction", "ltr");
+  await expect(box).toHaveCSS("direction", "ltr");
+});

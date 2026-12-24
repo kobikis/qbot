@@ -7,6 +7,7 @@ import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
+import { textDirection } from "@/lib/text-direction";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { conversationDetail, tasksPath, type Conversations } from "./conversations";
@@ -291,15 +292,16 @@ function PastConversations({ past, open, onOpen }: { past: Conversations; open: 
           <li key={conversation.id}>
             <button
               type="button"
+              dir={textDirection(conversation.title)}
               aria-current={conversation.id === open ? "true" : undefined}
               onClick={() => {
                 if (fold.current !== null) fold.current.open = false;
                 onOpen(conversation.id);
               }}
-              className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent aria-[current=true]:bg-accent"
+              className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-start hover:bg-accent aria-[current=true]:bg-accent"
             >
               <span className="truncate">{conversation.title}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
+              <span dir="ltr" className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
             </button>
           </li>
         ))}
@@ -333,7 +335,7 @@ function TaskItem({
   const offers = skillChat?.offers.filter((offer) => offer.taskId === task.id) ?? [];
   return (
     <li aria-label={task.text} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
-      <p className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
+      <p dir={textDirection(task.text)} className="m-0 text-sm font-medium whitespace-pre-wrap">{task.text}</p>
       <p role="status" data-testid="task-status" className={cn("m-0 text-xs", STATUS_TONE[task.status])}>
         {statusLine(task, now)}
       </p>
@@ -350,7 +352,7 @@ function TaskItem({
       )}
       {task.answer !== null &&
         (task.plain === true ? (
-          <p data-testid="task-answer" className="m-0 text-sm break-words whitespace-pre-wrap">
+          <p data-testid="task-answer" dir={textDirection(task.answer)} className="m-0 text-sm break-words whitespace-pre-wrap">
             {task.answer}
           </p>
         ) : (

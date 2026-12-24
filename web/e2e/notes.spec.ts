@@ -97,3 +97,52 @@ test("a photo on a chat message reaches that Task", async ({ page }) => {
   const task = page.getByRole("listitem", { name: question });
   await expect(task.getByTestId("task-status")).toHaveText(/^Done in \d+s$/, { timeout: 15_000 });
 });
+
+test("Hebrew text sits on the right: its lists, tables and figures too; English stays on the left", async ({ page }) => {
+  const title = unique("אימון");
+  const text = [
+    "RDL, סקוואט ולחיצת חזה: פול-בודי 3 פעמים בשבוע.",
+    "",
+    "- חימום של 3–5 דקות",
+    "",
+    "| תרגיל | סטים × חזרות |",
+    "|---|---|",
+    "| סקוואט | 3×5–6 |",
+    "",
+    "```",
+    "uv run qbot",
+    "```",
+  ].join("\n");
+  await newNote(page, title, text);
+
+  const note = page.getByRole("article", { name: title }).getByTestId("note-text");
+  await expect(note).toHaveCSS("direction", "rtl");
+  // The first paragraph opens with English, and its line still starts on the right.
+  const gap = await note.locator("p").first().evaluate((paragraph) => {
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    return paragraph.getBoundingClientRect().right - range.getBoundingClientRect().right;
+  });
+  expect(gap).toBeLessThan(2);
+  const exercise = (await note.getByRole("columnheader", { name: "תרגיל" }).boundingBox())!;
+  const sets = (await note.getByRole("columnheader", { name: "סטים × חזרות" }).boundingBox())!;
+  expect(exercise.x).toBeGreaterThan(sets.x);
+  await expect(note.getByRole("columnheader", { name: "תרגיל" })).toHaveCSS("text-align", "start");
+  // `3×5–6` is drawn in the order it is written, not turned around.
+  const figures = note.getByRole("cell", { name: "3×5–6" }).locator("span");
+  const [first, last] = await figures.evaluate((span) => {
+    const at = (index: number) => {
+      const range = document.createRange();
+      range.setStart(span.firstChild!, index);
+      range.setEnd(span.firstChild!, index + 1);
+      return range.getBoundingClientRect().left;
+    };
+    return [at(0), at(4)];
+  });
+  expect(first).toBeLessThan(last!);
+  await expect(note.locator("pre")).toHaveCSS("direction", "ltr");
+
+  const english = unique("Lisbon");
+  await newNote(page, english, "Pack light. The word שלום means hello.");
+  await expect(page.getByRole("article", { name: english }).getByTestId("note-text")).toHaveCSS("direction", "ltr");
+});
