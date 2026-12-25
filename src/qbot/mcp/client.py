@@ -36,6 +36,7 @@ SESSION_SECONDS = 30.0
 type Refusal = Literal["unreachable", "refused-host", "server-refused", "server-error", "timeout"]
 
 UNREACHABLE = "qbot couldn't reach the MCP server."
+TOO_LONG = "The MCP server took too long to answer, so qbot gave up."
 
 
 class McpFailure(Exception):
@@ -106,6 +107,8 @@ class Session:
             ) as response:
                 _check_status(response.status_code, response.headers.get("www-authenticate", ""))
                 yield response
+        except httpx.ReadTimeout:
+            raise McpFailure("timeout", TOO_LONG) from None
         except httpx.HTTPError as error:
             raise McpFailure("unreachable", _transport_words(error)) from None
 
@@ -217,9 +220,7 @@ async def session(
                 with anyio.CancelScope(shield=True), anyio.move_on_after(2):
                     await opened.close()
     except TimeoutError:
-        raise McpFailure(
-            "timeout", "The MCP server took too long to answer, so qbot gave up."
-        ) from None
+        raise McpFailure("timeout", TOO_LONG) from None
 
 
 def _transport_words(error: httpx.HTTPError) -> str:

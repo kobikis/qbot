@@ -108,6 +108,7 @@ def test_a_routine_request_runs_on_the_routine_model_and_its_question_is_in_its_
         "cacheReadTokens": 0,
     }
     assert [body["model"] for body in anthropic_fake.bodies] == ["claude-haiku-5-5"] * 2
+    assert [_effort(body) for body in anthropic_fake.bodies] == ["medium"] * 2
     # The routing question went to the routine model, with the Owner's key, about the message
     # only: no tools, no history.
     [question] = anthropic_fake.classifications
@@ -130,6 +131,8 @@ def test_a_harder_request_runs_on_the_model_for_harder_requests(
     assert view["status"] == "done", view["failure"]
     assert view["model"] == "Sonnet 5.5"
     assert [body["model"] for body in anthropic_fake.bodies] == ["claude-sonnet-5-5"] * 2
+    # It thinks as much as the model does by default.
+    assert [_effort(body) for body in anthropic_fake.bodies] == [None] * 2
     # Two calls on Sonnet 5.5, each 12,000 in and 500 out: 2 x $0.029, and the question.
     assert view["cost"]["usd"] == pytest.approx(0.058 + QUESTION_USD, abs=1e-6)
 
@@ -191,7 +194,32 @@ def test_a_message_naming_a_model_runs_on_it_without_the_question_or_the_prefix(
     assert view["text"] == "what's 2 + 2?"
     assert anthropic_fake.classifications == []
     assert {body["model"] for body in anthropic_fake.bodies} == {model}
+    assert {_effort(body) for body in anthropic_fake.bodies} == {None}
     assert _text(anthropic_fake.bodies[0]["messages"][0]["content"]) == "what's 2 + 2?"
+
+
+def test_with_one_model_for_both_the_question_isnt_asked(
+    owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
+) -> None:
+    owner_on_fakes.put(
+        "/api/model",
+        json={
+            "provider": "anthropic",
+            "routineModel": "claude-sonnet-5-5",
+            "harderModel": "claude-sonnet-5-5",
+        },
+    )
+
+    view = _run(owner_on_fakes)
+
+    assert view["model"] == "Sonnet 5.5"
+    assert anthropic_fake.classifications == []
+    assert {_effort(body) for body in anthropic_fake.bodies} == {"medium"}
+
+
+def _effort(body: dict[str, Any]) -> str | None:
+    config: dict[str, Any] = body.get("output_config") or {}
+    return config.get("effort")
 
 
 def _text(content: Any) -> str:

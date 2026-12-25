@@ -97,16 +97,21 @@ class TaskModels:
                 monthly.limit_reached(spent, current.monthly_limit_usd, now, zone)
             )
         question: Usage | None = None
+        effort = None
         if named is not None:
             name = named
         elif origin != "owner":
             name = current.routine_model
+        elif current.harder_model == current.routine_model:
+            # Either answer would name this model: the Owner isn't kept waiting for one.
+            name, effort = current.routine_model, routing.EVERYDAY_EFFORT
         else:
             harder, question = await self._harder(text, current.routine_model)
             name = current.harder_model if harder else current.routine_model
+            effort = None if harder else routing.EVERYDAY_EFFORT
         return ChosenModel(
             TaskModel(
-                choice=ModelChoice(provider="anthropic", name=name),
+                choice=ModelChoice(provider="anthropic", name=name, effort=effort),
                 label=claude_label(name),
                 budget_usd=current.task_budget_usd,
             ),
