@@ -90,8 +90,8 @@ A change takes effect on the next Task.
 Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA name such as
 `Asia/Jerusalem`); qbot checks for due runs every 10 seconds (`QBOT_TIMER_SECONDS`). The morning digest is
 an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
-Skill. To hold it to a source for every item, fresh news only and a confidence for each claim, add the Skill in
-`docs/skills/brief/` on the Skills page, and name it in the Schedule's words ("… of the last 24 hours, using
+Skill. To hold it to a source for every item, fresh news only and a confidence for each claim, and to be warned
+of tomorrow's flights and early starts, add the Skill in `docs/skills/brief/` on the Skills page, and name it in the Schedule's words ("… of the last 24 hours, using
 the digest and brief skills").
 
 Watches tell you, or start a Task, when something new appears in your mail, GitHub or calendar. Say it in
@@ -117,7 +117,8 @@ your calendar, qbot asks the railway nothing: start a new one.
 Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Skills page (a folder, a
 SKILL.md, or a zip of one Skill) or with **Save as skill** under an answer, which waits for your approval in
 the Inbox. qbot has no shell, so an upload's script files are left out, and the review says which. Don't edit
-Skills there: one whose files change on disk is left out until you add it again.
+Skills there: one whose files change on disk is left out until you add it again. For a newer version of a Skill,
+remove the old one on the Skills page first.
 
 For a braindump, add the Skill in `docs/skills/braindump/` on the Skills page, then send qbot everything on your
 mind in one message. It adds the to-dos and proposes the Notes and Facts in the Inbox: all the Notes together,

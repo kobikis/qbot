@@ -1,6 +1,6 @@
 ---
 name: brief
-description: Rules for a morning brief, a daily or weekly digest, or a news roundup - a source for every item, fresh items only, and a confidence for each claim. Read it for every such request, as well as any other Skill for the digest, and before you gather anything.
+description: Rules for a morning brief, a daily or weekly digest, or a news roundup - a source for every item, fresh items only, a confidence for each claim, and a warning of tomorrow's flights and early starts. Read it for every such request, as well as any other Skill for the digest, and before you gather anything.
 ---
 # Brief
 
@@ -31,6 +31,19 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 - Keep an older item only if it still needs the Owner, such as an unanswered mail. Mark it: "older, from 12 December, still open".
 - Give every item its date. Leave out news whose date you can't find.
 - What is coming up, such as today's events and deadlines, is not old news: the window doesn't apply to it.
+
+## Tomorrow
+
+A daily brief that covers the calendar also looks at tomorrow, even when the request asks only for the last 24 hours, so an early start is never a surprise. Leave this out of a weekly digest or a news roundup.
+
+- Look at tomorrow in every calendar you read for today. Then search the mail once for a flight or other booking for tomorrow. The booking may have been made long ago: the window doesn't apply.
+- Tell only these:
+  - **Travel:** a flight, train, ferry or long drive, a hotel to check into, a car to pick up. Say when it leaves, from where, and its number, as the source gives them. A flight that leaves before 6:00 the morning after counts as well, since the Owner sets out for it tomorrow night.
+  - **An early start:** the first thing tomorrow, if it begins before 8:00. One that comes round at that hour every day or every week is not news.
+- Put it under the heading "Tomorrow", straight after what the Owner must do today. Nothing else about tomorrow goes there.
+- If there is nothing to tell, leave the heading out and don't mention tomorrow. If a calendar didn't answer, say with the other things you couldn't check that tomorrow wasn't checked.
+- Give times in the Owner's time zone. For a departure somewhere else, give the local time and say so.
+- Don't say a flight is on time: you haven't checked.
 
 ## Every claim has a confidence
 
