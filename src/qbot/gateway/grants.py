@@ -2,8 +2,9 @@
 
 The app opens a grant when a Task starts and gives its key to the agent on stdin, nowhere else.
 The key is 256 random bits, kept only as a hash here, and revoked when the Task ends. A grant
-fixes what the key may touch: its Task's thread, its model (and on Ollama, where Ollama is), its
-tool-call counts, and on Claude its budget, held against the usage the gateway counted.
+fixes what the key may touch: its Task's thread, its model and its Subagents' (and on Ollama, where
+Ollama is), its tool-call counts, and on Claude its budget, held against the usage the gateway
+counted.
 """
 
 import hashlib
@@ -29,6 +30,8 @@ class Grant:
     thread_id: str
     model: ModelChoice
     key: str = field(repr=False)
+    # The model its Subagents run on, when that isn't the Task's own (ADR-0006).
+    subagent_model: ModelChoice | None = None
     # Whether the Task has read something private (ADR-0004). It starts as its Conversation's;
     # the app carries it to the Conversation's next Task.
     read_private: bool = False
@@ -46,6 +49,11 @@ class Grant:
     # Whether the Task started as having read something private (its Conversation had): that
     # read counts as the Owner's own data (`qbot.gateway.private_reads`).
     read_private_before: bool = field(init=False, default=False)
+
+    @property
+    def model_names(self) -> list[str]:
+        """The models the Task may call: its own, and its Subagents' if that is another."""
+        return [m.name for m in (self.model, self.subagent_model) if m is not None]
 
     @property
     def budget_spent(self) -> bool:
@@ -71,6 +79,7 @@ class Grants:
         thread_id: str,
         model: ModelChoice,
         *,
+        subagent_model: ModelChoice | None = None,
         budget_usd: float | None = None,
         monthly_limit_usd: float | None = None,
         ollama_base: str | None = None,
@@ -81,6 +90,7 @@ class Grants:
             thread_id=thread_id,
             model=model,
             key=secrets.token_hex(32),
+            subagent_model=subagent_model,
             budget_usd=budget_usd,
             monthly_limit_usd=monthly_limit_usd,
             ollama_base=ollama_base,

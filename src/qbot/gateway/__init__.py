@@ -188,13 +188,15 @@ class Gateway:
         thread_id: str,
         model: ModelChoice,
         *,
+        subagent_model: ModelChoice | None = None,
         budget_usd: float | None = None,
         monthly_limit_usd: float | None = None,
         ollama_base: str | None = None,
         read_private: bool = False,
     ) -> Grant:
-        """A grant for a Task that is starting: its key goes to the agent on stdin only. On
-        Claude, the gateway refuses model calls once the Task's usage reaches `budget_usd`
+        """A grant for a Task that is starting: its key goes to the agent on stdin only.
+        `subagent_model`: what its Subagents run on, when not `model`. On Claude, the gateway
+        refuses model calls once the Task's usage, on either model, reaches `budget_usd`
         (`monthly_limit_usd` set when that is what is left of the month's limit, so the refusal
         names it); on Ollama, it forwards to `ollama_base`. `read_private`: the Task starts as
         having read something private (its Conversation's)."""
@@ -202,6 +204,7 @@ class Gateway:
             task_id,
             thread_id,
             model,
+            subagent_model=subagent_model,
             budget_usd=budget_usd,
             monthly_limit_usd=monthly_limit_usd,
             ollama_base=ollama_base,
@@ -272,7 +275,7 @@ class Gateway:
         grant: Grant = request.state.grant
         if grant.model.provider != "anthropic":
             raise Refused(403, NOT_ON_CLAUDE)
-        body = checked_model_call(await request.body(), grant.model.name)
+        body = checked_model_call(await request.body(), grant.model_names)
         carried = private_reads.model_tools(body)
         if carried:
             with self.database.read() as db:
@@ -296,7 +299,7 @@ class Gateway:
             "/" + path, request.url.query, dict(request.headers), body, api_key
         )
         if path == "v1/messages" and status < 400:
-            model = grant.model.name
+            model: str = body["model"]
             chunks = metered(chunks, lambda raw: claude_usage(raw, model), grant.usage.add)
         return StreamingResponse(chunks, status_code=status, headers=headers)
 

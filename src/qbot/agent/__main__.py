@@ -9,7 +9,7 @@ import asyncio
 import sys
 
 from qbot.agent.gateway_client import GatewayClient
-from qbot.agent.model import gateway_model
+from qbot.agent.model import gateway_models
 from qbot.agent.protocol import AgentEvent, TaskRequest
 from qbot.agent.run import run_task
 
@@ -24,8 +24,15 @@ async def main() -> None:
     sys.stdin.close()
     request = TaskRequest.model_validate_json(line)
     gateway = GatewayClient(request.key)
+    models = gateway_models(request)
     try:
-        await run_task(request, gateway=gateway, model=gateway_model(request), emit=_emit)
+        await run_task(
+            request,
+            gateway=gateway,
+            model=models.main,
+            subagent_model=models.subagent,
+            emit=_emit,
+        )
     finally:
         await gateway.aclose()
 

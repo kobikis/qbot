@@ -7,9 +7,9 @@ the cheapest model) and the routing question before an Owner's Task (`brief_answ
 `qbot.model.task`).
 
 Only the Messages API is forwarded (`/v1/messages`, `/v1/messages/count_tokens`), as one JSON
-object, for the Task's own model, never with `mcp_servers` (MCP goes through the gateway,
-ADR-0004). Only a few headers cross; the agent's key never does. Redirects aren't followed, so the
-key can't be carried to another host.
+object, for the Task's own model or its Subagents' (ADR-0006), never with `mcp_servers` (MCP goes
+through the gateway, ADR-0004). Only a few headers cross; the agent's key never does. Redirects
+aren't followed, so the key can't be carried to another host.
 
 Each forwarded call also asks Claude to drop, not refuse, an earlier thinking block whose prefix
 changed (`with_thinking_binding`). qbot isn't append-only yet: each Task's system prompt says the
@@ -20,7 +20,7 @@ and tools as they were (qbot#47), the stale thinking is dropped instead.
 """
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -123,8 +123,8 @@ def _upstream_base(base: str) -> str:
     raise ValueError("The gateway sends model calls to api.anthropic.com or a loopback fake only.")
 
 
-def checked_body(raw: bytes, model: str) -> dict[str, Any]:
-    """The request body, if the gateway may forward it."""
+def checked_body(raw: bytes, models: Sequence[str]) -> dict[str, Any]:
+    """The request body, if the gateway may forward it: a call for one of the Task's `models`."""
     if len(raw) > MAX_BODY_BYTES:
         raise Refused(413, "That model call is too large.")
     try:
@@ -135,8 +135,8 @@ def checked_body(raw: bytes, model: str) -> dict[str, Any]:
         raise Refused(400, "A model call is one JSON object.")
     if "mcp_servers" in body:
         raise Refused(403, "MCP servers are reached through the gateway, not the model call.")
-    if body.get("model") != model:  # pyright: ignore[reportUnknownMemberType]
-        raise Refused(403, f"This Task runs on {model} only.")
+    if body.get("model") not in models:  # pyright: ignore[reportUnknownMemberType]
+        raise Refused(403, f"This Task runs on {' and '.join(models)} only.")
     return body  # pyright: ignore[reportUnknownVariableType]
 
 
