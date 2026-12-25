@@ -170,6 +170,7 @@ def create_app(
         data_dir=settings.data_dir,
         origin=settings.origin,
         hearing=ears,
+        mcp=mcp,
         **({"connect": slack_connect} if slack_connect is not None else {}),
     )
     http_telegram: HttpBotApi | None = None

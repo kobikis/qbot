@@ -22,6 +22,12 @@ view holds the suggested answers and the answer. One with `choices_only=` (what 
 to confirm, qbot#121) takes only one of its choices, and no message in the chat answers it. It
 doesn't count towards `MAX_PROPOSALS_PER_TASK`: the Owner already approved its call, or let it run.
 
+**Always allow** (ADR-0004 amendment): a kind with `may_always=` (a connection's read) may be
+approved so that its tool goes On (`always`). A Task under way still pauses before that tool, as it
+was told to when its run began, so `open_pause` lets such a call through as the app's own decision
+(`decided_by` 'app', shown nowhere). That is no approval of the Owner's: the gateway holds the call
+to the rules of any On tool.
+
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
 before the Owner sees it, and the model is told why when the thread resumes.
@@ -57,6 +63,8 @@ from qbot.tasks.events import one_line
 MAX_PROPOSALS_PER_TASK = 5
 # A run that pauses more often than this isn't getting anywhere: the Task fails.
 MAX_PAUSES_PER_TASK = 10
+# Pauses in all, with those only for tools the Owner has since set On, which nobody waits for.
+MAX_PAUSES_IN_ALL = 40
 # What one pause may hold before the app stops reading it as one.
 MAX_INTERRUPTS = 5
 MAX_ACTIONS = 20
@@ -129,6 +137,9 @@ class ProposalView(BaseModel):
     secondLabel: str | None = None
     # Which approve button the Owner pressed, once approved.
     choice: Choice | None = None
+    # Whether "Always allow" may be offered, and whether the Owner chose it.
+    mayAlways: bool = False
+    always: bool = False
     edit: EditView | None = None
     # Set for a Question: the Owner answers it rather than approves it.
     question: QuestionView | None = None
@@ -147,8 +158,8 @@ class ProposalView(BaseModel):
 
     def outcome(self) -> str:
         """How it was decided, for a chat: "Approved", "Rejected", or for a kind with a second
-        button the one pressed, "Approved (Save as draft)". A Question is "Answered" or
-        "Skipped"."""
+        button the one pressed, "Approved (Save as draft)"; or "Always allowed". A Question
+        is "Answered" or "Skipped"."""
         if self.question is not None:
             no = "Rejected" if self.question.choicesOnly else "Skipped"
             return {"approved": "Answered", "rejected": no}.get(self.status, "")
@@ -156,6 +167,8 @@ class ProposalView(BaseModel):
             return "Rejected"
         if self.status != "approved":
             return ""
+        if self.always:
+            return "Always allowed"
         if self.secondLabel is None:
             return "Approved"
         pressed = self.secondLabel if self.choice == "second" else self.approveLabel
@@ -225,6 +238,50 @@ def _detail(text: str) -> str:
     return text if len(text) <= DETAIL_LIMIT else text[: DETAIL_LIMIT - 1] + "…"
 
 
+def paused_tools(db: sqlite3.Connection, task_id: str) -> set[str]:
+    """The tools the Task's latest pause was for. A run that resumes it must pause before the
+    same ones again, whatever their switches say since: the agent matches the decisions to the
+    calls it paused before, and a call the Owner rejected must not run."""
+    rows = db.execute(
+        "SELECT tool FROM proposals WHERE pause_id = (SELECT pause_id FROM proposals "
+        "WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1)",
+        (task_id,),
+    ).fetchall()
+    return {row["tool"] for row in rows}
+
+
+def _insert(
+    db: sqlite3.Connection,
+    row: dict[str, Any],
+    task_id: str,
+    thread_id: str,
+    pause_id: str,
+    interrupt_id: str,
+    position: int,
+    now: str,
+) -> None:
+    db.execute(
+        "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
+        "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
+        "edit_max, answer_max, choices, choices_only, may_always, title, detail, arguments, "
+        "status, refusal, created_at, decided_at, decided_by) VALUES (:id, "
+        ":task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, :kind, "
+        ":kind_label, :approve_label, :second_label, :edit_field, :edit_label, :edit_max, "
+        ":answer_max, :choices, :choices_only, :may_always, :title, :detail, :arguments, "
+        ":status, :refusal, :created_at, :decided_at, :decided_by)",
+        row
+        | {
+            "id": uuid.uuid4().hex,
+            "task_id": task_id,
+            "thread_id": thread_id,
+            "pause_id": pause_id,
+            "interrupt_id": interrupt_id,
+            "position": position,
+            "created_at": now,
+        },
+    )
+
+
 def open_pause(
     db: sqlite3.Connection,
     *,
@@ -246,14 +303,16 @@ def open_pause(
         or any(not 1 <= len(i.id) <= ID_LIMIT for i in paused.interrupts)
     ):
         raise MalformedPause("qbot's agent paused in a way qbot can't follow.")
-    (pauses,) = db.execute(
-        "SELECT COUNT(DISTINCT pause_id) FROM proposals WHERE task_id = ?", (task_id,)
+    (pauses, in_all) = db.execute(
+        "SELECT COUNT(DISTINCT IIF(decided_by IS 'app', NULL, pause_id)), "
+        "COUNT(DISTINCT pause_id) FROM proposals WHERE task_id = ?",
+        (task_id,),
     ).fetchone()
-    if pauses >= MAX_PAUSES_PER_TASK:
+    if pauses >= MAX_PAUSES_PER_TASK or in_all >= MAX_PAUSES_IN_ALL:
         raise MalformedPause(f"qbot paused this Task more than {MAX_PAUSES_PER_TASK} times.")
     (proposed,) = db.execute(
         "SELECT COUNT(*) FROM proposals WHERE task_id = ? AND status != 'refused' "
-        "AND NOT choices_only",
+        "AND NOT choices_only AND decided_by IS NOT 'app'",
         (task_id,),
     ).fetchone()
     context = ToolContext(
@@ -264,6 +323,7 @@ def open_pause(
         add_answer_line=lambda _: None,
         state=state if state is not None else State(),
     )
+    asked_before = paused_tools(db, task_id)
     now = timestamp(clock())
     pause_id = uuid.uuid4().hex
     waiting = 0
@@ -281,6 +341,9 @@ def open_pause(
                 "answer_max": None,
                 "choices": None,
                 "choices_only": False,
+                "may_always": False,
+                "decided_at": None,
+                "decided_by": None,
                 "title": "",
                 "detail": "",
                 "arguments": "{}",
@@ -288,6 +351,11 @@ def open_pause(
                 "refusal": None,
             }
             tool = tools.get(action.tool)
+            if tool is not None and tool.proposal is None and tool.name in asked_before:
+                # On since this run began: the call goes through, held to an On tool's rules.
+                row |= {"status": "approved", "decided_at": now, "decided_by": "app"}
+                _insert(db, row, task_id, thread_id, pause_id, interrupt.id, position, now)
+                continue
             try:
                 if tool is None or tool.proposal is None:
                     raise NotProposable(_no_tool(action.tool))
@@ -313,6 +381,7 @@ def open_pause(
                     if tool.proposal.answer_max is not None
                     else None,
                     "choices_only": tool.proposal.choices_only,
+                    "may_always": tool.proposal.may_always,
                     "title": one_line(text.title, TITLE_LIMIT) or tool.proposal.label,
                     "detail": _detail(text.detail),
                     "arguments": arguments.model_dump_json(),
@@ -322,26 +391,7 @@ def open_pause(
                 waiting += 1
             except NotProposable as refused:
                 row["refusal"] = one_line(refused.reason, REFUSAL_LIMIT)
-            db.execute(
-                "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
-                "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
-                "edit_max, answer_max, choices, choices_only, title, detail, arguments, "
-                "status, refusal, created_at) VALUES (:id, "
-                ":task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, :kind, "
-                ":kind_label, :approve_label, :second_label, :edit_field, :edit_label, :edit_max, "
-                ":answer_max, :choices, :choices_only, :title, :detail, :arguments, :status, "
-                ":refusal, :created_at)",
-                row
-                | {
-                    "id": uuid.uuid4().hex,
-                    "task_id": task_id,
-                    "thread_id": thread_id,
-                    "pause_id": pause_id,
-                    "interrupt_id": interrupt.id,
-                    "position": position,
-                    "created_at": now,
-                },
-            )
+            _insert(db, row, task_id, thread_id, pause_id, interrupt.id, position, now)
     return waiting
 
 
@@ -418,6 +468,8 @@ def _view(row: sqlite3.Row) -> ProposalView:
         approveLabel=row["approve_label"],
         secondLabel=row["second_label"],
         choice=row["choice"],
+        mayAlways=bool(row["may_always"]),
+        always=bool(row["always"]),
         edit=_edit_view(row),
         question=_question_view(row),
         title=row["title"],
@@ -487,6 +539,22 @@ def waiting_questions(db: sqlite3.Connection, conversation_id: str) -> list[str]
     return [row["id"] for row in rows]
 
 
+def always_call(db: sqlite3.Connection, proposal_id: str) -> tuple[str, str]:
+    """The tool a waiting Proposal calls and what the call is bound to (`qbot.mcp.tools`), for
+    "Always allow". LookupError, AlreadyDecided or DecisionRefused as `decide` raises them."""
+    view = get(db, proposal_id)
+    if view is None:
+        raise LookupError(proposal_id)
+    if view.status != "waiting":
+        raise AlreadyDecided(view.status)
+    if not view.mayAlways:
+        raise DecisionRefused(NO_SUCH_BUTTON)
+    row = db.execute(
+        "SELECT tool, arguments FROM proposals WHERE id = ?", (proposal_id,)
+    ).fetchone()
+    return row["tool"], str(json.loads(row["arguments"]).get("binding", ""))
+
+
 def suggested(db: sqlite3.Connection, proposal_id: str, place: int) -> str | None:
     """The answer at `place` among those a Question suggested: what its button says."""
     view = get(db, proposal_id)
@@ -511,7 +579,7 @@ def listing(db: sqlite3.Connection) -> list[ProposalView]:
     decided = [
         _view(row)
         for row in db.execute(
-            _VIEW + "WHERE p.status IN ('approved', 'rejected') "
+            _VIEW + "WHERE p.status IN ('approved', 'rejected') AND p.kind != '' "
             "ORDER BY p.decided_at DESC, p.rowid DESC LIMIT ?",
             (DECIDED_SHOWN,),
         ).fetchall()
@@ -657,11 +725,13 @@ def decide(
     choice: Choice = "approve",
     text: str | None = None,
     tools: ToolRegistry | None = None,
+    always: bool = False,
 ) -> ProposalView:
     """Approves or rejects a waiting Proposal. To approve, `choice` is the button pressed (the
     kind's second one is "second"), and `text` the Owner's text for its editable field (None: as
     the agent wrote it), checked against the tool's input in `tools`; for a Question, their answer
-    (rejecting one skips it). LookupError if there's no
+    (rejecting one skips it). `always`: they approved it with
+    "Always allow" (the tool is On already: `qbot.surfaces.actions`). LookupError if there's no
     such Proposal; AlreadyDecided if it was decided before (here, or on another Surface);
     DecisionRefused if it can't be approved that way (nothing is decided)."""
     found = get(db, proposal_id)
@@ -687,8 +757,8 @@ def decide(
     status = "approved" if approve else "rejected"
     changed = db.execute(
         "UPDATE proposals SET status = ?, decided_at = ?, choice = ?, owner_text = ?, "
-        "decided_by = 'owner' WHERE id = ? AND status = 'waiting'",
-        (status, now, choice if approve else None, owner_text, proposal_id),
+        "always = ?, decided_by = 'owner' WHERE id = ? AND status = 'waiting'",
+        (status, now, choice if approve else None, owner_text, always and approve, proposal_id),
     ).rowcount
     if changed == 0:
         current = get(db, proposal_id)
@@ -731,12 +801,13 @@ def take_approval(
 ) -> Taken | None:
     """For the gateway, as an approved call is about to run: marks one approved, not yet run
     Proposal of this Task (on its thread) for exactly this call, as the agent proposed it, as run.
-    None if there's none: a later Task of the Conversation never runs an earlier one's
-    approval. A Question's answer may be taken again, since handing it over changes nothing: a
-    Task that stopped just after it was answered asks for it again as it resumes."""
+    None if the Owner approved none (the app letting an On tool's call through isn't that): a
+    later Task of the Conversation never runs an earlier one's approval. A Question's answer may
+    be taken again, since handing it over changes nothing: a Task that stopped just after it was
+    answered asks for it again as it resumes."""
     row = db.execute(
         "SELECT * FROM proposals WHERE task_id = ? AND thread_id = ? AND tool = ? "
-        "AND arguments = ? AND status = 'approved' "
+        "AND arguments = ? AND status = 'approved' AND decided_by IS NOT 'app' "
         "AND (ran_at IS NULL OR answer_max IS NOT NULL) "
         # One not taken yet first, oldest first; else the answer taken last.
         "ORDER BY ran_at IS NOT NULL, IIF(ran_at IS NULL, rowid, -rowid) LIMIT 1",

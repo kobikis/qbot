@@ -62,6 +62,7 @@ describe("an editable Proposal with a second button", () => {
     expect(outcome({ ...reply, status: "approved", choice: "approve" })).toBe("Approved (Send)");
     expect(outcome({ ...reply, status: "rejected" })).toBe("Rejected");
     expect(outcome(proposal("3", "fact", "Fact", "approved"))).toBe("Approved");
+    expect(outcome({ ...proposal("4", "mcp_call", "MCP call", "approved"), always: true })).toBe("Always allowed");
   });
 
   test("counts characters against the field's cap", () => {

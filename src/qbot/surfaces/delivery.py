@@ -11,8 +11,8 @@ once each, whatever happens in between:
 Surface's `send`; a Surface calls it whenever one of its Tasks changes, and its timer job calls
 it every tick, so a restart, a Schedule's run or a decision made on the web catches up. The
 database remembers what was sent (`surface_tasks.answered`, `surface_messages`), so nothing goes
-twice. The progress message ("Asked qbot. It's working on it.", edited as it works) is the
-Surface's own, in memory.
+twice. The progress message ("Asked qbot. It's working on it.", edited as it works; Slack
+deletes it once the answer is there) is the Surface's own, in memory.
 """
 
 import asyncio

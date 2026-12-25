@@ -80,7 +80,8 @@ Choose the model in Settings → Model:
   request. It stays in the Keychain (listed in Settings → Secrets as `anthropic-api-key`): the agent never
   sees it, because its model calls go through the gateway (`127.0.0.1:3180`, `QBOT_GATEWAY_PORT`), which adds
   it. Each Task stops at its budget ($1 unless you set another, from $0.05 to $20), estimated from the
-  tokens Claude reports, and its cost shows under its answer.
+  tokens Claude reports, and its cost shows under its answer (not in Slack, where answers
+  are kept short).
 - **Ollama**, on this Mac: its address (`http://127.0.0.1:11434`) and a model that can use tools. **Check
   Ollama** lists its models and tries one. The gateway forwards the agent's calls to it; cloud models are
   refused. qbot sets the model's context size (`num_ctx`, at most 32,768) from what Ollama says of it.
@@ -107,6 +108,10 @@ watch. At most 20 watches and 10 firings a watch a day; one whose check fails 10
 Gmail asks you itself before qbot sends mail to anyone else: after you approve the mail in qbot, Gmail's own
 question appears in the same places, with its own choices, and the mail goes once you pick one. Where Gmail
 offers "Always allow", picking it leaves only qbot's approval next time.
+
+When a connection's lookup asks for your approval in Slack, **Always allow** approves it and sets that tool to
+On, so it isn't asked again; Settings → Connections sets it back to Ask. Tools that change or send something
+have no such button.
 
 Ask qbot about trains in Israel in any chat, in English or Hebrew: "when is the next train from Tel Aviv to
 Haifa?", "which train gets me to Jerusalem by 9:00 tomorrow?". There is nothing to set up. The times are
@@ -145,9 +150,10 @@ tokens, a Bot User OAuth Token (`xoxb-`) and an App-Level Token with `connection
 checked with Slack and go to the Keychain as `slack-bot-token` and `slack-app-token`. Then **Make a claim
 code** and DM the app `claim <code>` within 10 minutes: from then on it answers only you, in a DM or when you
 mention it in a channel. A message starts a Task, answered in its thread, with a "working on it" message
-edited as it goes; a reply in the thread carries on the same chat. `note`, `todo`/`todos`, `list`/`lists`,
-`remember`/`facts`, `schedule`/`schedules` and `save as skill` answer with no model; Proposals, Skill offers,
-to-dos and Lists come with buttons. What a command shows you is sent to your DM, even when asked in a channel.
+edited as it goes and removed once the answer is there; a reply in the thread carries on the same chat, and
+there Slack's own "is working on it…" line shows instead. `note`, `todo`/`todos`, `list`/`lists`,
+`remember`/`facts`, `schedule`/`schedules` and `save as skill` answer with no model; Proposals, Skill offers
+and Lists come with buttons, and each to-do with a menu. What a command shows you is sent to your DM, even when asked in a channel.
 A schedule asked for in Slack answers its runs there.
 
 Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set

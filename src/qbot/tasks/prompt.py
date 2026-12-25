@@ -51,12 +51,22 @@ WORK = (
     "Add a to-do only for what the Owner must do themselves, never for research you can do."
 )
 
+# Short answers: a short question on Slack was getting a long one.
+LENGTH = (
+    "Start with the answer itself. A simple question gets one to three sentences; write more "
+    "only when the Owner asks for detail or the request needs it (a comparison, a plan, several "
+    "parts). Leave out what they said already, how you went about it, and closing offers. Always "
+    "keep the links to what you name, what you assumed and what you couldn't check. A Skill's or "
+    "the Owner's own instructions about form come before this."
+)
+
 
 def system_prompt(now: datetime, parts: list[str] | None = None) -> str:
     local = now.astimezone(owner_zone())
     prompt = (
-        "You are qbot, the Owner's personal assistant. Answer the Owner's request helpfully "
-        "and briefly, in Markdown.\n"
+        "You are qbot, the Owner's personal assistant. Answer the Owner's request helpfully, "
+        "in Markdown.\n"
+        f"{LENGTH}\n"
         "For a request with several parts, first write a short Plan with write_todos and keep "
         "it up to date as you work.\n"
         "Make every tool call first, adding a to-do included. Then write the whole answer, once, "

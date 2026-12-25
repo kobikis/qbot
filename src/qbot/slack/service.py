@@ -21,6 +21,7 @@ from qbot.slack.connection import (
 from qbot.slack.socket_mode import Connect, SocketMode, connect_websocket
 from qbot.slack.surface import SlackSurface, Where
 from qbot.surfaces import owners, places
+from qbot.surfaces.actions import Switches
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.service import TaskService
 
@@ -41,11 +42,13 @@ class SlackService:
         data_dir: Path,
         origin: str,
         hearing: Ears,
+        mcp: Switches,
         connect: Connect = connect_websocket,
     ) -> None:
         self._database = database
         self._origin = origin
         self._hearing = hearing
+        self._mcp = mcp
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -74,6 +77,7 @@ class SlackService:
             data_dir=self._data_dir,
             origin=self._origin,
             hearing=self._hearing,
+            mcp=self._mcp,
         )
         return self.surface
 

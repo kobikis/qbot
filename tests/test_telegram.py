@@ -586,7 +586,7 @@ class TestProposals:
         )
         assert proposal.text.startswith("Message: ")
         assert [b["text"] for b in (proposal.buttons or [[]])[0]] == ["Approve", "Reject"]
-        eventually(lambda: proposer.to_owner()[0] == "Waiting for your approval in the Inbox")
+        eventually(lambda: proposer.to_owner()[0] == "Waiting for your approval")
 
         press = proposer.telegram.press(OWNER, proposal.message_id, proposal.data("Approve"))
 

@@ -14,9 +14,9 @@ from qbot.lists.items import PlainItem, in_order, item_line, list_lines
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
 from qbot.slack.api import Block
-from qbot.slack.direction import RLM, marked, right_to_left
+from qbot.slack.direction import marked, right_to_left
 from qbot.slack.rich_text import rich_text, rich_text_blocks, rich_text_elements
-from qbot.surfaces.words import SKIP, footer_lines
+from qbot.surfaces.words import SKIP
 from qbot.tasks.service import TaskView
 from qbot.todos.chat_commands import LISTED, NONE_OPEN, todo_line
 from qbot.todos.store import Change, TodoView
@@ -27,6 +27,13 @@ type Rendered = tuple[str, list[Block]]
 PROPOSAL_APPROVE = "proposal_approve"
 PROPOSAL_SECOND = "proposal_second"
 PROPOSAL_REJECT = "proposal_reject"
+# A call to a connection's read: approve it, and stop asking for that tool.
+PROPOSAL_ALWAYS = "proposal_always"
+ALWAYS_BUTTON = "Always allow"
+ALWAYS_MEANS = (
+    "qbot will use this tool without asking you from now on, so you won't see what it sends there. "
+    "You can change that in Settings → Connections."
+)
 # A Question's suggested answers, each button with an id of its own as Slack wants: its place.
 QUESTION_ANSWERS = tuple(f"question_answer_{place}" for place in range(10))
 ANSWER_HERE = "Reply in this thread with your answer."
@@ -46,6 +53,7 @@ OFFER_NO = "skill_offer_no"
 TODO_DONE = "todo_done"
 TODO_TOMORROW = "todo_snooze_tomorrow"
 TODO_NEXT_WEEK = "todo_snooze_next_week"
+TODO_MENU = "todo_menu"
 LIST_TICK = "list_tick"
 LIST_DELETE_YES = "list_delete_yes"
 LIST_DELETE_NO = "list_delete_no"
@@ -60,10 +68,13 @@ ACTIONS = (
     PROPOSAL_APPROVE,
     PROPOSAL_SECOND,
     PROPOSAL_REJECT,
+    PROPOSAL_ALWAYS,
     *QUESTION_ANSWERS,
     OFFER_YES,
     OFFER_NO,
+    # Each to-do had a button of its own for each change: ones posted then still work.
     *TODO_ACTIONS,
+    TODO_MENU,
     LIST_TICK,
     LIST_DELETE_YES,
     LIST_DELETE_NO,
@@ -76,6 +87,7 @@ BUTTON_LENGTH = 75
 # Plain List items with a tick button: two rows of Slack's 25 elements.
 TICK_BUTTONS = 50
 
+NO_ANSWER = "qbot finished, but wrote no answer."
 NO_OWNER = (
     "qbot doesn't know who its owner is yet, so it answers no one here. Open qbot's "
     "Settings → Slack, start a claim, then DM me the code it shows."
@@ -160,34 +172,23 @@ def _link(label: str, value: str, url: str) -> dict[str, Any]:
 
 def answer(task: TaskView) -> Rendered:
     """qbot's answer as a Slack message: the Markdown it wrote read as rich text (its first table
-    a table block), then the app's lines under it in italics."""
-    footer = footer_lines(task)
-    footer_text = [f"_{escape(line)}_" for line in footer]
+    a table block), then what qbot did ("Added 1 to-do.") in italics. The model and the cost are
+    in qbot's own chat."""
+    did = [f"_{escape(line)}_" for line in task.lines]
     if task.status == "failed":
-        text = "\n".join([f"qbot couldn't do that: {escape(task.failure or '')}", *footer_text])
+        text = "\n".join([f"qbot couldn't do that: {escape(task.failure or '')}", *did])
         return text, [rich_text(text)]
-    text = "\n".join([f"*qbot:* {escape(task.answer or '')}", *footer_text])
+    said = task.answer if task.answer and task.answer.strip() else NO_ANSWER
+    text = "\n".join([escape(said), *did])
     if task.plain:
         # qbot's own words, which may quote someone's mail subject: plain text, never Markdown.
-        plain = _plain_sections(f"qbot: {task.answer or ''}")
-        if footer:
-            plain.append(rich_text("\n".join(footer_text)))
+        plain = _plain_sections(said)
+        if did:
+            plain.append(rich_text("\n".join(did)))
         return text, plain
-    blocks = rich_text_blocks(task.answer or "", "markdown")
-    name = f"{RLM}qbot:" if right_to_left(task.answer or "") else "qbot:"
-    label: dict[str, Any] = {"type": "text", "text": f"{name} ", "style": {"bold": True}}
-    first = blocks[0]
-    opening = first["elements"] if first["type"] == "rich_text" else None
-    if opening is not None and opening[0]["type"] == "rich_text_section":
-        opening[0] = {**opening[0], "elements": [label, *opening[0]["elements"]]}
-    else:
-        heading = {"type": "rich_text_section", "elements": [{**label, "text": name}]}
-        if opening is not None:
-            opening.insert(0, heading)
-        else:
-            blocks.insert(0, {"type": "rich_text", "elements": [heading]})
-    if footer:
-        italic = rich_text_elements("\n".join(footer_text))
+    blocks = rich_text_blocks(said, "markdown")
+    if did:
+        italic = rich_text_elements("\n".join(did))
         if blocks[-1]["type"] == "rich_text":
             blocks[-1]["elements"].extend(italic)
         else:
@@ -200,16 +201,19 @@ def answer(task: TaskView) -> Rendered:
 
 def proposal(view: ProposalView, origin: str) -> Rendered:
     """A Proposal as its own message: what would happen, in plain text, with its kind's Approve
-    word (and its second button's) and Reject while it waits, and how it was decided after. An
+    word (and its second button's) and Reject while it waits, and one line saying how it was
+    decided after: the web Inbox keeps it whole. A connection's read has Always allow too. An
     editable field's text shows under the detail as it is: Edit… opens the Proposal's page in
     the web Inbox at `origin` (`Settings.origin`), where it is edited."""
     heading = f"{view.kindLabel}: {view.title}"
+    if view.status != "waiting":
+        return _decided(view.outcome(), heading)
     sections = _plain_sections(view.detail, exact=True)
     edit_text = view.edit_text()
     if view.edit is not None and edit_text is not None:
         sections += _plain_sections(f"{view.edit.label}:\n{edit_text}")
     blocks = [_plain(_cut(heading, SECTION_LENGTH)), *sections[:PROPOSAL_SECTIONS]]
-    if view.status == "waiting" and len(sections) > PROPOSAL_SECTIONS:
+    if len(sections) > PROPOSAL_SECTIONS:
         # Too long to show whole: no button approves what the Owner couldn't read here.
         blocks = [
             *blocks[:PROPOSAL_SECTIONS],
@@ -221,19 +225,38 @@ def proposal(view: ProposalView, origin: str) -> Rendered:
             },
         ]
         return f"Waiting for your approval in qbot's Inbox: {escape(heading)}", blocks
-    if view.status == "waiting":
-        text = f"Waiting for your approval: {escape(heading)}"
-        buttons = [_button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary")]
-        if view.secondLabel is not None:
-            buttons.append(_button(PROPOSAL_SECOND, view.secondLabel, view.id))
-        if view.edit is not None:
-            buttons.append(_link(EDIT_BUTTON, view.id, f"{origin}{inbox_path(view.id)}"))
-        buttons.append(_button(PROPOSAL_REJECT, "Reject", view.id))
-        blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
-        return text, blocks
-    outcome = view.outcome()
-    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*{outcome}*"}]})
-    return f"{outcome}: {escape(heading)}", blocks
+    buttons = [_button(PROPOSAL_APPROVE, view.approveLabel, view.id, "primary")]
+    if view.secondLabel is not None:
+        buttons.append(_button(PROPOSAL_SECOND, view.secondLabel, view.id))
+    if view.mayAlways:
+        always = _button(PROPOSAL_ALWAYS, ALWAYS_BUTTON, view.id)
+        buttons.append(always | {"confirm": _confirm(ALWAYS_BUTTON, ALWAYS_MEANS)})
+    if view.edit is not None:
+        buttons.append(_link(EDIT_BUTTON, view.id, f"{origin}{inbox_path(view.id)}"))
+    buttons.append(_button(PROPOSAL_REJECT, "Reject", view.id))
+    blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
+    return f"Waiting for your approval: {escape(heading)}", blocks
+
+
+def _confirm(label: str, means: str) -> dict[str, Any]:
+    """Slack's "are you sure" before a button's click is sent."""
+
+    def plain(text: str) -> dict[str, Any]:
+        return {"type": "plain_text", "text": text, "emoji": False}
+
+    return {
+        "title": plain(f"{label}?"),
+        "text": plain(means),
+        "confirm": plain(label),
+        "deny": plain("Cancel"),
+    }
+
+
+def _decided(outcome: str, heading: str) -> Rendered:
+    """What is left of a Proposal once it is decided: one line, in plain text."""
+    line = _cut(f"{outcome} · {heading}", SECTION_LENGTH)
+    element = {"type": "plain_text", "text": line, "emoji": False}
+    return f"{outcome}: {escape(heading)}", [{"type": "context", "elements": [element]}]
 
 
 def decision_refused(error: str) -> str:
@@ -242,8 +265,15 @@ def decision_refused(error: str) -> str:
 
 def question(view: ProposalView, *, in_thread: bool) -> Rendered:
     """A Question as its own message: a button for each suggested answer and Skip while it waits,
-    and the Owner's answer after. `in_thread`: a reply in its thread answers it."""
+    and only the question with the Owner's answer after. `in_thread`: a reply in its thread
+    answers it."""
     heading = f"{view.kindLabel}: {view.title}"
+    if view.status != "waiting":
+        outcome = view.outcome()
+        if view.question is not None and view.question.answer is not None:
+            outcome = f"{outcome}: {view.question.answer}"
+        said = _plain(_reading(_cut(outcome, SECTION_LENGTH)))
+        return escape(f"{outcome}\n{heading}"), [_plain(_cut(heading, SECTION_LENGTH)), said]
     # What an MCP server asks to confirm: only its buttons answer it, and it's shown exactly. Its
     # detail is short enough to always fit (`qbot.mcp.confirming`, and the call's own limit).
     decision = view.question is not None and view.question.choicesOnly
@@ -251,22 +281,16 @@ def question(view: ProposalView, *, in_thread: bool) -> Rendered:
     if decision and len(sections) > PROPOSAL_SECTIONS:
         sections = [*sections[:PROPOSAL_SECTIONS], _plain(TOO_LONG_HERE)]
     blocks = [_plain(_cut(heading, SECTION_LENGTH)), *sections]
-    if view.status == "waiting":
-        choices = [] if view.question is None else view.question.choices
-        buttons = [
-            _button(action_id, choice, view.id)
-            for action_id, choice in zip(QUESTION_ANSWERS, choices, strict=False)
-        ]
-        buttons.append(_button(PROPOSAL_REJECT, "Reject" if decision else SKIP, view.id))
-        if not decision:
-            blocks.append(_plain(ANSWER_HERE if in_thread else ANSWER_IN_INBOX))
-        blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
-        return f"qbot asks: {escape(view.title)}", blocks
-    outcome = view.outcome()
-    if view.question is not None and view.question.answer is not None:
-        outcome = f"{outcome}: {view.question.answer}"
-    blocks.append(_plain(_reading(_cut(outcome, SECTION_LENGTH))))
-    return escape(f"{outcome}\n{heading}"), blocks
+    choices = [] if view.question is None else view.question.choices
+    buttons = [
+        _button(action_id, choice, view.id)
+        for action_id, choice in zip(QUESTION_ANSWERS, choices, strict=False)
+    ]
+    buttons.append(_button(PROPOSAL_REJECT, "Reject" if decision else SKIP, view.id))
+    if not decision:
+        blocks.append(_plain(ANSWER_HERE if in_thread else ANSWER_IN_INBOX))
+    blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
+    return f"qbot asks: {escape(view.title)}", blocks
 
 
 # --- A Skill offer ---
@@ -293,8 +317,38 @@ def offer(view: OfferView) -> Rendered:
 # --- To-dos ---
 
 
+TODO_CHOICES: tuple[tuple[str, Change], ...] = (
+    ("Done", "done"),
+    ("Tomorrow", "snooze-tomorrow"),
+    ("Next week", "snooze-next-week"),
+)
+
+
+def _todo_menu(todo_id: str) -> dict[str, Any]:
+    """The "…" menu beside a to-do."""
+    return {
+        "type": "overflow",
+        "action_id": TODO_MENU,
+        "options": [
+            {
+                "text": {"type": "plain_text", "text": label, "emoji": False},
+                "value": f"{change}:{todo_id}",
+            }
+            for label, change in TODO_CHOICES
+        ],
+    }
+
+
+def parse_todo_value(value: str) -> tuple[Change, str] | None:
+    """What was picked in a to-do's menu, and the to-do's id."""
+    picked, _, todo_id = value.partition(":")
+    change: Change | None = next((c for _, c in TODO_CHOICES if c == picked), None)
+    return None if change is None or not todo_id or len(value) > 200 else (change, todo_id)
+
+
 def todos(open_: list[TodoView]) -> Rendered:
-    """`todos`: the open ones, overdue first, each with Done, Tomorrow and Next week."""
+    """`todos`: the open ones, overdue first, one line each, with a menu of Done, Tomorrow and
+    Next week."""
     if not open_:
         return escape(NONE_OPEN), [_plain(NONE_OPEN)]
     heading = f"*To-dos* ({len(open_)} open)"
@@ -302,27 +356,8 @@ def todos(open_: list[TodoView]) -> Rendered:
     more = [f"…and {len(open_) - LISTED} more on the To-dos page."] if len(open_) > LISTED else []
     blocks: list[Block] = [{"type": "section", "text": {"type": "mrkdwn", "text": heading}}]
     for todo in listed:
-        blocks.append(
-            {
-                "type": "section",
-                "block_id": f"todo-text:{todo.id}",
-                "text": {
-                    "type": "plain_text",
-                    "text": _reading(_cut(todo_line(todo), SECTION_LENGTH)),
-                },
-            }
-        )
-        blocks.append(
-            {
-                "type": "actions",
-                "block_id": f"todo:{todo.id}",
-                "elements": [
-                    _button(TODO_DONE, "Done", todo.id),
-                    _button(TODO_TOMORROW, "Tomorrow", todo.id),
-                    _button(TODO_NEXT_WEEK, "Next week", todo.id),
-                ],
-            }
-        )
+        line = _plain(_reading(_cut(todo_line(todo), SECTION_LENGTH)))
+        blocks.append({**line, "block_id": f"todo:{todo.id}", "accessory": _todo_menu(todo.id)})
     blocks.extend({"type": "context", "elements": [{"type": "mrkdwn", "text": m}]} for m in more)
     text = "\n".join([heading, *(f"• {escape(todo_line(t))}" for t in listed), *more])
     return text, blocks

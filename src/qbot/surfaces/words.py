@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 from qbot.tasks.service import TaskCost, TaskView
 
 WORKING = "Asked qbot. It's working on it."
-"""The message a Task asked on a Surface posts at once, then edits as it works."""
+"""The message a Task asked on a Surface posts at once, then edits as it works. Slack deletes it
+once the answer is there."""
 
 STATUS_EDIT_EVERY = timedelta(seconds=10)
 """The least time between two edits of that message."""
@@ -38,9 +39,15 @@ def _worked(task: TaskView, now: datetime) -> str:
     return duration_text((ended - started).total_seconds())
 
 
+def working_on(task: TaskView) -> str:
+    """What Slack's own status says after qbot's name: "is working: Searching your Notes"."""
+    latest = f": {task.steps[-1].text}" if task.steps else " on it…"
+    return f"is working{latest}"
+
+
 def status_line(task: TaskView, now: datetime) -> str:
     """The Task's status in one line: "Working (1m 20s): Searching your Notes · 1 of 2 done",
-    "Waiting (12s)", "Waiting for your approval in the Inbox", "Waiting for your answer", "Done in
+    "Waiting (12s)", "Waiting for your approval", "Waiting for your answer", "Done in
     2m 05s", "Failed after 7s"."""
     if task.status == "done":
         return f"Done in {_worked(task, now)}"
@@ -51,7 +58,7 @@ def status_line(task: TaskView, now: datetime) -> str:
     if task.status == "waiting":
         if task.question is not None:
             return WAITING_FOR_ANSWER
-        return "Waiting for your approval in the Inbox"
+        return "Waiting for your approval"
     latest = f": {task.steps[-1].text}" if task.steps else ""
     done = sum(1 for item in task.plan if item.status == "completed")
     plan = f" · {done} of {len(task.plan)} done" if task.plan else ""
@@ -82,13 +89,6 @@ def cost_line(task: TaskView) -> str | None:
         return task.model
     spent = "free" if task.cost.usd == 0 else usd(task.cost.usd)
     return f"{task.model} · {spent} · {_tokens(task.cost)}"
-
-
-def footer_lines(task: TaskView) -> list[str]:
-    """The app's lines under an answer: what qbot did ("Added 1 to-do."), then what it ran on and
-    cost. Made from the Task, never picked out of the answer's text."""
-    cost = cost_line(task)
-    return [*task.lines, *([cost] if cost is not None else [])]
 
 
 # --- What the Owner sends ---

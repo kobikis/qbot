@@ -319,6 +319,8 @@ class TestMakingAWatchInChat:
             "question": None,
             "secondLabel": None,
             "choice": None,
+            "mayAlways": False,
+            "always": False,
             "edit": None,
             "title": "Watch #1: Invoices from Dana",
             "detail": (

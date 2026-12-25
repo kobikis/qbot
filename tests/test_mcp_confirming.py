@@ -138,6 +138,14 @@ def make(settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Calla
 def test_the_owner_sees_the_servers_question_and_the_call(make: Callable[..., App]) -> None:
     app = make()
     app.ask()
+    first = app.waiting()
+    assert (first["kindLabel"], first["approveLabel"], first["title"], first["mayAlways"]) == (
+        "Email",
+        "Send",
+        "Send this email to dana@x.com?",
+        False,
+    )
+    assert first["detail"] == "To: dana@x.com\nSubject: Lunch\nThrough: gmail\n\nNoon?"
 
     task = app.decide()  # qbot's own approval of the call.
 
@@ -147,7 +155,10 @@ def test_the_owner_sees_the_servers_question_and_the_call(make: Callable[..., Ap
     assert (asked["kind"], asked["kindLabel"]) == ("mcp_confirmation", "Confirmation")
     assert asked["title"] == "gmail asks you to confirm send_message"
     assert ASKS in asked["detail"]
-    assert json.dumps(MAIL, indent=2, sort_keys=True) in asked["detail"]
+    assert asked["detail"].endswith(
+        "The call, exactly as it will be made:\n"
+        "To: dana@x.com\nSubject: Lunch\nThrough: gmail\n\nNoon?"
+    )
     assert asked["question"] == {
         "choices": CHOICES,
         "maxLength": 60,
