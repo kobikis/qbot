@@ -117,8 +117,8 @@ def _content_text(content: list[Any]) -> str:
 
 # The server says the sign-in is good but doesn't cover this call (RFC 6750, section 3.1).
 NEEDS_MORE_ACCESS = (
-    "The MCP server says this needs more access than qbot's sign-in gives. In Settings → "
-    "Connections, sign in again with full access to allow it."
+    "The MCP server says this needs more access than qbot's sign-in gives. To allow it, sign in "
+    "again with full access in Settings → Connections, or give qbot a token that may do it."
 )
 
 

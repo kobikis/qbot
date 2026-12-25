@@ -15,9 +15,20 @@ from typing import Literal
 type Access = Literal["read-only", "full"]
 
 # Who the Owner is, and staying signed in (a refresh token): asked for with either choice.
-SIGN_IN_SCOPES = frozenset({"openid", "email", "profile", "offline_access"})
-_READ = frozenset({"read", "readonly"})
 _GOOGLE = "https://www.googleapis.com/auth/"
+SIGN_IN_SCOPES = frozenset(
+    {
+        "openid",
+        "email",
+        "profile",
+        "offline_access",
+        # What Google calls `email` and `profile` when it says what it granted.
+        _GOOGLE + "userinfo.email",
+        _GOOGLE + "userinfo.profile",
+    }
+)
+_READ = frozenset({"read", "readonly"})
+_MORE = ("write", "delete", "admin", "manage", "modify", "send")
 # Scopes that only read, though their names don't say so by the rule below. From the scopes each
 # server published on 2026-12-25 and its vendor's own list of what they allow:
 # developers.google.com/workspace/calendar/api/auth, docs.slack.dev/reference/scopes and
@@ -43,11 +54,13 @@ KNOWN_READS = frozenset(
 
 def reads_only(scope: str) -> bool:
     """Whether `scope` plainly only reads: `read` or `readonly` is its first part or its last
-    (`read:jira-work`, `files:read`, `…/auth/gmail.readonly`), and it says nothing of writing."""
+    (`read:jira-work`, `files:read`, `…/auth/gmail.readonly`), and it names
+    nothing that changes things."""
     if scope in KNOWN_READS:
         return True
-    parts = re.split(r"[:./]", scope.lower())
-    return "write" not in scope.lower() and (parts[0] in _READ or parts[-1] in _READ)
+    name = scope.lower()
+    parts = re.split(r"[:./]", name)
+    return (parts[0] in _READ or parts[-1] in _READ) and not any(word in name for word in _MORE)
 
 
 def beyond_reading(scopes: tuple[str, ...]) -> bool:
@@ -72,7 +85,10 @@ def choice(offered: tuple[str, ...]) -> Choice:
 
 def access_given(chosen: Access, *, asked: tuple[str, ...], granted: tuple[str, ...]) -> Access:
     """What a sign-in came to. Full access that came back with nothing beyond reading (the Owner
-    unticked the rest at the consent page) is read-only: signing in again can give more."""
-    if beyond_reading(asked) and not beyond_reading(granted):
+    unticked the rest at the consent page) is read-only: signing in again can give more. Not where
+    the server offers no such choice, or names nothing that reads: the tools would wait for a
+    sign-in that never gives more."""
+    offered = choice(asked).read_only is not None
+    if offered and any(reads_only(s) for s in granted) and not beyond_reading(granted):
         return "read-only"
     return chosen

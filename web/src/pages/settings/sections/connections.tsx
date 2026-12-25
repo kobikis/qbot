@@ -251,7 +251,7 @@ function ConnectionCard({
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
   // Choosing what the sign-in may do, before the browser goes to the server's consent page.
-  const [choosing, setChoosing] = useState<{ choice: SignInChoice; access: Access; tool?: string }>();
+  const [choosing, setChoosing] = useState<{ choice: SignInChoice; access: Access; tool?: string; asked: number }>();
   const titleId = useId();
   const bodyId = useId();
   const toolsId = useId();
@@ -288,7 +288,7 @@ function ConnectionCard({
   async function connect(access: Access, tool?: string) {
     const choice = await api<SignInChoice>(path(connection.name, "/sign-in"));
     if (choice.readOnly === null) await goSignIn("full");
-    else setChoosing({ choice, access, ...(tool !== undefined && { tool }) });
+    else setChoosing({ choice, access, asked: Date.now(), ...(tool !== undefined && { tool }) });
   }
 
   async function remove() {
@@ -366,6 +366,7 @@ function ConnectionCard({
         </div>
         {choosing !== undefined && (
           <ChooseAccess
+            key={choosing.asked}
             connection={connection.name}
             tool={choosing.tool}
             choice={choosing.choice}
@@ -495,14 +496,14 @@ function ChooseAccess({
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   // Asked from a tool far down the list, the choice would open out of sight.
-  useEffect(() => panel.current?.focus(), [tool]);
+  useEffect(() => panel.current?.focus(), []);
   const scopes = access === "read-only" ? (choice.readOnly ?? []) : choice.full;
   return (
     <div ref={panel} tabIndex={-1} role="group" aria-labelledby={id} className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2.5 outline-none">
       <span id={id} className="text-sm font-medium">
         What may qbot do on {connection}?
       </span>
-      {tool !== undefined && <p className="m-0 text-sm">{tool} needs more than read-only access. Sign in again with full access, then set it.</p>}
+      {tool !== undefined && <p className="m-0 text-sm">{tool} needs more than read-only access. Sign in again with full access, then set it. If it only reads, choose &quot;Treat it as a read&quot; on it instead.</p>}
       <SegmentedControl
         labelledBy={id}
         value={access}
@@ -673,7 +674,7 @@ function ToolRow({
       </div>
       {tool.description !== "" && <p className="m-0 text-sm break-words whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
       {tool.review === "gone" && <p className="m-0 text-xs text-muted-foreground">The server no longer lists it. Forget it, or Check again later.</p>}
-      {tool.needsMore && tool.review !== "gone" && <p className="m-0 text-xs text-muted-foreground">Off while the sign-in is read-only. Turning it on asks you to sign in again.</p>}
+      {tool.needsMore && tool.review !== "gone" && <p className="m-0 text-xs text-muted-foreground">Off while the sign-in is read-only. Turning it on asks you to sign in again; if it only reads, treat it as a read.</p>}
       {tool.unusable !== null && <p className="m-0 text-xs text-failed">{tool.unusable}</p>}
       {warning !== undefined && (
         <div role="alertdialog" aria-label={`Switch ${tool.name} On?`} className="flex flex-col gap-2 rounded-lg border border-failed/40 px-3 py-2.5">

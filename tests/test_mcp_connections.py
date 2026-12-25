@@ -265,7 +265,15 @@ GOOGLE = "https://www.googleapis.com/auth/"
         ),
         # Names that only look like a read, or that qbot can't tell, are never called one.
         pytest.param(
-            ["files:read", "files:read_write", "mail.read.send", "readers", "Files.ReadWrite.All"],
+            [
+                "files:read",
+                "files:read_write",
+                "mail.read.send",
+                "readers",
+                "Files.ReadWrite.All",
+                "read:delete",
+                "admin:read",
+            ],
             ["files:read"],
             id="unclear",
         ),
@@ -405,6 +413,31 @@ def test_full_access_the_owner_cut_down_to_reads_counts_as_read_only(setup: Setu
 
     assert setup.connection()["access"] == "read-only"
     assert setup.tool("create_task")["needsMore"] is True
+
+
+@pytest.mark.parametrize("granted", [[], ["offline_access"]])
+def test_a_server_with_no_read_only_choice_never_ends_up_read_only(
+    setup: Setup, granted: list[str]
+) -> None:
+    """Signing in again couldn't give more, so nothing may wait for it."""
+    setup.fake.scopes = ["default"]
+    setup.fake.grants = granted
+    setup.add()
+
+    setup.connect(access="full")
+
+    assert setup.connection()["access"] == "full"
+    assert setup.tool("create_task")["switch"] == "ask"
+
+
+def test_googles_long_name_for_the_owners_email_isnt_more_than_reading(setup: Setup) -> None:
+    setup.fake.scopes = ["email", "tasks:read", "tasks:write"]
+    setup.fake.grants = [GOOGLE + "userinfo.email", "tasks:read"]
+    setup.add()
+
+    setup.connect(access="read-only")
+
+    assert setup.connection()["grantedMore"] is False
 
 
 def test_a_server_that_doesnt_say_what_it_granted_granted_what_was_asked(setup: Setup) -> None:
@@ -841,7 +874,7 @@ def test_a_refused_refresh_signs_the_connection_out(connected: Setup) -> None:
     connected.fake.revoke_access()
     connected.fake.revoke_refresh()
     # A fresh app process: no access token held.
-    connected.app.state.mcp._access.clear()  # pyright: ignore[reportPrivateUsage]
+    connected.app.state.mcp._access_tokens.clear()  # pyright: ignore[reportPrivateUsage]
 
     checked = connected.client.post("/api/mcp/tasks/check").json()
 

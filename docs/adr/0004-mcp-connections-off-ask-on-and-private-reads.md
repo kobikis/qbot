@@ -196,7 +196,7 @@ Owner now chooses before going to the consent page, with the exact scopes shown:
 
 - **Which scopes only read.** Neither OAuth nor MCP says, and servers name them their own way. A
   scope is read-only only when its name says so plainly (`read` or `readonly` first or last, and
-  nothing of writing) or it is in a short list checked against its vendor's docs. Everything else
+  nothing that changes things) or it is in a short list checked against its vendor's docs. Everything else
   counts as more: guessing wrong that way costs a sign-in, the other way hands over more than the
   Owner chose. Where nothing reads only, or there is nothing more than reading, there is no choice
   and Connect asks for everything as before (Notion offers one scope, `default`).
@@ -206,7 +206,8 @@ Owner now chooses before going to the consent page, with the exact scopes shown:
   since many servers mark none, and the server has the last word: when it says a call needs a
   scope the sign-in lacks, the card asks for a new sign-in.
 - **What was granted is shown**, as the server said it, not as qbot asked. The two can differ: the
-  Owner may untick some at the consent page, and Slack adds each sign-in's scopes to the earlier
+  Owner may untick some at the consent page (a full sign-in cut down to reads counts as
+  read-only), and Slack adds each sign-in's scopes to the earlier
   ones. If a server grants more than a read-only choice, the card says so, and those tools stay Off.
 - **Dynamic registration** still names every scope, as the most this client may ever ask for;
   the token holds only what the Owner's sign-in asked.

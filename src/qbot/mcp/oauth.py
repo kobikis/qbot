@@ -35,7 +35,6 @@ type ClientAuth = Literal["none", "client_secret_basic", "client_secret_post"]
 CLIENT_NAME = "qbot"
 MAX_ANSWER = 256_000
 SCOPE_LIMIT = 300
-MAX_SCOPES = 200
 GOOGLE_ISSUER = "https://accounts.google.com"
 # A value the Keychain keeps: one line of printable ASCII, no space at either end.
 _KEEPABLE_LIMIT = 8192
@@ -441,7 +440,7 @@ def _granted(answer: dict[str, Any]) -> tuple[str, ...] | None:
         return None
     # Separated by spaces, as OAuth has it, or by commas, as Slack does.
     found = [s for s in said.replace(",", " ").split() if _is_scope(s)]
-    return tuple(dict.fromkeys(found))[:MAX_SCOPES]
+    return tuple(dict.fromkeys(found)) or None
 
 
 async def redeem(

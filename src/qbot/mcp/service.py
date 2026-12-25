@@ -113,7 +113,7 @@ NO_READ_ONLY = (
 )
 NEEDS_FULL_ACCESS = (
     "{tool} needs more than the read-only access qbot has to {name}. Sign in to {name} again with "
-    "full access, then set it."
+    "full access, then set it. If it only reads, treat it as a read instead."
 )
 TOKEN_LIMIT = 4096
 CLIENT_LIMIT = 1024
@@ -394,7 +394,7 @@ class _Attempt:
 
 
 @dataclass
-class _Access:
+class _AccessToken:
     refresh_token: str
     token: str
     expires_at: float
@@ -431,7 +431,7 @@ class McpConnections:
         self._tools: list[GatewayTool[Any]] = []
         self._connections: dict[str, store.Connection] = {}
         self._attempts: dict[str, _Attempt] = {}
-        self._access: dict[str, _Access] = {}
+        self._access_tokens: dict[str, _AccessToken] = {}
         self._refreshing: dict[tuple[int, str], asyncio.Lock] = {}
         # The tools that hung in each Task, for the latest Tasks (`_hung`).
         self._timed_out: dict[str, set[tuple[str, str]]] = {}
@@ -563,7 +563,7 @@ class McpConnections:
                     f"qbot couldn't delete the connection's secrets from the Keychain: {error}",
                     502,
                 ) from None
-        self._access.pop(name, None)
+        self._access_tokens.pop(name, None)
 
     # --- Views ---
 
@@ -935,7 +935,7 @@ class McpConnections:
             return await failed("failed", str(problem))
         await self._keep(name, "oauth-grant", grant.to_text())
         await self._keep(name, "oauth-refresh", redeemed.refresh_token)
-        self._access.pop(name, None)
+        self._access_tokens.pop(name, None)
         now = timestamp(self.clock())
         granted = attempt.scopes if redeemed.granted is None else redeemed.granted
         access = access_given(attempt.access, asked=attempt.scopes, granted=granted)
@@ -978,7 +978,7 @@ class McpConnections:
         key = (id(asyncio.get_running_loop()), name)
         lock = self._refreshing.setdefault(key, asyncio.Lock())
         async with lock:
-            held = self._access.get(name)
+            held = self._access_tokens.get(name)
             if (
                 not fresh
                 and held is not None
@@ -1004,7 +1004,7 @@ class McpConnections:
             if access.rotated is not None:
                 refresh_token = access.rotated
                 await self._keep(name, "oauth-refresh", access.rotated)
-            self._access[name] = _Access(
+            self._access_tokens[name] = _AccessToken(
                 refresh_token=refresh_token,
                 token=access.token,
                 expires_at=time.monotonic() + access.expires_in,
@@ -1028,7 +1028,7 @@ class McpConnections:
                     and connection.sign_in == "oauth"
                     and not fresh
                 ):
-                    self._access.pop(connection.name, None)
+                    self._access_tokens.pop(connection.name, None)
                     continue
                 if failure.offers_oauth and connection.sign_in == "none":
                     raise McpFailure("server-refused", NEEDS_OAUTH) from None
