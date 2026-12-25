@@ -16,7 +16,7 @@ from qbot.settings import Settings
 from support.clients import FakeClock
 from support.fakes import MemorySecretStore
 
-MODEL = ModelChoice(provider="anthropic", name="claude-sonnet-5-5")
+MODEL = ModelChoice(provider="anthropic", name="claude-sonnet-5-6")
 
 
 def make_gateway(

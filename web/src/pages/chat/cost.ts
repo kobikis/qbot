@@ -1,7 +1,7 @@
 import type { Task, TaskCost } from "./tasks";
 
 /**
- * What a Task ran on and what it cost, in one line under its answer: "Sonnet 5.5 · $0.06 · 25.0k
+ * What a Task ran on and what it cost, in one line under its answer: "Sonnet 5.6 · $0.06 · 25.0k
  * tokens", "qwen3:8b on Ollama · free · 300 tokens". The cost is the gateway's estimate from the
  * tokens Claude reported (software-factory's usd and tokenCount).
  */

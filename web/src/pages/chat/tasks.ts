@@ -46,7 +46,7 @@ export interface Task {
   readonly stepCount: number;
   readonly plan: readonly PlanItem[];
   readonly lines: readonly string[];
-  /** What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), once it started. */
+  /** What it ran on ("Sonnet 5.6", "qwen3:8b on Ollama"), once it started. */
   readonly model?: string | null;
   /** What its model calls cost, once it ended; null if nothing was counted. */
   readonly cost?: TaskCost | null;

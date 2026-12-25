@@ -60,7 +60,7 @@ class TestOneMessageWhole:
         task = _task(
             answer="a" * 6000,
             lines=["Added 2 to-dos."],
-            model="Sonnet 5.5",
+            model="Sonnet 5.6",
             cost={
                 "usd": 0.01,
                 "inputTokens": 1000,
@@ -74,12 +74,12 @@ class TestOneMessageWhole:
 
         assert len(text) <= MAX_MESSAGE_LENGTH
         assert text.startswith("aaa")
-        assert f"a{words.CUT}\n\nAdded 2 to-dos.\n\nSonnet 5.5 · $0.01 · 1.2k tokens" in text
-        assert text.endswith("Sonnet 5.5 · $0.01 · 1.2k tokens")
+        assert f"a{words.CUT}\n\nAdded 2 to-dos.\n\nSonnet 5.6 · $0.01 · 1.2k tokens" in text
+        assert text.endswith("Sonnet 5.6 · $0.01 · 1.2k tokens")
         assert words.CUT not in words.task_ended(_task(answer="Short."))
 
     def test_a_failure_says_so_with_no_cost(self) -> None:
-        task = _task(status="failed", answer=None, failure="It broke.", model="Sonnet 5.5")
+        task = _task(status="failed", answer=None, failure="It broke.", model="Sonnet 5.6")
 
         assert words.task_ended(task) == "qbot couldn't do that: It broke."
 

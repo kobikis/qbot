@@ -17,7 +17,7 @@ LOS_ANGELES = ZoneInfo("America/Los_Angeles")
     ("text", "model", "rest"),
     [
         ("haiku: what's the time in Lisbon?", "claude-haiku-5-5", "what's the time in Lisbon?"),
-        ("Sonnet:plan my week", "claude-sonnet-5-5", "plan my week"),
+        ("Sonnet:plan my week", "claude-sonnet-5-6", "plan my week"),
         ("  OPUS:  write the essay\nwith care", "claude-opus-5-5", "write the essay\nwith care"),
     ],
 )

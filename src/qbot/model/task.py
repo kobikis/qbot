@@ -23,7 +23,7 @@ from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, AnthropicUpstream
 from qbot.gateway.usage import Usage
 from qbot.model import monthly, routing
 from qbot.model import settings as stored
-from qbot.model.catalog import claude_label, ollama_base, ollama_model_problem
+from qbot.model.catalog import FULL_EFFORT, claude_label, ollama_base, ollama_model_problem
 from qbot.model.ollama import Ollama, OllamaUnreachable
 from qbot.secret_store import SecretError, SecretStore
 from qbot.time_zone import owner_zone
@@ -38,7 +38,7 @@ class ModelUnavailable(Exception):
 @dataclass(frozen=True)
 class TaskModel:
     choice: ModelChoice
-    # What the Owner sees under the answer: "Sonnet 5.5", "qwen3:8b on Ollama".
+    # What the Owner sees under the answer: "Sonnet 5.6", "qwen3:8b on Ollama".
     label: str
     budget_usd: float | None = None
     ollama_base: str | None = None
@@ -97,18 +97,19 @@ class TaskModels:
                 monthly.limit_reached(spent, current.monthly_limit_usd, now, zone)
             )
         question: Usage | None = None
-        effort = None
+        everyday = False
         if named is not None:
             name = named
         elif origin != "owner":
             name = current.routine_model
         elif current.harder_model == current.routine_model:
             # Either answer would name this model: the Owner isn't kept waiting for one.
-            name, effort = current.routine_model, routing.EVERYDAY_EFFORT
+            name, everyday = current.routine_model, True
         else:
             harder, question = await self._harder(text, current.routine_model)
             name = current.harder_model if harder else current.routine_model
-            effort = None if harder else routing.EVERYDAY_EFFORT
+            everyday = not harder
+        effort = routing.EVERYDAY_EFFORT if everyday else FULL_EFFORT.get(name)
         return ChosenModel(
             TaskModel(
                 choice=ModelChoice(provider="anthropic", name=name, effort=effort),

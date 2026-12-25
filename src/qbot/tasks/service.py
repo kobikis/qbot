@@ -154,7 +154,7 @@ class TaskView(BaseModel):
     stepCount: int
     plan: list[PlanStep]
     lines: list[str]
-    # What it ran on ("Sonnet 5.5", "qwen3:8b on Ollama"), and what it cost, once it ended.
+    # What it ran on ("Sonnet 5.6", "qwen3:8b on Ollama"), and what it cost, once it ended.
     model: str | None
     cost: TaskCost | None
     # qbot wrote the answer itself, with no model (a Watch's notice): plain text, not Markdown.

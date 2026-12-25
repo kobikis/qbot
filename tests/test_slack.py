@@ -322,7 +322,7 @@ class TestTasks:
         slack_app.send(dm("prices\n| a | b |\n|---|---|\n| 1 | 2 |", "5.0"))
         answer = slack_app.message("qbot: Answer to prices")
         assert [block["type"] for block in answer.blocks or []] == ["rich_text"] * 3
-        assert answer.words == "qbot: Answer to prices\na  b\n-  -\n1  2\nSonnet 5.5"
+        assert answer.words == "qbot: Answer to prices\na  b\n-  -\n1  2\nSonnet 5.6"
 
     def test_a_message_slack_wont_take_is_skipped_not_retried(self, slack_app: SlackApp) -> None:
         slack_app.claim()
@@ -350,13 +350,13 @@ class TestTasks:
             "rich_text",
         ]
         assert answer.text == (
-            "*qbot:* Answer to prices\n| a | b |\n|---|---|\n| 1 | &lt;2&gt; |\n_Sonnet 5.5_"
+            "*qbot:* Answer to prices\n| a | b |\n|---|---|\n| 1 | &lt;2&gt; |\n_Sonnet 5.6_"
         )
         assert answer.blocks is not None
         assert answer.blocks[-1]["elements"] == [
             {
                 "type": "rich_text_section",
-                "elements": [{"type": "text", "text": "Sonnet 5.5", "style": {"italic": True}}],
+                "elements": [{"type": "text", "text": "Sonnet 5.6", "style": {"italic": True}}],
             }
         ]
 
@@ -615,7 +615,7 @@ class TestProposals:
         assert working.edits[-1] == "Waiting for your approval in the Inbox"
         proposing_app.press(click(proposal, "Approve"))
         answer = proposing_app.message("qbot: Approved: Sent to Dana.")
-        assert answer.words.endswith("Sent 1 message to Dana.\nSonnet 5.5")
+        assert answer.words.endswith("Sent 1 message to Dana.\nSonnet 5.6")
         assert SENT == ["Dana: Running late."]
         assert proposal.buttons() == []
         assert proposal.words.endswith("*Approved*")
