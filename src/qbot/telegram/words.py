@@ -13,7 +13,7 @@ from qbot.lists.items import PlainItem, counts, in_order, item_line
 from qbot.notes.store import Note
 from qbot.skills.proposals import OfferView
 from qbot.surfaces.owners import CODE_MINUTES
-from qbot.surfaces.words import cost_line
+from qbot.surfaces.words import SKIP, cost_line
 from qbot.tasks.service import TaskView
 from qbot.telegram.api import MAX_MESSAGE_LENGTH, Keyboard
 from qbot.todos.chat_commands import LISTED, NONE_OPEN
@@ -38,9 +38,9 @@ OWNER_ONLY_BUTTON = "Only qbot's owner can decide that."
 NOT_OURS = "That button isn't one of qbot's."
 HELP = (
     "Send me a message and qbot works on it; its answer comes here, and so does anything it "
-    "wants your approval for. A reply to one of its answers, or a message within 30 minutes of "
-    "the last one, continues that conversation; /new starts a fresh one. Photos, files and "
-    "video go with the message.\n"
+    "wants your approval for or asks you. A reply to one of its answers, or a message within 30 "
+    "minutes of the last one, continues that conversation; /new starts a fresh one. Photos, files "
+    "and video go with the message.\n"
     '"note …" saves a Note (with the files on the message). "todo …" adds a to-do and '
     '"todos" lists yours, with Done and Snooze buttons. "list groceries: milk, eggs" adds to '
     'a list ("list phones: dana: 054…" keeps a number), "list groceries" shows it with tick '
@@ -118,6 +118,23 @@ TOO_LONG_HERE = (
 
 EDIT_BUTTON = "Edit…"
 
+ANSWER_HERE = "Send me your answer, or /new first to ask something else."
+REPLY_TO_ANSWER = "Reply to this message with your answer."
+
+
+def question(view: ProposalView, *, here: bool) -> tuple[str, Keyboard | None]:
+    """A Question waiting for the Owner's answer: a button for each suggested answer, then Skip.
+    `here`: the next message in this chat answers it; otherwise only a reply to it does."""
+    how = ANSWER_HERE if here else REPLY_TO_ANSWER
+    detail = view.detail.strip()
+    whole = "\n\n".join([f"{view.kindLabel}: {view.title}", *([detail] if detail else []), how])
+    choices = [] if view.question is None else view.question.choices
+    keyboard: Keyboard = [
+        *([(choice, f"qa:{view.id}:{place}")] for place, choice in enumerate(choices)),
+        [(SKIP, f"pr:{view.id}")],
+    ]
+    return ellipsized(whole, MAX_MESSAGE_LENGTH), keyboard
+
 
 def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
     """A Proposal waiting for the Owner, with its buttons (a kind's second approve button
@@ -148,23 +165,32 @@ def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
 def proposal_decided(view: ProposalView) -> str:
     head = f"{view.kindLabel}: {view.title}"
     outcome = view.outcome()
+    if view.question is not None and view.question.answer is not None:
+        return ellipsized(f"{head}\n{outcome}: {view.question.answer}", MAX_MESSAGE_LENGTH)
     return f"{head}\n{outcome}." if outcome else head
 
 
 @dataclass(frozen=True)
 class ProposalPress:
-    """A Proposal button: approve (with which button) or reject, and the Proposal's id."""
+    """A Proposal button: approve (with which button) or reject, and the Proposal's id. `answer`:
+    the place of the suggested answer pressed, for a Question."""
 
     approve: bool
     choice: Choice
     proposal_id: str
+    answer: int | None = None
 
 
 _PROPOSAL_DATA = re.compile(r"p([ars]):([0-9a-f]{32})")
+_ANSWER_DATA = re.compile(r"qa:([0-9a-f]{32}):([0-9])")
 _EDIT_DATA = re.compile(r"pe:([0-9a-f]{32})")
 
 
 def proposal_press(data: str) -> ProposalPress | None:
+    if (picked := _ANSWER_DATA.fullmatch(data)) is not None:
+        return ProposalPress(
+            approve=True, choice="approve", proposal_id=picked[1], answer=int(picked[2])
+        )
     match = _PROPOSAL_DATA.fullmatch(data)
     if match is None:
         return None
@@ -173,6 +199,13 @@ def proposal_press(data: str) -> ProposalPress | None:
         choice="second" if match[1] == "s" else "approve",
         proposal_id=match[2],
     )
+
+
+def pressed(view: ProposalView) -> str:
+    """What the button's press is answered with."""
+    if view.question is not None:
+        return f"{view.outcome()}."
+    return "Approved." if view.status == "approved" else "Rejected."
 
 
 def edit_press(data: str) -> str | None:

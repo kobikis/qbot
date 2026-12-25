@@ -13,6 +13,10 @@ WORKING = "Asked qbot. It's working on it."
 STATUS_EDIT_EVERY = timedelta(seconds=10)
 """The least time between two edits of that message."""
 
+WAITING_FOR_ANSWER = "Waiting for your answer"
+SKIP = "Skip"
+"""A Question's button for carrying on without an answer."""
+
 OWNER_ONLY = "Only qbot's owner can ask qbot."
 """What anyone but the Owner is told, whatever they sent: nothing runs."""
 
@@ -36,8 +40,8 @@ def _worked(task: TaskView, now: datetime) -> str:
 
 def status_line(task: TaskView, now: datetime) -> str:
     """The Task's status in one line: "Working (1m 20s): Searching your Notes · 1 of 2 done",
-    "Waiting (12s)", "Waiting for your approval in the Inbox", "Done in 2m 05s", "Failed after
-    7s"."""
+    "Waiting (12s)", "Waiting for your approval in the Inbox", "Waiting for your answer", "Done in
+    2m 05s", "Failed after 7s"."""
     if task.status == "done":
         return f"Done in {_worked(task, now)}"
     if task.status == "failed":
@@ -45,6 +49,8 @@ def status_line(task: TaskView, now: datetime) -> str:
     if task.status == "queued":
         return f"Waiting ({_worked(task, now)})"
     if task.status == "waiting":
+        if task.question is not None:
+            return WAITING_FOR_ANSWER
         return "Waiting for your approval in the Inbox"
     latest = f": {task.steps[-1].text}" if task.steps else ""
     done = sum(1 for item in task.plan if item.status == "completed")

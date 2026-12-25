@@ -12,7 +12,9 @@ from starlette.concurrency import run_in_threadpool
 
 from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
+from qbot.inbox.store import DecisionRefused
 from qbot.model.catalog import claude_model_problem
+from qbot.questions.answers import answer_message
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 
@@ -55,8 +57,9 @@ class CommandReply(BaseModel):
 async def ask(
     body: Ask, tasks: TasksDep, request: Request, response: Response
 ) -> TaskView | CommandReply:
-    """Answers a chat command itself (200, no Task); otherwise starts a Task, in the named
-    Conversation or a new one, or queues it behind the Conversation's Task at work."""
+    """Answers a chat command itself (200, no Task). In a Conversation whose Task waits on a
+    Question, a message with no files is its answer (200, that Task). Otherwise starts a Task, in
+    the named Conversation or a new one, or queues it behind the Conversation's Task at work."""
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
@@ -73,6 +76,17 @@ async def ask(
     if command is not None:
         response.status_code = 200
         return CommandReply(reply=command.text, open=command.open)
+    if not files:
+        try:
+            answered = await answer_message(
+                state.database, tasks, state.clock, body.conversation, text
+            )
+        except DecisionRefused as refused:
+            raise HTTPException(status_code=400, detail=str(refused)) from None
+        view = None if answered is None else tasks.get(answered.task_id)
+        if view is not None:
+            response.status_code = 200
+            return view
 
     def remember(db: sqlite3.Connection, task_id: str) -> None:
         conversation_id = conversations.of_task(db, task_id)

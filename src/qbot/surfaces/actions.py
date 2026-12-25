@@ -43,14 +43,17 @@ async def decide_proposal(
     *,
     approve: bool,
     choice: Choice = "approve",
+    answer: int | None = None,
 ) -> ProposalView:
     """Approve (with the kind's `approve` or `second` button) or Reject. A chat can't edit a
-    Proposal's text (that's the web Inbox's), so it runs as the agent wrote it."""
+    Proposal's text (that's the web Inbox's), so it runs as the agent wrote it. `answer` answers a
+    Question with the suggested answer at that place."""
 
     def decide() -> ProposalView:
         with database.connect() as db:
+            text = None if answer is None else inbox.suggested(db, proposal_id, answer)
             return inbox.decide(
-                db, proposal_id, approve=approve, now=timestamp(clock()), choice=choice
+                db, proposal_id, approve=approve, now=timestamp(clock()), choice=choice, text=text
             )
 
     try:

@@ -1,4 +1,5 @@
 import type { Chart } from "@/lib/chart";
+import type { Proposal } from "@/pages/inbox/proposals";
 
 /** A Task as the API sends it (qbot.tasks.service.TaskView). Steps and Plan items are what the
  * agent reported, already checked and capped by the app: show them as plain text. */
@@ -6,7 +7,7 @@ import type { Chart } from "@/lib/chart";
 /**
  * "queued": it waits, for qbot's agent while it is down or restarting, or for the Task before it
  * in its Conversation (then its startedAt is when it was sent); `notice` says which.
- * "waiting": paused until the Owner decides its Proposals in the Inbox.
+ * "waiting": paused until the Owner decides its Proposals in the Inbox, or answers its `question`.
  */
 export type TaskStatus = "queued" | "working" | "waiting" | "done" | "failed";
 export type PlanStatus = "pending" | "in_progress" | "completed";
@@ -53,6 +54,8 @@ export interface Task {
   readonly plain?: boolean;
   /** Charts qbot draws under the answer, from the numbers the Task handed over (qbot#84). */
   readonly charts?: readonly Chart[];
+  /** While it waits on a Question (qbot#116): what it asks. The next message here answers it. */
+  readonly question?: Proposal | null;
 }
 
 /** qbot's own answer to a chat command (qbot.chat_commands): no Task was started. */

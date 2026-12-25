@@ -14,6 +14,15 @@ export interface Edit {
   readonly ownerText: string | null;
 }
 
+/** What a Question waits for (qbot.inbox.store.QuestionView): the Owner answers it in words. */
+export interface Question {
+  /** Answers qbot suggested, to tap; the Owner may always write their own. */
+  readonly choices: readonly string[];
+  readonly maxLength: number;
+  /** The Owner's answer; null while it waits, or when they skipped it. */
+  readonly answer: string | null;
+}
+
 /**
  * A Proposal as the API sends it (qbot.inbox.store.ProposalView): one thing qbot would do, waiting
  * for the Owner's Approve or Reject. Its kind, title and detail are the app's words for the call,
@@ -32,6 +41,8 @@ export interface Proposal {
   readonly choice?: Choice | null;
   /** The field the Owner may edit first, for a kind that has one. */
   readonly edit?: Edit | null;
+  /** Set for a Question (qbot#116): the Owner answers or skips it, rather than approving it. */
+  readonly question?: Question | null;
   readonly title: string;
   /** Exactly what would happen. */
   readonly detail: string;
@@ -86,8 +97,9 @@ export function approval(proposal: Proposal, choice: Choice, text: string): { ch
   return proposal.edit == null ? { choice } : { choice, text };
 }
 
-/** How it was decided: "Approved", "Rejected", or "Approved (Save as draft)" for a kind with a second button. */
+/** How it was decided: "Approved", "Rejected", or "Approved (Save as draft)" for a kind with a second button; a Question is "Answered" or "Skipped". */
 export function outcome(proposal: Proposal): string {
+  if (proposal.question != null) return proposal.status === "rejected" ? "Skipped" : "Answered";
   if (proposal.status === "rejected") return "Rejected";
   if (proposal.secondLabel == null) return "Approved";
   return `Approved (${proposal.choice === "second" ? proposal.secondLabel : proposal.approveLabel})`;

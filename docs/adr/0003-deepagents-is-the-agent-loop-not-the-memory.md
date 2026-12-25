@@ -67,3 +67,13 @@ Every tool the agent binds is sent, whole, with every model call. An MCP connect
 - A call to a searchable tool the model hasn't loaded, named from the description with guessed arguments, becomes a `tool_search` for that exact name (qbot#82). Nothing runs and no approval is asked for it, and the model sees the tool's arguments on its next turn.
 - qbot's Subagent has its own search over the same tools.
 - Adding a found tool changes the tool list, so that one call misses the prompt cache. It rewrites only the now-small start of the prompt.
+
+## Amendment (qbot#116): the agent may ask the Owner a question
+
+`interrupt_on` also carries Questions. `ask_owner` is a gateway tool marked for approval whose Proposal kind takes an answer (`ProposalKind.answer_max`), so the pause, the checkpointed wait, the restart and the resume are the ones approvals already have. deepagents' `respond` decision isn't used: the agent still gets only `approve` or `reject`.
+- Answering is approving the call with the Owner's text. The agent resumes with a plain approve and calls the tool, and the gateway hands back the answer (`ToolContext.approved.owner_text`). The tool's input has no field for an answer, so the agent can neither suggest one in the Owner's box nor make one up in its own call.
+- Skip is a reject, with words that tell the model to carry on and say what it assumed.
+- The gateway hands an answer to the Task that asked, for the same question. Unlike an approved call it may be taken again: it changes nothing, and a Task that stopped just after it was answered needs it when it resumes.
+- A message the Owner sends in a Conversation whose Task waits on a Question is its answer, on every Surface (`qbot.questions.answers`), instead of queueing behind the Task. A chat command is still a command, and a message with files is still a new message.
+- At most 3 a Task, within its 5 Proposals. A Schedule's or Watch's run is refused in words: nobody may be there to answer.
+- A hijacked agent could use a question to phish. So a question is plain text, and one asked after the Task or its Conversation read external content says so first, and says not to answer with a password, a code or a card number. An answer never approves anything else.

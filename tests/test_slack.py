@@ -36,6 +36,7 @@ from support.fake_github import FakeGitHub
 from support.fake_slack import BOT_USER, OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
 from support.fakes import MemorySecretStore
 from support.proposing_model import proposing, reply_call
+from support.question_scripts import ASK, question_model
 from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
 from support.skill_model import answers, drafting_model
 
@@ -1147,3 +1148,63 @@ def test_a_hebrew_answer_puts_qbots_name_on_the_right_too() -> None:
     assert opening(task) == ["\u200fqbot: ", "\u200f\u2067הרכבת הבאה ב-18:22.\u2069"]
     english = task.model_copy(update={"answer": "The next train is at 18:22."})
     assert opening(english) == ["qbot: ", "The next train is at 18:22."]
+
+
+@pytest.fixture
+def asking_app(
+    settings: Settings, clock: FakeClock, authenticator: SoftAuthenticator
+) -> Iterator[SlackApp]:
+    with local_client(
+        settings,
+        clock=clock,
+        agent_runner=lambda gateway: InProcessAgentRunner(gateway, question_model()),
+        gateway_tools=rule_tools(),
+    ) as client:
+        register_owner(client, authenticator)
+        made = SlackApp(client, clock)
+        made.claim()
+        yield made
+        client.portal.call(made.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+class TestQuestions:
+    """qbot asks a question mid-Task (qbot#116) in its thread: a button or a reply answers it."""
+
+    HOTEL = f"{ASK} Which hotel? | Sea View | Old Town"
+
+    def test_a_suggested_answers_button_answers_it(self, asking_app: SlackApp) -> None:
+        asking_app.send(dm(self.HOTEL, "5.0"))
+        question = asking_app.message("Question: Which hotel?")
+        assert question.thread_ts == "5.0"
+        assert question.text == "qbot asks: Which hotel?"
+        assert question.words == ("Question: Which hotel?\nReply in this thread with your answer.")
+        assert [b["text"]["text"] for b in question.buttons()] == ["Sea View", "Old Town", "Skip"]
+
+        asking_app.press(click(question, "Old Town"))
+
+        asking_app.message("qbot: Approved: The Owner answered: Old Town")
+        assert question.buttons() == []
+        assert question.words == "Question: Which hotel?\nAnswered: Old Town"
+
+    def test_a_reply_in_the_thread_answers_it_and_a_new_message_doesnt(
+        self, asking_app: SlackApp
+    ) -> None:
+        asking_app.send(dm(self.HOTEL, "5.0"))
+        question = asking_app.message("Question: Which hotel?")
+
+        asking_app.send(dm("what's on today?", "6.0"))
+        asking_app.message("qbot: Done: what's on today?")
+        assert question.buttons() != []
+
+        asking_app.send(dm("the cheaper one", "7.0", thread_ts="5.0"))
+        asking_app.message("qbot: Approved: The Owner answered: the cheaper one")
+        assert question.words == "Question: Which hotel?\nAnswered: the cheaper one"
+
+    def test_skip_carries_on(self, asking_app: SlackApp) -> None:
+        asking_app.send(dm(self.HOTEL, "5.0"))
+        question = asking_app.message("Question: Which hotel?")
+
+        asking_app.press(click(question, "Skip"))
+
+        asking_app.message("qbot: Rejected:")
+        assert question.words == "Question: Which hotel?\nSkipped"

@@ -146,3 +146,48 @@ test("one Proposal has a page of its own, and a decided one shows the text that 
   expect(within(item).queryByRole("textbox")).toBeNull();
   expect(screen.getByRole("link", { name: "All of the Inbox" }).getAttribute("href")).toBe("/inbox");
 });
+
+const question: Proposal = {
+  ...fact,
+  id: "q1",
+  kind: "question",
+  kindLabel: "Question",
+  approveLabel: "Answer",
+  question: { choices: ["Sea View", "Old Town"], maxLength: 100, answer: null },
+  title: "Which hotel?",
+  detail: "",
+};
+
+test("a Question takes the Owner's own words, a suggested answer or Skip", async () => {
+  const calls = serve({
+    "GET /api/inbox": () => [200, { proposals: [question] }],
+    "POST /api/inbox/q1/approve": () => [200, question],
+    "POST /api/inbox/q1/reject": () => [200, question],
+  });
+  renderAt("/inbox");
+  const item = await screen.findByRole("listitem", { name: "Which hotel?" });
+  const button = (name: string) => within(item).getByRole("button", { name });
+  const sent = () => calls.filter((call) => call.key.startsWith("POST"));
+
+  expect(within(item).getAllByRole("button").map((each) => each.textContent)).toEqual(["Answer", "Sea View", "Old Town", "Skip"]);
+  expect((button("Answer") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(within(item).getByLabelText("Your answer"), { target: { value: "The cheaper one" } });
+  fireEvent.click(button("Answer"));
+  await waitFor(() => expect(sent().at(-1)?.body).toEqual({ text: "The cheaper one" }));
+  await waitFor(() => expect((button("Old Town") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button("Old Town"));
+  await waitFor(() => expect(sent().at(-1)?.body).toEqual({ text: "Old Town" }));
+  await waitFor(() => expect((button("Skip") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button("Skip"));
+  await waitFor(() => expect(sent().at(-1)?.key).toBe("POST /api/inbox/q1/reject"));
+});
+
+test("an answered Question shows the answer", async () => {
+  const answered = { ...question, status: "approved", decidedAt: "2026-12-19T09:05:00+00:00", question: { ...question.question, answer: "Old Town" } };
+  serve({ "GET /api/inbox/q1": () => [200, answered] });
+  renderAt("/inbox/q1");
+
+  const item = await screen.findByRole("listitem", { name: "Which hotel?" });
+  expect(within(item).getByTestId("question-answer").textContent).toBe("Old Town");
+  expect(within(item).getByRole("status").textContent).toMatch(/^Answered /);
+});
