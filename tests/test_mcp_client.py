@@ -1,12 +1,19 @@
 """qbot's MCP client against the fake MCP server (`support.fake_mcp`): the protocol, and the
 network rules it connects under (`qbot.mcp.net`)."""
 
+import anyio
 import httpx
 import pytest
+from anyio.abc import SocketAttribute, SocketStream
 
+from qbot.db import Database
 from qbot.mcp import net
 from qbot.mcp.client import McpFailure, session
+from qbot.mcp.service import McpConnections, McpNetwork
+from qbot.settings import Settings
+from support.clients import FakeClock
 from support.fake_mcp import FakeMcp, tool
+from support.fakes import MemorySecretStore
 
 pytestmark = pytest.mark.anyio
 
@@ -157,3 +164,50 @@ async def test_it_connects_only_to_the_public_address_it_checked() -> None:
     with pytest.raises(net.AddressRefused):
         await backend.connect_tcp("192.168.1.2", 443)
     assert inner.connected == ["93.184.215.14"]
+
+
+async def test_a_call_that_ends_leaves_the_calls_beside_it_alone(
+    settings: Settings, clock: FakeClock, secret_store: MemorySecretStore
+) -> None:
+    """A Task makes calls side by side, over real connections: the first to end must not close
+    the ones the others wait on."""
+    waiting, first_ended = anyio.Event(), anyio.Event()
+
+    async def serve(stream: SocketStream) -> None:
+        async with stream:
+            asked = await stream.receive()
+            if b"/slow" in asked:
+                waiting.set()
+                await first_ended.wait()
+            await stream.send(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+
+    database = Database(settings.db_path)
+    database.migrate()
+    connections = McpConnections(
+        database=database,
+        secret_store=secret_store,
+        clock=clock,
+        redirect_uri="http://localhost/signed-in",
+        network=McpNetwork(transport=httpx.AsyncHTTPTransport()),
+    )
+    listener = await anyio.create_tcp_listener(local_host="127.0.0.1")
+    port = listener.extra(SocketAttribute.local_port)  # noqa: S610 (anyio, not Django)
+    answers: list[str] = []
+
+    async def slow() -> None:
+        async with connections.http() as http:
+            answers.append((await http.get(f"http://127.0.0.1:{port}/slow")).text)
+
+    with anyio.fail_after(10):
+        async with listener, anyio.create_task_group() as group:
+            group.start_soon(listener.serve, serve)
+            async with anyio.create_task_group() as calls:
+                calls.start_soon(slow)
+                await waiting.wait()
+                async with connections.http() as http:
+                    await http.get(f"http://127.0.0.1:{port}/quick")
+                first_ended.set()
+            group.cancel_scope.cancel()
+    await connections.aclose()
+
+    assert answers == ["ok"]

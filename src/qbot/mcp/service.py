@@ -63,7 +63,7 @@ from qbot.mcp.definitions import (
     schema_problem,
     version,
 )
-from qbot.mcp.net import checked_transport, url_problem
+from qbot.mcp.net import SharedTransport, checked_transport, url_problem
 from qbot.mcp.tools import McpArguments, gateway_tool
 from qbot.secret_store import SecretError, SecretStore, secret_value_problem
 from qbot.tasks import external_reads
@@ -404,9 +404,13 @@ class McpConnections:
             self._reload(db)
 
     def http(self) -> httpx.AsyncClient:
-        """A client for one piece of work: no redirects, no proxies from the environment."""
+        """A client for one piece of work: no redirects, no proxies from the environment. A Task
+        makes calls side by side, so one that ends must not close the others' connections."""
         return httpx.AsyncClient(
-            transport=self._transport, follow_redirects=False, trust_env=False, timeout=20.0
+            transport=SharedTransport(self._transport),
+            follow_redirects=False,
+            trust_env=False,
+            timeout=20.0,
         )
 
     async def aclose(self) -> None:
