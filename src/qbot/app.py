@@ -28,6 +28,7 @@ from qbot.hearing.whisper import Whisper
 from qbot.mcp.service import MCP_SIGNED_IN_PATH, McpConnections, McpNetwork
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
+from qbot.railways.service import Railways
 from qbot.routing import include_area_routers
 from qbot.secret_store import SecretStore
 from qbot.secret_store.keychain import KeychainSecretStore
@@ -67,6 +68,7 @@ def create_app(
     telegram_api: BotApi | None = None,
     browser: BrowserDriver | None = None,
     hearing: Ears | None = None,
+    railways_transport: AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """The app, with its database migrated. Tests pass temp `settings` and fakes; the service
     passes nothing and gets `Settings.from_env()`, the Keychain, the real clock, the agent in
@@ -97,6 +99,9 @@ def create_app(
     `app.state.hearing` turns the Owner's recordings into words (`qbot.hearing`), for Slack,
     Telegram and web chat. Tests pass a fake; otherwise a locked-down container opens each one
     and a process on the Mac writes it down.
+
+    `app.state.railways` asks Israel Railways for trains and announcements (`qbot.railways`).
+    Tests pass `railways_transport`, to a fake railway.
     """
     settings = settings if settings is not None else Settings.from_env()
     database = Database(settings.db_path)
@@ -108,6 +113,8 @@ def create_app(
     state = State()
     github_api = GitHubApi(github_transport)
     state.github = GitHub(github_api, store, database, now)
+    railways = Railways(railways_transport, now)
+    state.railways = railways
     gateway = Gateway(
         state=state,
         database=database,
@@ -202,6 +209,7 @@ def create_app(
         await ollama.aclose()
         await mcp.aclose()
         await github_api.aclose()
+        await railways.aclose()
 
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state = state
