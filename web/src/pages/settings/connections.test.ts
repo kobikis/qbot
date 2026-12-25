@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessLine,
   connectionNameProblem,
   connectionNeeds,
   readsToAllow,
   secretToPaste,
   signInReturn,
+  startingAccess,
   toolCountLine,
   toolsNeeds,
   waitingSummary,
@@ -24,6 +26,7 @@ function tool(overrides: Partial<McpTool> = {}): McpTool {
     inputSchema: { type: "object" },
     review: null,
     was: null,
+    needsMore: false,
     unusable: null,
     version: "v1",
     onWarning: null,
@@ -47,6 +50,9 @@ function connection(tools: McpTool[]): McpConnection {
     signedIn: true,
     oauthIssuer: null,
     signInProblem: null,
+    access: null,
+    grantedScopes: null,
+    grantedMore: false,
     checkedAt: null,
     tools,
   };
@@ -144,5 +150,22 @@ describe("what needs the Owner on a card", () => {
     expect(toolsNeeds(connection([tool({ name: "create_task", review: "new", version: "v1" })]))).not.toBe("");
     // A newer change is something new for the Owner.
     expect(toolsNeeds(connection([tool({ name: "create_task", review: "changed", version: "v3" })]))).not.toBe(toolsNeeds(changed));
+  });
+});
+
+describe("what a sign-in lets qbot do", () => {
+  it("starts a new connection read-only, and one signed in before at what it had", () => {
+    const base = connection([]);
+    expect(startingAccess({ ...base, access: null, checkedAt: null })).toBe("read-only");
+    expect(startingAccess({ ...base, access: null, checkedAt: "2026-12-25T08:00:00Z" })).toBe("full");
+    expect(startingAccess({ ...base, access: "read-only", checkedAt: "2026-12-25T08:00:00Z" })).toBe("read-only");
+  });
+
+  it("says what was granted, only while signed in", () => {
+    const base = { ...connection([]), signedIn: true };
+    expect(accessLine({ ...base, access: "read-only" })).toBe("Access: read-only");
+    expect(accessLine({ ...base, access: "full" })).toBe("Access: full");
+    expect(accessLine({ ...base, access: null })).toContain("Sign in again to see it");
+    expect(accessLine({ ...base, access: "full", signedIn: false })).toBeUndefined();
   });
 });

@@ -136,3 +136,38 @@ test("a connection's card and its tools collapse and expand, stay so after a rel
   await expect(card.getByTestId("connection-status")).toHaveText("Not connected");
   await expect(header).toHaveAttribute("aria-expanded", "true");
 });
+
+// A server with scopes that only read (qbot#98): the Owner chooses, sees what was granted, and is
+// asked to sign in again to turn on a tool that needs more.
+test("signing in read-only, then giving more access to turn on an action", async ({ page }) => {
+  const name = `scoped${test.info().workerIndex}${Date.now() % 100_000}`;
+  await page.goto("/settings/connections");
+  const form = page.getByRole("form", { name: "Add MCP server" });
+  await form.getByLabel("Name").fill(name);
+  await form.getByLabel("Address").fill("https://scoped.mcp.example/mcp");
+  await form.getByRole("button", { name: "Add" }).click();
+
+  const card = page.getByRole("listitem", { name });
+  await card.getByRole("button", { name: "Connect", exact: true }).click();
+  const choice = card.getByRole("group", { name: `What may qbot do on ${name}?` });
+  await expect(choice.getByRole("radio", { name: "Read only" })).toHaveAttribute("aria-checked", "true");
+  await choice.getByText("The 2 scopes qbot asks for").click();
+  await expect(choice.getByRole("listitem")).toHaveText(["tasks:read", "offline_access"]);
+  await choice.getByRole("button", { name: "Continue to sign in" }).click();
+
+  await expect(page.getByText(`Signed in to ${name}. qbot lists its tools now.`)).toBeVisible();
+  await expect(card.getByTestId("tool-count")).toHaveText("2 tools: 0 On · 1 Ask · 1 Off");
+  await card.getByRole("button", { name, expanded: false }).click();
+  await card.getByText("Access: read-only · 2 scopes granted").click();
+  await expect(card.getByRole("list", { name: `Scopes granted to ${name}` }).getByRole("listitem")).toHaveText(["tasks:read", "offline_access"]);
+
+  const create = card.getByRole("list", { name: `Tools of ${name}` }).getByRole("listitem", { name: "create_task" });
+  await expect(create.getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
+  await create.getByRole("radio", { name: "Ask" }).click();
+  await expect(choice.getByText("create_task needs more than read-only access.")).toBeVisible();
+  await expect(choice.getByRole("radio", { name: "Full access" })).toHaveAttribute("aria-checked", "true");
+  await choice.getByRole("button", { name: "Continue to sign in" }).click();
+
+  await expect(card.getByText("Access: full · 3 scopes granted")).toBeVisible();
+  await expect(create.getByRole("radio", { name: "Ask" })).toHaveAttribute("aria-checked", "true");
+});

@@ -9,8 +9,10 @@ internet only (`qbot.mcp.net`).
 
 **What the Owner sets** (Settings → Connections, `qbot.mcp.routes`): each tool Off, Ask or On,
 starting at Ask; Allow all reads; relabelling a tool as a read or an action; switching an action
-On only past a warning; whether the connection may receive what qbot has read; Check (list the
-tools again); Remove (which deletes its secrets from the Keychain).
+On only past a warning; what an OAuth sign-in asks for, full access or read-only
+(`qbot.mcp.scopes`: read-only keeps the tools that change things Off until the Owner signs in with
+more); whether the connection may receive what qbot has read; Check (list the tools again);
+Remove (which deletes its secrets from the Keychain).
 
 **Changes a server makes** are caught twice: when its tools are listed (Check, a sign-in), and
 at every call, which lists the tools first in the same session and refuses a tool whose
@@ -64,6 +66,7 @@ from qbot.mcp.definitions import (
     version,
 )
 from qbot.mcp.net import SharedTransport, checked_transport, url_problem
+from qbot.mcp.scopes import Access, Choice, access_given, beyond_reading, choice
 from qbot.mcp.tools import McpArguments, gateway_tool
 from qbot.secret_store import SecretError, SecretStore, secret_value_problem
 from qbot.tasks import external_reads
@@ -104,6 +107,14 @@ ANSWER_LOST = (
 # Failures after which the server may still have made the call.
 UNSURE = ("timeout", "unreachable", "server-error")
 MAYBE_DONE = " It may have been done all the same: check in {name} before trying again."
+NO_READ_ONLY = (
+    "{name}'s server offers no read-only access qbot can tell apart, so it can only be signed in "
+    "to with full access."
+)
+NEEDS_FULL_ACCESS = (
+    "{tool} needs more than the read-only access qbot has to {name}. Sign in to {name} again with "
+    "full access, then set it."
+)
 TOKEN_LIMIT = 4096
 CLIENT_LIMIT = 1024
 EXPIRY_MARGIN = 60.0
@@ -208,6 +219,8 @@ class ToolView(BaseModel):
     review: str | None
     # For a changed tool: what the Owner reviewed before.
     was: ToolDefinitionView | None
+    # It changes things and the sign-in is read-only: Off until the Owner signs in with more.
+    needsMore: bool
     # Why qbot can't offer it whatever its switch (its name or schema doesn't fit the model).
     unusable: str | None
     # The definition shown: sent back with a switch or a review, so it's set on what was seen.
@@ -232,8 +245,21 @@ class ConnectionView(BaseModel):
     signedIn: bool
     oauthIssuer: str | None
     signInProblem: str | None
+    # What the sign-in lets qbot do, and the scopes it was granted (null: signed in before qbot
+    # kept them, or never).
+    access: Access | None
+    grantedScopes: list[str] | None
+    # The Owner chose read-only, and the server granted more all the same.
+    grantedMore: bool
     checkedAt: str | None
     tools: list[ToolView]
+
+
+class SignInChoice(BaseModel):
+    """The scopes each choice asks for; no `readOnly` where the server offers no such choice."""
+
+    readOnly: list[str] | None
+    full: list[str]
 
 
 def _definition_view(definition: Definition) -> ToolDefinitionView:
@@ -321,6 +347,12 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
         signedIn=connection.sign_in == "oauth" and connection.signed_in_at is not None,
         oauthIssuer=connection.oauth_issuer,
         signInProblem=connection.sign_in_problem,
+        access=connection.access,
+        grantedScopes=None
+        if connection.granted_scopes is None
+        else list(connection.granted_scopes),
+        grantedMore=connection.access == "read-only"
+        and beyond_reading(connection.granted_scopes or ()),
         checkedAt=connection.listed_at,
         tools=[
             ToolView(
@@ -339,6 +371,7 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
                 was=_definition_view(tool.pinned)
                 if tool.review == "changed" and tool.pinned is not None
                 else None,
+                needsMore=tool.needs_more,
                 unusable=_unusable(connection, tool),
                 version=version(tool.shown),
             )
@@ -355,6 +388,8 @@ class _Attempt:
     redirect_uri: str
     discovery: oauth.Discovery
     client: oauth.Client
+    access: Access
+    scopes: tuple[str, ...]
     expires: float
 
 
@@ -694,6 +729,8 @@ class McpConnections:
         definition = self._seen(found, seen)
         if switch != "off" and (problem := _unusable(connection, found)) is not None:
             raise McpRefused(problem)
+        if switch != "off" and found.needs_more:
+            raise McpRefused(NEEDS_FULL_ACCESS.format(tool=tool, name=name), 409)
         kind = found.label if found.label is not None else definition.kind
         if switch == "on" and kind == "action" and not confirmed:
             raise ActionOnNeedsConfirming(tool)
@@ -709,7 +746,7 @@ class McpConnections:
             raise McpRefused(f"{tool} has nothing to review: the server lists it as you saw it.")
         definition = self._seen(found, seen)
         kind = found.label if found.label is not None else definition.kind
-        switch: Switch | None = "ask" if found.switch == "on" and kind == "action" else None
+        switch: Switch | None = "ask" if found.chosen == "on" and kind == "action" else None
         await self._write(lambda db: store.set_tool(db, name, tool, switch=switch, pin=definition))
         return await self.view_of(name)
 
@@ -733,7 +770,7 @@ class McpConnections:
         _, found = self._tool(name, tool)
         server_kind = found.shown.kind
         effective = kind if kind is not None else server_kind
-        switch: Switch | None = "ask" if found.switch == "on" and effective == "action" else None
+        switch: Switch | None = "ask" if found.chosen == "on" and effective == "action" else None
         await self._write(
             lambda db: store.set_tool(
                 db, name, tool, label=kind, clear_label=kind is None, switch=switch
@@ -753,15 +790,38 @@ class McpConnections:
 
     # --- OAuth sign-in ---
 
-    async def start_sign_in(self, name: str) -> str:
-        """Where to send the Owner's browser to consent. The attempt (state, PKCE verifier)
-        waits in memory for `finish_sign_in`, ten minutes at most."""
+    def _oauth_connection(self, name: str) -> store.Connection:
         connection = self._found(name)
         if connection.sign_in != "oauth":
             raise McpRefused(f"{name} doesn't sign in with OAuth.")
+        return connection
+
+    async def _sign_in_failed(self, name: str, problem: oauth.OAuthProblem) -> McpRefused:
+        words = str(problem)
+        await self._write(lambda db: store.sign_in_failed(db, name, words))
+        return McpRefused(words)
+
+    async def sign_in_choice(self, name: str) -> Choice:
+        """What the Owner may let qbot sign in to `name` with, as its server offers now."""
+        connection = self._oauth_connection(name)
         try:
             async with self.http() as http:
                 discovery = await oauth.discover(http, connection.url)
+        except oauth.OAuthProblem as problem:
+            raise await self._sign_in_failed(name, problem) from None
+        return choice(discovery.scopes)
+
+    async def start_sign_in(self, name: str, access: Access) -> str:
+        """Where to send the Owner's browser to consent to `access`. The attempt (state, PKCE
+        verifier) waits in memory for `finish_sign_in`, ten minutes at most."""
+        connection = self._oauth_connection(name)
+        try:
+            async with self.http() as http:
+                discovery = await oauth.discover(http, connection.url)
+                offered = choice(discovery.scopes)
+                scopes = offered.read_only if access == "read-only" else offered.full
+                if scopes is None:
+                    raise McpRefused(NO_READ_ONLY.format(name=name))
                 pasted = await self._secret(name, "oauth-pasted")
                 held = oauth.Grant.from_text(await self._secret(name, "oauth-grant"))
                 if pasted is not None:
@@ -779,9 +839,7 @@ class McpConnections:
                 else:
                     client = await oauth.register(http, discovery, self.redirect_uri)
         except oauth.OAuthProblem as problem:
-            words = str(problem)
-            await self._write(lambda db: store.sign_in_failed(db, name, words))
-            raise McpRefused(words) from None
+            raise await self._sign_in_failed(name, problem) from None
         state = oauth.random_value()
         verifier = oauth.random_value()
         self._attempts[state] = _Attempt(
@@ -791,13 +849,20 @@ class McpConnections:
             redirect_uri=self.redirect_uri,
             discovery=discovery,
             client=client,
+            access=access,
+            scopes=scopes,
             expires=time.monotonic() + SIGN_IN_SECONDS,
         )
         while len(self._attempts) > MAX_ATTEMPTS:
             del self._attempts[next(iter(self._attempts))]
         return self.network.browser_url(
             oauth.authorization_url(
-                discovery, client, redirect_uri=self.redirect_uri, state=state, verifier=verifier
+                discovery,
+                client,
+                scopes=scopes,
+                redirect_uri=self.redirect_uri,
+                state=state,
+                verifier=verifier,
             )
         )
 
@@ -865,16 +930,20 @@ class McpConnections:
         )
         try:
             async with self.http() as http:
-                refresh_token = await oauth.redeem(
-                    http, grant, code=code, verifier=attempt.verifier
-                )
+                redeemed = await oauth.redeem(http, grant, code=code, verifier=attempt.verifier)
         except oauth.OAuthProblem as problem:
             return await failed("failed", str(problem))
         await self._keep(name, "oauth-grant", grant.to_text())
-        await self._keep(name, "oauth-refresh", refresh_token)
+        await self._keep(name, "oauth-refresh", redeemed.refresh_token)
         self._access.pop(name, None)
         now = timestamp(self.clock())
-        await self._write(lambda db: store.signed_in(db, name, issuer=grant.issuer, now=now))
+        granted = attempt.scopes if redeemed.granted is None else redeemed.granted
+        access = access_given(attempt.access, asked=attempt.scopes, granted=granted)
+        await self._write(
+            lambda db: store.signed_in(
+                db, name, issuer=grant.issuer, access=access, granted=granted, now=now
+            )
+        )
         await self.check(name)
         return SignInFinished(
             name=name,

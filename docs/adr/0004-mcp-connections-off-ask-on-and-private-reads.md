@@ -186,3 +186,29 @@ rest of qbot's own rules stay: an Ask call is still approved in qbot first.
   10 a Task; they don't count towards its 5 Proposals.
 - **A Reply** (amendment qbot#58) comes to the same question on Send. The model hears only whether
   it was sent; Gmail's words go to the Owner.
+
+## Amendment (qbot#98): a sign-in asks for no more than the Owner chose
+
+Off, Ask and On limit what qbot does, but Connect asked for every scope in the server's
+`scopes_supported`, so the refresh token could do far more: Gmail's could delete all mail. The
+Owner now chooses before going to the consent page, with the exact scopes shown: **read-only** or
+**full access** (`qbot.mcp.scopes`). A new connection starts out at read-only.
+
+- **Which scopes only read.** Neither OAuth nor MCP says, and servers name them their own way. A
+  scope is read-only only when its name says so plainly (`read` or `readonly` first or last, and
+  nothing of writing) or it is in a short list checked against its vendor's docs. Everything else
+  counts as more: guessing wrong that way costs a sign-in, the other way hands over more than the
+  Owner chose. Where nothing reads only, or there is nothing more than reading, there is no choice
+  and Connect asks for everything as before (Notion offers one scope, `default`).
+- **A read-only sign-in turns off what needs more.** A tool that both the server and the Owner call
+  an action is Off, whatever its switch said; the Owner's switch is back once they sign in with full
+  access. Turning one on asks for that sign-in. A tool the Owner relabelled a read stays usable,
+  since many servers mark none, and the server has the last word: when it says a call needs a
+  scope the sign-in lacks, the card asks for a new sign-in.
+- **What was granted is shown**, as the server said it, not as qbot asked. The two can differ: the
+  Owner may untick some at the consent page, and Slack adds each sign-in's scopes to the earlier
+  ones. If a server grants more than a read-only choice, the card says so, and those tools stay Off.
+- **Dynamic registration** still names every scope, as the most this client may ever ask for;
+  the token holds only what the Owner's sign-in asked.
+- **Earlier sign-ins** keep working as they did. The card says their access isn't known until the
+  Owner signs in again.

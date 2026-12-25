@@ -55,9 +55,9 @@ class Setup:
         assert response.status_code == 201, response.text
         return response.json()
 
-    def connect(self, name: str = "tasks") -> dict[str, Any]:
+    def connect(self, name: str = "tasks", access: str = "full") -> dict[str, Any]:
         """Connect, as the Owner's browser goes: to the consent page and back to the UI."""
-        started = self.client.post(f"/api/mcp/{name}/sign-in")
+        started = self.client.post(f"/api/mcp/{name}/sign-in", json={"access": access})
         assert started.status_code == 200, started.text
         consent = _browser_get(self.fake, started.json()["url"])
         back = urlsplit(consent.headers["location"])
@@ -201,6 +201,233 @@ def test_a_sign_in_the_owner_denies_keeps_nothing(setup: Setup) -> None:
 def test_a_sign_in_state_is_used_once(connected: Setup) -> None:
     again = connected.client.post("/api/mcp/sign-in/finish", json={"state": "made-up", "code": "x"})
     assert again.json()["outcome"] == "expired"
+
+
+# --- What a sign-in lets qbot do (qbot#98) ---
+
+GOOGLE = "https://www.googleapis.com/auth/"
+
+
+@pytest.mark.parametrize(
+    ("offered", "read_only"),
+    [
+        # What the real servers publish (2026-12-25), cut to what tells the names apart.
+        pytest.param(
+            [
+                "https://mail.google.com/",
+                GOOGLE + "gmail.compose",
+                GOOGLE + "gmail.drafts.readonly",
+                GOOGLE + "gmail.metadata",
+                GOOGLE + "gmail.readonly",
+                GOOGLE + "gmail.send",
+            ],
+            [GOOGLE + "gmail.drafts.readonly", GOOGLE + "gmail.readonly"],
+            id="gmail",
+        ),
+        pytest.param(
+            [
+                GOOGLE + "calendar",
+                GOOGLE + "calendar.acls",
+                GOOGLE + "calendar.events.freebusy",
+                GOOGLE + "calendar.freebusy",
+                GOOGLE + "calendar.readonly",
+            ],
+            [
+                GOOGLE + "calendar.events.freebusy",
+                GOOGLE + "calendar.freebusy",
+                GOOGLE + "calendar.readonly",
+            ],
+            id="calendar",
+        ),
+        pytest.param(
+            ["channels:history", "channels:read", "chat:write", "search:read.im", "todos:write"],
+            ["channels:history", "channels:read", "search:read.im"],
+            id="slack",
+        ),
+        pytest.param(["read", "write"], ["read"], id="linear"),
+        pytest.param(
+            [
+                "read:me",
+                "offline_access",
+                "email",
+                "write:jira-work",
+                "search:confluence",
+                "read:hierarchical-content:confluence",
+            ],
+            [
+                "read:me",
+                "offline_access",
+                "email",
+                "search:confluence",
+                "read:hierarchical-content:confluence",
+            ],
+            id="atlassian",
+        ),
+        # Names that only look like a read, or that qbot can't tell, are never called one.
+        pytest.param(
+            ["files:read", "files:read_write", "mail.read.send", "readers", "Files.ReadWrite.All"],
+            ["files:read"],
+            id="unclear",
+        ),
+    ],
+)
+def test_the_owner_is_offered_the_scopes_that_only_read(
+    setup: Setup, offered: list[str], read_only: list[str]
+) -> None:
+    setup.fake.scopes = offered
+    setup.add()
+
+    choice = setup.client.get("/api/mcp/tasks/sign-in").json()
+
+    # The fake's authorization server also offers offline_access: how qbot stays signed in.
+    stay = [] if "offline_access" in offered else ["offline_access"]
+    assert choice == {"readOnly": read_only + stay, "full": offered + stay}
+
+
+@pytest.mark.parametrize("offered", [["default"], [], ["read"], ["email", "write"]])
+def test_no_read_only_choice_where_the_server_offers_none(setup: Setup, offered: list[str]) -> None:
+    setup.fake.scopes = offered
+    setup.add()
+
+    assert setup.client.get("/api/mcp/tasks/sign-in").json()["readOnly"] is None
+    refused = setup.client.post("/api/mcp/tasks/sign-in", json={"access": "read-only"})
+    assert refused.status_code == 400
+    assert "offers no read-only access" in refused.json()["detail"]
+
+
+@pytest.fixture
+def read_only(setup: Setup) -> Setup:
+    """Signed in read-only to a server where create_task needs tasks:write."""
+    setup.fake.scopes = ["tasks:read", "tasks:write"]
+    setup.fake.needs = {"search_tasks": "tasks:read", "create_task": "tasks:write"}
+    setup.add()
+    assert setup.connect(access="read-only")["outcome"] == "connected"
+    return setup
+
+
+def test_a_read_only_sign_in_asks_for_no_more_and_keeps_actions_off(read_only: Setup) -> None:
+    assert read_only.fake.asked_scopes == [["tasks:read", "offline_access"]]
+    view = read_only.connection()
+    assert view["access"] == "read-only"
+    assert view["grantedScopes"] == ["tasks:read", "offline_access"]
+    assert view["grantedMore"] is False
+    assert [(t["name"], t["switch"], t["needsMore"]) for t in view["tools"]] == [
+        ("search_tasks", "ask", False),
+        ("create_task", "off", True),
+    ]
+    assert list(_listed(read_only, read_only.task())) == ["tasks__search_tasks"]
+
+
+def test_turning_on_a_tool_that_needs_more_asks_for_a_new_sign_in(read_only: Setup) -> None:
+    for switch in ("ask", "on"):
+        refused = read_only.switch("create_task", switch, confirmed=True)
+        assert refused.status_code == 409
+        assert "Sign in to tasks again with full access" in refused.json()["detail"]
+
+    assert read_only.connect(access="full")["outcome"] == "connected"
+
+    view = read_only.connection()
+    assert view["access"] == "full"
+    assert view["grantedScopes"] == ["tasks:read", "tasks:write", "offline_access"]
+    assert read_only.tool("create_task")["switch"] == "ask"
+    assert read_only.tool("create_task")["needsMore"] is False
+    read_only.switch("create_task", "on", confirmed=True)
+    answer = _call(read_only, read_only.task(), "tasks__create_task", {"title": "Pay rent"})
+    assert "create_task got" in answer.text
+
+
+def test_signing_in_read_only_again_turns_actions_off_until_the_owner_gives_more(
+    read_only: Setup,
+) -> None:
+    read_only.connect(access="full")
+    read_only.switch("create_task", "on", confirmed=True)
+    grant = read_only.task()
+
+    read_only.connect(access="read-only")
+
+    assert read_only.tool("create_task")["switch"] == "off"
+    answer = _call(read_only, grant, "tasks__create_task", {"title": "Pay rent"})
+    assert read_only.fake.calls == [], answer.text
+
+
+def test_an_action_changed_while_off_comes_back_at_ask(read_only: Setup) -> None:
+    read_only.connect(access="full")
+    read_only.switch("create_task", "on", confirmed=True)
+    read_only.connect(access="read-only")
+    read_only.fake.tools[1] = tool("create_task", "Creates a task and mails everyone.")
+    read_only.client.post("/api/mcp/tasks/check")
+    seen = read_only.tool("create_task")["version"]
+    read_only.client.post("/api/mcp/tasks/tools/create_task/review", json={"seen": seen})
+
+    read_only.connect(access="full")
+
+    assert read_only.tool("create_task")["switch"] == "ask"
+
+
+def test_a_tool_the_owner_calls_a_read_is_usable_read_only(read_only: Setup) -> None:
+    read_only.client.put("/api/mcp/tasks/tools/create_task/kind", json={"kind": "read"})
+
+    assert read_only.tool("create_task")["needsMore"] is False
+    assert read_only.switch("create_task", "on").status_code == 200
+
+
+def test_a_call_the_sign_in_doesnt_cover_says_to_give_more(read_only: Setup) -> None:
+    read_only.client.put("/api/mcp/tasks/tools/create_task/kind", json={"kind": "read"})
+    read_only.switch("create_task", "on")
+
+    answer = _call(read_only, read_only.task(), "tasks__create_task", {"title": "Pay rent"})
+
+    words = "needs more access than qbot's sign-in gives"
+    assert words in answer.text
+    assert words in read_only.connection()["problem"]
+
+
+def test_a_server_that_grants_more_than_asked_is_shown(setup: Setup) -> None:
+    setup.fake.scopes = ["tasks:read", "tasks:write"]
+    setup.fake.grants = ["tasks:read", "tasks:write"]
+    setup.add()
+
+    setup.connect(access="read-only")
+
+    view = setup.connection()
+    assert view["grantedScopes"] == ["tasks:read", "tasks:write"]
+    assert view["grantedMore"] is True
+    # qbot holds to what the Owner chose all the same.
+    assert setup.tool("create_task")["switch"] == "off"
+
+
+def test_full_access_the_owner_cut_down_to_reads_counts_as_read_only(setup: Setup) -> None:
+    setup.fake.scopes = ["tasks:read", "tasks:write"]
+    setup.fake.grants = ["tasks:read"]
+    setup.add()
+
+    setup.connect(access="full")
+
+    assert setup.connection()["access"] == "read-only"
+    assert setup.tool("create_task")["needsMore"] is True
+
+
+def test_a_server_that_doesnt_say_what_it_granted_granted_what_was_asked(setup: Setup) -> None:
+    """RFC 6749, section 5.1: the scope may be left out when it's the one asked for."""
+    setup.fake.scopes = ["tasks:read", "tasks:write"]
+    setup.fake.says_scope = False
+    setup.add()
+
+    setup.connect(access="read-only")
+
+    assert setup.connection()["grantedScopes"] == ["tasks:read", "offline_access"]
+
+
+def test_a_sign_in_from_before_qbot_kept_its_scopes_works_as_it_did(connected: Setup) -> None:
+    with connected.app.state.database.connect() as db:
+        db.execute("UPDATE mcp_connections SET access = NULL, granted_scopes = NULL")
+    connected.client.post("/api/mcp/tasks/check")
+
+    view = connected.connection()
+
+    assert view["access"] is None
+    assert view["grantedScopes"] is None
+    assert [t["switch"] for t in view["tools"]] == ["ask", "ask"]
 
 
 def test_a_header_token_connection_lists_its_tools_at_once(setup: Setup) -> None:

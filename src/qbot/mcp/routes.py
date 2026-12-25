@@ -3,7 +3,8 @@
 - `GET /api/mcp` → `{connections, official, redirectUri}`; `POST /api/mcp` adds one (201).
 - `DELETE /api/mcp/{name}`: removes it and deletes its secrets from the Keychain.
 - `POST /api/mcp/{name}/check`: lists its tools again.
-- `POST /api/mcp/{name}/sign-in` → `{url}`: where the browser consents (OAuth);
+- `GET /api/mcp/{name}/sign-in` → `{readOnly, full}`: the scopes each choice asks for (OAuth);
+  `POST /api/mcp/{name}/sign-in {access}` → `{url}`: where the browser consents to one;
   `POST /api/mcp/sign-in/finish`: the code the authorization server sent back to the UI.
 - `PUT /api/mcp/{name}/secret {token}` (header token) or `{clientId, clientSecret}` (OAuth
   client): a connection's secret pasted on its card, as an imported one (qbot#22) needs.
@@ -22,10 +23,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from qbot.mcp.definitions import Kind, Switch
 from qbot.mcp.official import OFFICIAL_SERVERS, OfficialServer
+from qbot.mcp.scopes import Access
 from qbot.mcp.service import (
     ConnectionView,
     McpConnections,
     McpRefused,
+    SignInChoice,
     SignInFinished,
 )
 
@@ -64,6 +67,10 @@ class PasteSecret(_Body):
     token: Annotated[str | None, Field(max_length=10_000)] = None
     clientId: Annotated[str | None, Field(max_length=2000)] = None
     clientSecret: Annotated[str | None, Field(max_length=2000)] = None
+
+
+class StartSignIn(_Body):
+    access: Access
 
 
 class SignInStarted(BaseModel):
@@ -155,10 +162,22 @@ async def finish_sign_in(body: FinishSignIn, mcp: McpDep) -> SignInFinished:
     )
 
 
-@router.post("/{name}/sign-in")
-async def start_sign_in(name: str, mcp: McpDep) -> SignInStarted:
+@router.get("/{name}/sign-in")
+async def sign_in_choice(name: str, mcp: McpDep) -> SignInChoice:
     try:
-        return SignInStarted(url=await mcp.start_sign_in(name))
+        offered = await mcp.sign_in_choice(name)
+    except McpRefused as refused:
+        raise _refused(refused) from None
+    return SignInChoice(
+        readOnly=None if offered.read_only is None else list(offered.read_only),
+        full=list(offered.full),
+    )
+
+
+@router.post("/{name}/sign-in")
+async def start_sign_in(name: str, body: StartSignIn, mcp: McpDep) -> SignInStarted:
+    try:
+        return SignInStarted(url=await mcp.start_sign_in(name, body.access))
     except McpRefused as refused:
         raise _refused(refused) from None
 
