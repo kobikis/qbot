@@ -144,12 +144,26 @@ def _is_ip(host: str) -> bool:
     return True
 
 
+class SharedTransport(httpx.AsyncBaseTransport):
+    """One network for many clients at once. A client closes its transport when it is done, which
+    closes every connection in the pool, also those other calls are waiting on; closing one of
+    these leaves the pool open. Whoever owns the pool closes that."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._inner.handle_async_request(request)
+
+
 def checked_transport() -> httpx.AsyncBaseTransport:
     """The real network under qbot's MCP client: HTTPS, public addresses only, no proxies."""
     transport = httpx.AsyncHTTPTransport(trust_env=False)
     pool = httpcore.AsyncConnectionPool(
         ssl_context=ssl.create_default_context(),
         max_connections=20,
+        # Dropped soon after a call: a server may close an idle connection without saying so.
+        keepalive_expiry=5.0,
         network_backend=CheckedBackend(),
     )
     # httpx has no argument for the network backend: its pool is swapped for one that has.
