@@ -403,6 +403,34 @@ def test_a_switch_set_on_what_the_page_no_longer_shows_is_refused(connected: Set
     )
 
 
+def test_a_tool_that_took_too_long_isnt_called_again_in_that_task(connected: Setup) -> None:
+    connected.switch("search_tasks", "on")
+    asked: list[dict[str, Any]] = []
+
+    def hangs(arguments: dict[str, Any]) -> dict[str, Any]:
+        asked.append(arguments)
+        raise httpx.ReadTimeout("no answer")
+
+    connected.fake.answers["search_tasks"] = hangs
+    grant = connected.task()
+
+    def words(grant: Grant, query: str) -> str:
+        response = _call(connected, grant, "tasks__search_tasks", {"query": query})
+        return response.json()["content"][0]["text"]
+
+    first = words(grant, "rent")
+    assert "took too long to answer" in first
+    assert "It won't be called again in this Task." in first
+    assert words(grant, "the rent").startswith(
+        "search_tasks on tasks took too long earlier in this Task, so qbot didn't call it again."
+    )
+    assert asked == [{"query": "rent"}]
+
+    # Another Task tries it afresh.
+    words(connected.task("task-2"), "rent")
+    assert len(asked) == 2
+
+
 # --- Changes the server makes ---
 
 

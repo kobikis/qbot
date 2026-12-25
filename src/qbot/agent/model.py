@@ -63,6 +63,7 @@ def gateway_model(
         api_key=request.key,  # pyright: ignore[reportArgumentType]
         max_tokens_to_sample=MAX_TOKENS,
         max_retries=2,
+        effort=request.model.effort,
         timeout=None,
         stop=None,
         http_async_client=anthropic_client,

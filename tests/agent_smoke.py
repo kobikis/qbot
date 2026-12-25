@@ -7,6 +7,7 @@ the gateway. One Task must:
 - reach the model only through the gateway, which adds the (fake) Owner key;
 - save its checkpoints into the app's database through the gateway;
 - answer.
+It runs as the service does, with a container started ahead (`qbot.container.spare`).
 Then a probe container on the agent's network must reach the gateway and nothing else.
 
 On Linux (CI) Docker's host-gateway is not the host's loopback, so a TCP forwarder on the host
@@ -108,7 +109,9 @@ def main() -> None:
         app = create_app(
             settings,
             secret_store=store,
-            agent_runner=lambda _: DockerAgentRunner(gateway_port=relay_port, names=NAMES),
+            agent_runner=lambda _: DockerAgentRunner(
+                gateway_port=relay_port, names=NAMES, keep_spare=True
+            ),
             anthropic=AnthropicUpstream(f"http://127.0.0.1:{fake_port}"),
         )
         served, sockets = server(app, port=port, gateway_port=gateway_port, log_level="warning")

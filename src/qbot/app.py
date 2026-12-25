@@ -35,7 +35,7 @@ from qbot.settings import Settings
 from qbot.slack.api import HttpSlackWeb
 from qbot.slack.service import SlackService
 from qbot.slack.socket_mode import Connect
-from qbot.tasks.runner import AgentRunner, runner_from_env
+from qbot.tasks.runner import AgentRunner, StartedRunner, runner_from_env
 from qbot.tasks.service import TaskService
 from qbot.telegram.api import BotApi, HttpBotApi
 from qbot.telegram.service import TelegramService
@@ -185,6 +185,8 @@ def create_app(
         await slack.start()
         await telegram.start()
         timer.start()
+        if isinstance(runner, StartedRunner):
+            runner.start()
         yield
         await timer.stop()
         await slack.aclose()
@@ -193,6 +195,8 @@ def create_app(
         if http_telegram is not None:
             await http_telegram.aclose()
         await tasks.aclose()
+        if isinstance(runner, StartedRunner):
+            await runner.aclose()
         await the_browser.aclose()
         await ears.aclose()
         await ollama.aclose()

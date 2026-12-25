@@ -306,14 +306,14 @@ class TestTasks:
         assert [block["type"] for block in answer.blocks or []] == ["rich_text"] * 3
         assert answer.words == "qbot: Answer to prices\na  b\n-  -\n1  2\nSonnet 5.5"
 
-    def test_a_message_slack_wont_take_is_skipped_not_retried(
-        self, slack_app: SlackApp, models: TalkingModels
-    ) -> None:
+    def test_a_message_slack_wont_take_is_skipped_not_retried(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.slack.refuse = "msg_too_long"
         slack_app.send(dm("first", "5.0"))
-        slack_app.until(lambda: any(t == "first" for t, _ in models.seen), "the Task")
-        time.sleep(0.3)
+        slack_app.until(
+            lambda: any("Answer to first" in text for text in slack_app.slack.refused),
+            "the answer Slack won't take",
+        )
         slack_app.slack.refuse = None
         slack_app.client.portal.call(slack_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
         slack_app.send(dm("second", "6.0"))
