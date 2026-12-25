@@ -48,13 +48,14 @@ BODY_LIMIT = 10_000
 ANSWERING_LIMIT = 2_000
 # One line of a header: no control characters, so no line breaks to add headers with.
 ONE_LINE = r"^[^\x00-\x1f\x7f]+$"
-THREAD_ID = r"^[A-Za-z0-9_.:-]+$"
+MESSAGE_ID = r"^[A-Za-z0-9_.:-]+$"
 
 DESCRIPTION = (
     "Draft a Reply to one Gmail thread for the Owner. It waits in the Inbox, where the Owner may "
     "rewrite the body, then chooses Send (it is sent through Gmail) or Save as draft (it is kept "
-    "in Gmail as a draft). Read the thread first, and give its thread id, who the reply goes to "
-    "(the To header: addresses separated by commas), the subject, and in `answering` what the "
+    "in Gmail as a draft). Only for answering mail: a new email is Gmail's send_message. Read the "
+    "thread first, and give the message id of its latest message, who the reply goes to (the To "
+    "header: addresses separated by commas), the thread's subject, and in `answering` what the "
     f"message you answer says (its sender and the gist, at most {ANSWERING_LIMIT:,} characters). "
     f"Write the body as the Owner would, in plain text, at most {BODY_LIMIT:,} characters: call "
     "reply_examples first to see how they rewrite qbot's drafts. Only "
@@ -75,8 +76,14 @@ UNAVAILABLE = (
 )
 
 
+NOT_ADDRESSES = (
+    "`to` must be email addresses separated by commas, like: Dana <dana@example.com>, "
+    "sam@example.com. Put a name that has a comma in double quotes."
+)
+
+
 class ProposeReply(ToolInput):
-    thread_id: Annotated[str, Field(min_length=1, max_length=200, pattern=THREAD_ID)]
+    message_id: Annotated[str, Field(min_length=1, max_length=200, pattern=MESSAGE_ID)]
     to: Annotated[str, Field(min_length=3, max_length=500, pattern=ONE_LINE)]
     subject: Annotated[str, Field(min_length=1, max_length=300, pattern=ONE_LINE)]
     answering: Annotated[str, Field(min_length=1, max_length=ANSWERING_LIMIT)]
@@ -100,11 +107,14 @@ def _describe(ctx: ToolContext, args: ProposeReply) -> ProposalText:
     off = [tool for tool, state in found.items() if state != "yes"]
     if off:
         raise NotProposable(TOOL_OFF.format(tools=" and ".join(gmail.TOOLS), off=" and ".join(off)))
+    if gmail.addresses(args.to) is None:
+        raise NotProposable(NOT_ADDRESSES)
     # The body is the editable field's: the Inbox shows it in its own box.
     return ProposalText(
         title=f"Reply to {args.to}: {args.subject}",
         detail=(
-            f"Thread: {args.thread_id}\nTo: {args.to}\nSubject: {args.subject}\n\n"
+            f"Answers message: {args.message_id}\nTo: {args.to}\nSubject: {args.subject}\n"
+            "(A sent reply keeps the thread's own subject.)\n\n"
             f"Answering:\n{args.answering}"
         ),
     )
@@ -154,19 +164,25 @@ async def _reply(ctx: ToolContext, args: ProposeReply) -> ToolResult:
         raise ToolRefused("A Reply is sent only once the Owner approves it in the Inbox.")
     sending = approved.choice == "approve"
     tool = gmail.SEND_TOOL if sending else gmail.DRAFT_TOOL
+    to = gmail.addresses(args.to)
+    if to is None:  # Checked when it was proposed.
+        raise ToolRefused(NOT_ADDRESSES)
+    call = (
+        gmail.reply_arguments(message_id=args.message_id, to=to, body=args.body)
+        if sending
+        else gmail.draft_arguments(
+            message_id=args.message_id, to=to, subject=args.subject, body=args.body
+        )
+    )
     connections = _connections(ctx)
     sent: CallResult | None = None
     try:
         if connections is not None:
-            sent = await connections.call_approved(
-                gmail.GMAIL_HOST,
-                tool,
-                gmail.arguments(
-                    thread_id=args.thread_id, to=args.to, subject=args.subject, body=args.body
-                ),
-            )
+            sent = await connections.call_approved(gmail.GMAIL_HOST, tool, call)
     except McpFailure as failure:
-        return _failed(ctx, args, sending, failure.words, failure.words)
+        # As below: the server's own words are for the Owner only.
+        model_words = "Gmail refused it" if failure.said else failure.words
+        return _failed(ctx, args, sending, failure.words, model_words)
     if sent is None:
         words = UNAVAILABLE.format(tool=tool)
         return _failed(ctx, args, sending, words, words)
@@ -175,15 +191,15 @@ async def _reply(ctx: ToolContext, args: ProposeReply) -> ToolResult:
         return _failed(
             ctx, args, sending, f"Gmail said: {one_line(sent.text, 200)}", "Gmail refused it"
         )
-    to, subject = one_line(args.to, 100), one_line(args.subject, 100)
+    shown, subject = one_line(args.to, 100), one_line(args.subject, 100)
     if sending:
-        ctx.add_answer_line(f"Sent your reply to {to}: {subject}")
+        ctx.add_answer_line(f"Sent your reply to {shown}: {subject}")
         if approved.edited:
             await _keep_example(ctx, args, approved.proposal_id, approved.agent_text or "")
         # Never the texts themselves: the examples reach a Task only through reply_examples.
         edited = " The Owner edited it before sending." if approved.edited else ""
         return ToolResult(text=f"Sent the reply to {args.to}.{edited}")
-    ctx.add_answer_line(f"Saved your reply to {to} as a draft in Gmail: {subject}")
+    ctx.add_answer_line(f"Saved your reply to {shown} as a draft in Gmail: {subject}")
     return ToolResult(text=f"Saved the reply to {args.to} as a draft in Gmail; it isn't sent.")
 
 

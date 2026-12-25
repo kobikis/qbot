@@ -55,6 +55,53 @@ async def test_a_refusal_that_names_oauth_metadata_offers_oauth() -> None:
     assert failed.value.offers_oauth
 
 
+@pytest.mark.parametrize(
+    ("kind", "body", "said"),
+    [
+        (
+            "application/json",
+            '{"jsonrpc": "2.0", "id": 3, "error": {"code": -3, "message": "Bad\\n<b>to</b>"}}',
+            " It said: Bad <b>to</b>",
+        ),
+        ("application/json", '[{"error": {"message": "Mail is off"}}]', " It said: Mail is off"),
+        ("application/json", '{"error": "x", "error_description": "No"}', " It said: No"),
+        (
+            "application/json",
+            '{"result": {"isError": true, "content": [{"type": "text", "text": "Full"}]}}',
+            " It said: Full",
+        ),
+        ("text/plain", "Try later", " It said: Try later"),
+        ("text/html", "<h1>Bad Request</h1>", ""),
+        ("application/json", '{"error": {"message": 7}}', ""),
+        ("application/json", "", ""),
+        ("text/plain", "x" * 70_000, ""),
+        # Never the credential qbot sent, should a server echo it.
+        ("text/plain", "Unknown token fake-header-token", ""),
+    ],
+)
+async def test_an_http_errors_reason_is_said_in_one_line(kind: str, body: str, said: str) -> None:
+    fake = FakeMcp(auth="token", http_error=(400, kind, body))
+    async with _http(fake) as http:
+        with pytest.raises(McpFailure) as failed:
+            async with session(http, URL, TOKEN) as opened:
+                await opened.call_tool("create_task", {"title": "Pay rent"})
+    assert failed.value.refusal == "server-error"
+    assert failed.value.words == f"The MCP server answered with an HTTP error (400).{said}"
+
+
+async def test_a_long_reason_is_cut_and_a_403_keeps_its_own() -> None:
+    fake = FakeMcp(auth="token", http_error=(403, "text/plain", "Missing scope " * 50))
+    async with _http(fake) as http:
+        with pytest.raises(McpFailure) as failed:
+            async with session(http, URL, TOKEN) as opened:
+                await opened.call_tool("create_task", {})
+    assert failed.value.refusal == "server-refused"
+    assert failed.value.words.startswith(
+        "The MCP server refused qbot's sign-in. It said: Missing scope"
+    )
+    assert len(failed.value.said) <= 200
+
+
 async def test_tools_qbot_cant_keep_are_left_out_and_descriptions_are_cut() -> None:
     fake = FakeMcp(auth="none")
     fake.tools = [

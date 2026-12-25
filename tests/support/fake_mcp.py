@@ -61,21 +61,42 @@ def default_tools() -> list[dict[str, Any]]:
 
 
 GMAIL_HOST = "gmailmcp.googleapis.com"
-_REPLY = {
-    "threadId": {"type": "string"},
-    "to": {"type": "string"},
+# The fields of the real tools a Reply uses, as Gmail lists them (2026-12-25). `replyAll`, `cc`,
+# `htmlBody` and the rest are left out: qbot sends none of them.
+_ADDRESSES = {"type": "array", "items": {"type": "string"}}
+_REPLY = {"messageId": {"type": "string"}, "to": _ADDRESSES, "body": {"type": "string"}}
+_DRAFT = {
+    "replyToMessageId": {"type": "string"},
+    "to": _ADDRESSES,
     "subject": {"type": "string"},
     "body": {"type": "string"},
 }
 
 
+def _gmail_refusal(listed: list[dict[str, Any]], name: str, given: dict[str, Any]) -> str | None:
+    """Gmail's words for a call whose arguments aren't the tool's, or None when they fit."""
+    if name not in ("reply", "create_draft"):
+        return None
+    [fields] = [t["inputSchema"]["properties"] for t in listed if t["name"] == name]
+    wrong = [
+        f'Invalid JSON payload received. Unknown name "{field}": Cannot find field.'
+        for field in given
+        if field not in fields
+    ] + [
+        f"Invalid value at '{field}'."
+        for field, value in given.items()
+        if field in fields and isinstance(value, list) != (fields[field]["type"] == "array")
+    ]
+    return " ".join(wrong) or None
+
+
 def gmail_tools() -> list[dict[str, Any]]:
-    """A fake Gmail's tools, with the argument shapes a Reply sends (`qbot.replies.gmail`)."""
+    """A fake Gmail's tools, with the real argument shapes (`qbot.replies.gmail`)."""
     return [
         tool("search_threads", "Searches Gmail threads.", read=True),
         tool("get_thread", "Reads one Gmail thread.", read=True),
         tool("reply", "Replies to a Gmail thread.", properties=_REPLY),
-        tool("create_draft", "Saves a draft in Gmail.", properties=_REPLY),
+        tool("create_draft", "Saves a draft in Gmail.", properties=_DRAFT),
     ]
 
 
@@ -101,6 +122,8 @@ class FakeMcp:
     deny: bool = False
     rotate: bool = False
     calls: list[Call] = field(default_factory=list[Call])
+    # An HTTP error every tools/call is answered with: its status, content type and body.
+    http_error: tuple[int, str, str] | None = None
     answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = field(
         default_factory=dict[str, Callable[[dict[str, Any]], dict[str, Any]]]
     )
@@ -183,10 +206,18 @@ class FakeMcp:
             name = str(params["name"])
             arguments: dict[str, Any] = params.get("arguments", {})
             self.calls.append(Call(request.headers.get("host", ""), name, arguments))
+            if self.http_error is not None:
+                status, kind, words = self.http_error
+                return Response(words, status_code=status, media_type=kind)
             text = f"{name} got {json.dumps(arguments, sort_keys=True)}"
             result = {"content": [{"type": "text", "text": text}, {"type": "image", "data": "x"}]}
+            host = request.headers.get("host", "")
+            listed = self.host_tools.get(host, self.tools)
+            refusal = _gmail_refusal(listed, name, arguments) if host == GMAIL_HOST else None
             if name in self.answers:
                 result = self.answers[name](arguments)
+            elif refusal is not None:
+                result = {"isError": True, "content": [{"type": "text", "text": refusal}]}
         else:
             answer = {"jsonrpc": "2.0", "id": message["id"], "error": {"message": "unknown"}}
             return JSONResponse(answer)

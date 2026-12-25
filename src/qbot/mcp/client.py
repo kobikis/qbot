@@ -10,7 +10,8 @@ sends besides the answer it waits for. It never follows a redirect, reads at mos
 `MAX_ANSWER_BYTES` of an answer, and gives up after the session's time.
 
 What a server answers is untrusted text: a call's result is reduced to its text parts (anything
-else is named by its type alone), and a server's error is one short line.
+else is named by its type alone), and a server's error is one short line. An HTTP error's reason
+is left out if it holds the connection's credential.
 """
 
 import contextlib
@@ -32,6 +33,9 @@ CLIENT_INFO = {"name": "qbot", "version": "1.0.0"}
 MAX_ANSWER_BYTES = 2_000_000
 MAX_PAGES = 20
 SESSION_SECONDS = 30.0
+# How much of an HTTP error's body is read for its reason.
+MAX_ERROR_BYTES = 64_000
+REASON_LIMIT = 200
 
 type Refusal = Literal["unreachable", "refused-host", "server-refused", "server-error", "timeout"]
 
@@ -42,10 +46,14 @@ TOO_LONG = "The MCP server took too long to answer, so qbot gave up."
 class McpFailure(Exception):
     """Why a session with an MCP server stopped, in words for the Owner (never a credential)."""
 
-    def __init__(self, refusal: Refusal, words: str, *, offers_oauth: bool = False) -> None:
+    def __init__(
+        self, refusal: Refusal, words: str, *, offers_oauth: bool = False, said: str = ""
+    ) -> None:
         super().__init__(words)
         self.refusal: Refusal = refusal
         self.words = words
+        # The server's own words, when `words` quotes them: someone else's text.
+        self.said = said
         # The server's refusal named its OAuth metadata (RFC 9728's `resource_metadata`): it
         # takes an OAuth sign-in (qbot#78).
         self.offers_oauth = offers_oauth
@@ -105,12 +113,29 @@ class Session:
             async with self._http.stream(
                 "POST", self._url, content=json.dumps(message), headers=self._headers()
             ) as response:
-                _check_status(response.status_code, response.headers.get("www-authenticate", ""))
+                status = response.status_code
+                reason = "" if status < 400 or status == 401 else await self._reason(response)
+                _check_status(status, response.headers.get("www-authenticate", ""), reason)
                 yield response
         except httpx.ReadTimeout:
             raise McpFailure("timeout", TOO_LONG) from None
         except httpx.HTTPError as error:
             raise McpFailure("unreachable", _transport_words(error)) from None
+
+    async def _reason(self, response: httpx.Response) -> str:
+        """Why the server answered with an HTTP error, as it says itself; "" when it doesn't, or
+        when its words hold the credential qbot sent."""
+        data = b""
+        with contextlib.suppress(httpx.HTTPError):
+            async for chunk in response.aiter_bytes():
+                data += chunk
+                if len(data) > MAX_ERROR_BYTES:
+                    return ""
+        text = data.decode("utf-8", "replace")
+        secrets = [part for value in self._credential.values() for part in value.split()]
+        if any(secret in text for secret in secrets if len(secret) >= 8):
+            return ""
+        return _reason_in(text, response.headers.get("content-type", "").lower())
 
     async def call(self, method: str, params: dict[str, Any]) -> Any:
         request_id = self._next_id
@@ -128,6 +153,7 @@ class Session:
             raise McpFailure(
                 "server-error",
                 f"The MCP server answered {method} with an error" + (f": {said}." if said else "."),
+                said=said,
             )
         return answer.get("result")
 
@@ -234,11 +260,39 @@ def _transport_words(error: httpx.HTTPError) -> str:
     return UNREACHABLE
 
 
-def _check_status(status: int, challenge: str = "") -> None:
+def _reason_in(text: str, content_type: str) -> str:
+    """The reason in an HTTP error's body, on one short line: a JSON error's message (JSON-RPC's,
+    Google's, OAuth's, or a tool result's text), or a plain-text body."""
+    found: Any = None
+    try:
+        body: Any = json.loads(text)
+    except ValueError:
+        found = text if content_type.startswith("text/plain") else None
+    else:
+        # Google's APIs may wrap the error in a list.
+        first: Any = body
+        if isinstance(body, list):
+            first = next(iter(cast(list[Any], body)), None)
+        answer = cast(dict[str, Any], first) if isinstance(first, dict) else {}
+        error: Any = answer.get("error")
+        result: Any = answer.get("result")
+        if isinstance(error, dict):
+            found = cast(dict[str, Any], error).get("message")
+        elif isinstance(result, dict):
+            content: Any = cast(dict[str, Any], result).get("content")
+            found = _content_text(cast(list[Any], content)) if isinstance(content, list) else None
+        else:
+            found = answer.get("error_description") or answer.get("message") or error
+    return one_line(found, REASON_LIMIT) if isinstance(found, str) else ""
+
+
+def _check_status(status: int, challenge: str = "", reason: str = "") -> None:
+    said = f" It said: {reason}" if reason else ""
     if status in (401, 403):
         raise McpFailure(
             "server-refused",
-            "The MCP server refused qbot's sign-in.",
+            f"The MCP server refused qbot's sign-in.{said}",
+            said=reason,
             offers_oauth="resource_metadata=" in challenge.lower(),
         )
     if 300 <= status < 400:
@@ -246,7 +300,11 @@ def _check_status(status: int, challenge: str = "") -> None:
             "server-error", "The MCP server answered with a redirect, which qbot never follows."
         )
     if not 200 <= status < 300:
-        raise McpFailure("server-error", f"The MCP server answered {status}, not as MCP does.")
+        raise McpFailure(
+            "server-error",
+            f"The MCP server answered with an HTTP error ({status}).{said}",
+            said=reason,
+        )
 
 
 async def _drain(response: httpx.Response) -> None:

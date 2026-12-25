@@ -976,6 +976,7 @@ class McpConnections:
             result, now = await self._call(connection, tool, pinned_version, dict(args.arguments))
         except McpFailure as failure:
             words = failure.words
+            log.warning("Task %s: %s on %s failed: %s", ctx.task_id, tool, name, words)
             if failure.refusal in ("server-refused", "refused-host"):
                 await _write_for_task(ctx, lambda db: store.set_problem(db, name, words))
                 self._changed(name, problem=words)
