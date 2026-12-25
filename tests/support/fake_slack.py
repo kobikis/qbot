@@ -76,6 +76,7 @@ class FakeSlack:
         self.messages: list[Sent] = []
         self._ts = itertools.count(1)
         self.refuse: str | None = None
+        self.refused: list[str] = []
         self.refuse_tables = False
         # Pictures shared (qbot#86), and Slack's error for an upload, as without files:write.
         self.images: list[SlackImage] = []
@@ -131,6 +132,7 @@ class FakeSlack:
 
     def post(self, message: SlackMessage) -> Posted:
         if self.refuse is not None:
+            self.refused.append(message.text)
             raise SlackApiError(self.refuse)
         if self.refuse_tables and any(b["type"] == "table" for b in message.blocks or []):
             raise SlackApiError("invalid_blocks")
