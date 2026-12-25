@@ -97,6 +97,12 @@ Gmail connection with `search_threads` On, events through a Calendar connection 
 records what's there; then each new item fires once, as a chat of its own, answered where you asked for the
 watch. At most 20 watches and 10 firings a watch a day; one whose check fails 10 times in a row pauses itself.
 
+Ask qbot about trains in Israel in any chat, in English or Hebrew: "when is the next train from Tel Aviv to
+Haifa?", "which train gets me to Jerusalem by 9:00 tomorrow?". There is nothing to set up. The times are
+Israel Railways' timetable and announcements, not live delays, and come from the API behind its website, which
+may change without notice; qbot then says it couldn't look. Once a chat has read something private, such as
+your calendar, qbot asks the railway nothing: start a new one.
+
 Skills live in `~/.local/share/qbot/skills/` (one folder each), added on the Skills page (a folder, a
 SKILL.md, or a zip of one Skill) or with **Save as skill** under an answer, which waits for your approval in
 the Inbox. qbot has no shell, so an upload's script files are left out, and the review says which. Don't edit

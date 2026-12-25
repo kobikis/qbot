@@ -26,6 +26,7 @@ from support.fake_anthropic import FakeAnthropic
 from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
 from support.fake_hearing import FakeHearing
+from support.fake_railway import FakeRailway
 from support.fake_slack import FakeSocketMode
 from support.fake_slack import web_transport as slack_web_transport
 from support.fakes import MemorySecretStore
@@ -60,12 +61,13 @@ def local_client(
     telegram_api: BotApi | None = None,
     browser: BrowserDriver | None = None,
     hearing: Ears | None = None,
+    railways_transport: AsyncBaseTransport | None = None,
     **kwargs: Any,
 ) -> Generator[TestClient]:
     """The app, with the agent in-process on the demo fake model unless `agent_runner` says
-    otherwise, and a fake Anthropic and a fake GitHub unless `anthropic` and `github_transport`
-    say otherwise: a test never reaches Docker, a real model or GitHub (the app's own routing
-    question to Claude included)."""
+    otherwise, and a fake Anthropic, GitHub and railway unless `anthropic`, `github_transport` and
+    `railways_transport` say otherwise: a test never reaches Docker, a real model, GitHub or the
+    railway (the app's own routing question to Claude included)."""
     app = create_app(
         settings,
         secret_store=secret_store if secret_store is not None else MemorySecretStore(),
@@ -85,6 +87,9 @@ def local_client(
         telegram_api=telegram_api,
         browser=browser if browser is not None else FakeBrowser(),
         hearing=hearing if hearing is not None else FakeHearing(),
+        railways_transport=railways_transport
+        if railways_transport is not None
+        else FakeRailway().transport(),
     )
     with TestClient(app, base_url=settings.origin, client=(client_host, 50123), **kwargs) as client:
         yield client

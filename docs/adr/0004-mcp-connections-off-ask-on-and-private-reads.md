@@ -138,3 +138,22 @@ So the model is told once, where it reads it next, and the gateway stays the con
 always was. The next run, a later Task of the Conversation or this Task after an approval,
 starts with the tool left out. `tool_search` never finds a closed tool (ADR-0003 amendment
 qbot#80).
+
+## Amendment (qbot#110): Israel Railways, asked by qbot itself
+
+"qbot reaches other apps only through MCP servers the Owner adds" has a second exception, after
+GitHub (ADR-0001 amendment qbot#17). The railway's MCP server runs only on the machine that calls
+it, and qbot reaches MCP servers only on the public internet, so qbot asks the railway itself
+(`qbot.railways`).
+
+- **Three fixed addresses**, all at `rail-api.rail.co.il`: stations, trains and announcements. The
+  app sends the requests and follows no redirect; the agent never names an address.
+- **No account and no secret.** The key it sends is the one rail.co.il gives every visitor's browser.
+- **Outbound, not a private read.** A timetable is public data, so reading it closes nothing. A
+  question carries a station pair, a day and a time to the railway, so the tools close after a
+  private read, like any other operator's. A train that fits the Owner's calendar therefore can't
+  be looked up in the same Task: letting the railway receive what qbot read is the Owner's
+  decision, not made here.
+- **External content.** Every answer marks its Task before it goes back.
+
+This isn't a pattern for reaching apps that hold the Owner's data: those stay MCP connections.
