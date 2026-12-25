@@ -108,6 +108,39 @@ async def test_the_agent_reports_its_plan_its_steps_then_the_answer(gateway: Gat
     ]
 
 
+LONG = "Leaving the policy: " + "ask Michal how, from when, and whether she can come back. " * 8
+
+
+def _saying(text: str, call_id: str) -> AIMessage:
+    """A tool call with words beside it."""
+    message = _call("search_notes", call_id, query="dentist")
+    return message.model_copy(update={"content": text})
+
+
+async def test_an_answer_written_before_the_last_tool_call_isnt_lost(gateway: Gateway) -> None:
+    # The model wrote its answer beside one more tool call, then only closed: the Owner got the
+    # closing words alone. What it says of its next step stays out of the answer.
+    model = scripted(_saying("Let me look.", "c1"), _saying(LONG, "c2"), "Added a to-do.")
+    events = await _run(gateway, open_task(gateway), model)
+
+    assert events[-1] == AnswerEvent(text=f"{LONG.strip()}\n\nAdded a to-do.")
+
+
+async def test_an_answer_said_again_at_the_end_is_shown_once(gateway: Gateway) -> None:
+    model = scripted(_saying(LONG, "c1"), f"{LONG}\n\nAdded a to-do.")
+    events = await _run(gateway, open_task(gateway), model)
+
+    assert events[-1] == AnswerEvent(text=f"{LONG}\n\nAdded a to-do.")
+
+
+async def test_an_earlier_tasks_answer_stays_out_of_the_next_one(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+    await _run(gateway, grant, scripted(_saying(LONG, "c1"), "Added a to-do."))
+    events = await _run(gateway, grant, scripted("Nothing was sent."), "Did you send it?")
+
+    assert events[-1] == AnswerEvent(text="Nothing was sent.")
+
+
 async def test_the_agent_calls_qbots_tools_through_the_gateway(gateway: Gateway) -> None:
     grant = open_task(gateway)
     model = Recording(

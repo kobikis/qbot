@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage
 import support.approval_area
 import support.flaky_approval_area
 import support.flaky_approval_area.flaky_send.gateway_tools as flaky
+from qbot.agent.fake_model import scripted
 from qbot.agent.protocol import Decision, TaskRequest
 from qbot.gateway import Gateway
 from qbot.gateway.tools import Approved, ToolRegistry, discover_tools
@@ -189,6 +190,26 @@ def test_approve_runs_the_tool_once_and_the_task_answers(
     assert again.json() == {"detail": "That Proposal was already approved."}
     assert client.post(f"/api/inbox/{proposal['id']}/reject").status_code == 409
     assert SENT == ["Dana: Running late."]
+
+
+def test_an_answer_written_before_the_owner_decided_is_kept(
+    make_app: Callable[[Model], App],
+) -> None:
+    # The run that carries on after the decision is a new one, maybe in another container.
+    plan = "Dana's meeting moved, so tell her you're running late. " * 8
+
+    def model(request: TaskRequest) -> Any:
+        if request.decisions is not None:
+            return scripted("Sent it.")
+        return scripted(AIMessage(content=plan, tool_calls=[send_call()]))
+
+    client = make_app(model).client
+    task = _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+
+    _decide(client, proposal["id"], "approve")
+
+    assert _until(client, task["id"], "done")["answer"] == f"{plan.strip()}\n\nSent it."
 
 
 def test_reject_tells_the_model_it_was_refused_and_nothing_runs(
