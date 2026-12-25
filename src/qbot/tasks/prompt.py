@@ -59,6 +59,8 @@ def system_prompt(now: datetime, parts: list[str] | None = None) -> str:
         "and briefly, in Markdown.\n"
         "For a request with several parts, first write a short Plan with write_todos and keep "
         "it up to date as you work.\n"
+        "Make every tool call first, adding a to-do included. Then write the whole answer, once, "
+        "as your last message.\n"
         "Earlier messages in this conversation are the Owner's earlier requests and your "
         "answers: a follow-up may refer to them. The last message is the request to answer.\n"
         f"{WORK}\n"
