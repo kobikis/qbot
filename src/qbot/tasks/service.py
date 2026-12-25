@@ -742,7 +742,7 @@ class TaskService:
             task_id,
             thread_id,
             model.choice,
-            subagent_model=model.subagents,
+            subagent_model=model.subagent_model,
             budget_usd=None if budget is None else budget.usd,
             monthly_limit_usd=None if budget is None else budget.monthly_limit_usd,
             ollama_base=model.ollama_base,
@@ -773,7 +773,7 @@ class TaskService:
                     self._clock(), area_prompt_parts(self._database, task_id)
                 ),
                 model=model.choice,
-                subagent_model=model.subagents,
+                subagent_model=model.subagent_model,
                 key=grant.key,
                 resume=row["runs"] > 0,
                 read_private=read_private,

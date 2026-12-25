@@ -23,6 +23,7 @@ from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.model import settings as model_settings
 from qbot.model.catalog import CLAUDE_MODEL_IDS
+from qbot.model.task import load_task_model
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner, through_gateway
 from support import fake_anthropic, fake_ollama
@@ -657,6 +658,17 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
     assert _subagents(next_task) == "claude-sonnet-5-6"
     assert next_task.model.name == "claude-opus-5-5"
     assert later["model"] == "Opus 5.5"
+
+
+def test_a_task_kept_before_subagents_had_a_model_still_loads_on_one_model() -> None:
+    kept = (
+        '{"choice":{"provider":"anthropic","name":"claude-sonnet-5-6","context_tokens":null,'
+        '"effort":"high"},"label":"Sonnet 5.6","budget_usd":1.0,"ollama_base":null}'
+    )
+
+    model = load_task_model(kept)
+
+    assert (model.choice.name, model.subagent_model) == ("claude-sonnet-5-6", None)
 
 
 def _subagents(request: TaskRequest) -> str | None:

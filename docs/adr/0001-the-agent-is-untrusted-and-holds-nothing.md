@@ -65,7 +65,8 @@ stale image with "Rebuild it with `make agent-image`".
 ## Amendment (qbot#5): Ollama through the gateway, and the budget held there
 
 **The model a Task runs on** is chosen by the app when the Task starts (Settings → Model) and fixed in its
-grant: Claude (a listed model) or a model on Ollama. A key for a Task on Claude can't reach Ollama, and one
+grant: Claude (a listed model, and another for its Subagents on a harder request, ADR-0006) or a model on
+Ollama. A key for a Task on Claude can't reach Ollama, and one
 for a Task on Ollama can't reach Claude.
 
 **Ollama** is reached only through the gateway, like Claude. The gateway forwards `POST /ollama/api/chat`,

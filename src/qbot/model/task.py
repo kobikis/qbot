@@ -43,7 +43,7 @@ class TaskModel:
     budget_usd: float | None = None
     ollama_base: str | None = None
     # What its Subagents run on, when that isn't `choice`: a harder request's, the routine model.
-    subagents: ModelChoice | None = None
+    subagent_model: ModelChoice | None = None
 
 
 _TASK_MODEL = TypeAdapter(TaskModel)
@@ -121,7 +121,7 @@ class TaskModels:
                 choice=_on_claude(name, everyday=everyday),
                 label=claude_label(name),
                 budget_usd=current.task_budget_usd,
-                subagents=_on_claude(current.routine_model) if harder else None,
+                subagent_model=_on_claude(current.routine_model) if harder else None,
             ),
             question,
         )

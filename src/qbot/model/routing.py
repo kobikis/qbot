@@ -13,6 +13,9 @@ An everyday request of the Owner's (routine, or unasked because both models are 
 and a Watch's run at the model's full effort: high on Sonnet (`catalog.FULL_EFFORT`), the model's
 own default on the others.
 
+A request sent to the model for harder requests hands its Subagents the routine model (qbot#69).
+Every other Task's Subagents run on the Task's own model, one the Owner named included.
+
 The question goes through the app's own Anthropic client, never the agent (`qbot.model.task`).
 """
 

@@ -258,8 +258,9 @@ async def run_task(
 ) -> None:
     """Runs the Task on `model`, and its Subagents on `subagent_model` (missing, on `model`)."""
     try:
-        helper_model = subagent_model if subagent_model is not None else model
-        for each in (model, helper_model):
+        if subagent_model is None:
+            subagent_model = model
+        for each in (model, subagent_model):
             fit_context(each, request.context_tokens)
         found = await gateway_tools(gateway)
         skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
@@ -298,7 +299,7 @@ async def run_task(
             tools=found.tools,
             system_prompt=request.system_prompt,
             middleware=middleware,
-            subagents=[qbot_subagent(qbot_middleware(), helper_model)],
+            subagents=[qbot_subagent(qbot_middleware(), subagent_model)],
             backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(found.needs_approval),
