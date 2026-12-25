@@ -1,6 +1,6 @@
 ---
 name: brief
-description: Rules for a morning brief, a daily or weekly digest, or a news roundup - a source for every item, fresh items only, and a confidence for each claim. Read it for every such request, as well as any other Skill for the digest, and before you gather anything.
+description: Rules for a morning brief, a daily or weekly digest, or a news roundup - a source for every item, fresh items only, a confidence for each claim, and a warning of tomorrow's flights and early starts. Read it for every such request, as well as any other Skill for the digest, and before you gather anything.
 ---
 # Brief
 
@@ -31,6 +31,20 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 - Keep an older item only if it still needs the Owner, such as an unanswered mail. Mark it: "older, from 12 December, still open".
 - Give every item its date. Leave out news whose date you can't find.
 - What is coming up, such as today's events and deadlines, is not old news: the window doesn't apply to it.
+
+## Tomorrow
+
+A daily brief that covers the calendar also looks at tomorrow, so an early start is never a surprise. Do this even when the request asks only for the last 24 hours, and even when another Skill for the digest has no place for it. Leave it out of a weekly digest or a news roundup.
+
+- Look from midnight tonight until 6:00 the day after tomorrow, since the Owner sets out tomorrow for a flight that leaves just after midnight. If the request says the next brief comes later than tomorrow, such as after a weekend, look until 6:00 the day after that brief, and name the day of each thing you tell.
+- Read those hours in every calendar you read for today. Then search the mail once for a booking, by those dates and not by the word "tomorrow", with no limit on how old the mail is.
+- Tell only these, each once:
+  - **Travel:** a flight, or another long journey. Say when it leaves, from where, and its number, as the source gives them.
+  - **An early start:** an event that begins before 8:00. Skip all-day events, and events that repeat every day or every week.
+- Put it under the heading "Tomorrow", straight after what the Owner must do today. A booking in an old mail is not marked "older" here.
+- If there is nothing to tell, leave the heading out, and don't mention tomorrow unless the request asks about it.
+- If a calendar or the mail didn't answer, name it with the other things you couldn't check, and say that tomorrow is missing from it too.
+- Give times in the Owner's time zone. For a departure somewhere else, give the local time there, and say that it is local.
 
 ## Every claim has a confidence
 
