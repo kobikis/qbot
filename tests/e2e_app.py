@@ -42,6 +42,8 @@ A connection at gmailmcp.googleapis.com lists a fake Gmail's tools instead (`gma
 to Dana whose body the Owner edits in the Inbox before Send (web/e2e/replies.spec.ts).
 "Confirmed call: <connection> <text>" calls `<connection>__post_update`, which the server asks the
 Owner to confirm once they approved it (`support.confirming_model`, web/e2e/confirming.spec.ts).
+A connection at scoped.mcp.example offers a scope that only reads beside one that writes, so its
+sign-in asks what qbot may do (web/e2e/connections.spec.ts).
 
 The Browser is a fake serving the fixture pages (tests/fixtures/browser, `support.fake_browser`)
 at `BROWSER_PAGES`' addresses. "browse: <url> | <step>…" opens the page, takes each step and
@@ -125,6 +127,7 @@ SEND = "Send a message:"
 MCP_CALL = "MCP call:"
 CONFIRMED_CALL = "Confirmed call:"
 CONFIRM_HOST = "confirming.mcp.example"
+SCOPED_HOST = "scoped.mcp.example"
 REPLY = "Draft a reply:"
 # "Chart: <title>" draws a year of a share's price under the answer (qbot#84).
 CHART = "Chart:"
@@ -258,6 +261,7 @@ def create_e2e_app() -> FastAPI:
     post = tool("post_update", "Posts an update.", properties={"text": {"type": "string"}})
     fake_mcp = FakeMcp(
         host_tools={GMAIL_HOST: gmail_tools(), CONFIRM_HOST: [post]},
+        host_scopes={SCOPED_HOST: ["tasks:read", "tasks:write"]},
         confirms={"post_update": "Post this update for **everyone** to see?"},
     )
     origin = settings.origin

@@ -8,6 +8,8 @@ export type Switch = "off" | "ask" | "on";
 export type Kind = "read" | "action";
 export type SignIn = "none" | "header-token" | "oauth";
 export type Review = "new" | "changed" | "gone";
+/** What an OAuth sign-in lets qbot do (qbot.mcp.scopes, qbot#98). */
+export type Access = "read-only" | "full";
 
 export interface ToolDefinition {
   readonly name: string;
@@ -30,6 +32,8 @@ export interface McpTool {
   readonly review: Review | null;
   /** For a changed tool: what the Owner reviewed before. */
   readonly was: ToolDefinition | null;
+  /** It changes things and the sign-in is read-only: Off until the Owner signs in with more. */
+  readonly needsMore: boolean;
   readonly unusable: string | null;
   /** Sent back with a switch or a review, so it's set on what the page showed. */
   readonly version: string;
@@ -52,6 +56,11 @@ export interface McpConnection {
   readonly signedIn: boolean;
   readonly oauthIssuer: string | null;
   readonly signInProblem: string | null;
+  /** Null: signed in before qbot kept it, or never. */
+  readonly access: Access | null;
+  readonly grantedScopes: readonly string[] | null;
+  /** The Owner chose read-only, and the server granted more all the same. */
+  readonly grantedMore: boolean;
   readonly checkedAt: string | null;
   readonly tools: readonly McpTool[];
 }
@@ -69,6 +78,12 @@ export interface McpPage {
   readonly connections: readonly McpConnection[];
   readonly official: readonly OfficialServer[];
   readonly redirectUri: string;
+}
+
+/** The scopes each choice asks for; `readOnly` is null where the server offers no such choice. */
+export interface SignInChoice {
+  readonly readOnly: readonly string[] | null;
+  readonly full: readonly string[];
 }
 
 export interface SignInFinished {
@@ -123,6 +138,21 @@ export function secretToPaste(connection: McpConnection): "token" | "client" | u
   if (connection.signIn === "header-token") return connection.status === "connected" ? undefined : "token";
   if (connection.signIn === "oauth") return connection.signedIn ? undefined : "client";
   return undefined;
+}
+
+/**
+ * What a sign-in starts out set to: what the connection has now; full access for one signed in
+ * before qbot kept it (so signing in again changes nothing unasked); read-only for a new one.
+ */
+export function startingAccess(connection: McpConnection): Access {
+  return connection.access ?? (connection.checkedAt === null ? "read-only" : "full");
+}
+
+/** The card's line on what the last sign-in was granted, if qbot is signed in. */
+export function accessLine(connection: McpConnection): string | undefined {
+  if (!connection.signedIn) return undefined;
+  if (connection.access === null) return "Access: not known, since you signed in before qbot kept it. Sign in again to see it, or to give less.";
+  return connection.access === "read-only" ? "Access: read-only" : "Access: full";
 }
 
 /** What the card says about the tools waiting for the Owner, if any. */

@@ -7,6 +7,8 @@ software-factory's mcp-oauth, ADR-0004):
   client ID (and secret) the Owner pasted;
 - send the Owner's browser to consent with PKCE (S256), state and the resource indicator
   (RFC 8707), and trade the code for a refresh token;
+- ask for the scopes the Owner chose, and no others (`qbot.mcp.scopes`), and read which the
+  server granted;
 - trade the refresh token for short-lived access tokens when a call needs one.
 
 Every URL is HTTPS on the public internet (`qbot.mcp.net`) and no redirect is followed, so a
@@ -32,6 +34,7 @@ type ClientAuth = Literal["none", "client_secret_basic", "client_secret_post"]
 
 CLIENT_NAME = "qbot"
 MAX_ANSWER = 256_000
+SCOPE_LIMIT = 300
 GOOGLE_ISSUER = "https://accounts.google.com"
 # A value the Keychain keeps: one line of printable ASCII, no space at either end.
 _KEEPABLE_LIMIT = 8192
@@ -154,6 +157,16 @@ def _keepable(value: Any, limit: int = _KEEPABLE_LIMIT) -> bool:
 def _strings(value: Any) -> list[str]:
     return (
         [v for v in cast(list[Any], value) if isinstance(v, str)] if isinstance(value, list) else []
+    )
+
+
+def _is_scope(value: str) -> bool:
+    """A scope as RFC 6749 writes one: printable ASCII with no space, quote or backslash."""
+    return (
+        0 < len(value) <= SCOPE_LIMIT
+        and value.isascii()
+        and value.isprintable()
+        and not any(character in value for character in ' "\\')
     )
 
 
@@ -287,11 +300,7 @@ async def discover(http: httpx.AsyncClient, server: str) -> Discovery:
         )
     registration_value: Any = metadata.get("registration_endpoint")
     registration = None if registration_value is None else _https(registration_value)
-    asked = [
-        s
-        for s in _strings(resource_meta.get("scopes_supported"))
-        if s.isascii() and s.isprintable() and " " not in s and '"' not in s and "\\" not in s
-    ]
+    asked = [s for s in _strings(resource_meta.get("scopes_supported")) if _is_scope(s)]
     if "offline_access" in _strings(metadata.get("scopes_supported")) and (
         "offline_access" not in asked
     ):
@@ -338,6 +347,7 @@ async def register(http: httpx.AsyncClient, discovery: Discovery, redirect_uri: 
         "token_endpoint_auth_method": "none",
     }
     if discovery.scopes:
+        # The most qbot may ever ask as this client; each sign-in asks for what the Owner chose.
         body["scope"] = " ".join(discovery.scopes)
     status, answer = await _send(
         http,
@@ -367,7 +377,13 @@ async def register(http: httpx.AsyncClient, discovery: Discovery, redirect_uri: 
 
 
 def authorization_url(
-    discovery: Discovery, client: Client, *, redirect_uri: str, state: str, verifier: str
+    discovery: Discovery,
+    client: Client,
+    *,
+    scopes: tuple[str, ...],
+    redirect_uri: str,
+    state: str,
+    verifier: str,
 ) -> str:
     query = {
         "response_type": "code",
@@ -378,8 +394,8 @@ def authorization_url(
         "code_challenge_method": "S256",
         "resource": discovery.resource,
     }
-    if discovery.scopes:
-        query["scope"] = " ".join(discovery.scopes)
+    if scopes:
+        query["scope"] = " ".join(scopes)
     if _same_issuer(discovery.issuer, GOOGLE_ISSUER):
         # Google knows no offline_access scope: it gives a refresh token for access_type=offline.
         query["access_type"] = "offline"
@@ -410,13 +426,30 @@ def _said(answer: dict[str, Any] | None) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class Redeemed:
+    refresh_token: str
+    # The scopes the server says it granted; None: it didn't say, so the ones asked for
+    # (RFC 6749, section 5.1).
+    granted: tuple[str, ...] | None
+
+
+def _granted(answer: dict[str, Any]) -> tuple[str, ...] | None:
+    said: Any = answer.get("scope")
+    if not isinstance(said, str):
+        return None
+    # Separated by spaces, as OAuth has it, or by commas, as Slack does.
+    found = [s for s in said.replace(",", " ").split() if _is_scope(s)]
+    return tuple(dict.fromkeys(found)) or None
+
+
 async def redeem(
     http: httpx.AsyncClient,
     grant: Grant,
     *,
     code: str,
     verifier: str,
-) -> str:
+) -> Redeemed:
     """Trades the authorization code for a refresh token (the access token is dropped)."""
     form = {
         "grant_type": "authorization_code",
@@ -435,7 +468,8 @@ async def redeem(
         raise OAuthProblem(
             f"{host} refused to hand over the sign-in ({status}{': ' + why if why else ''})."
         )
-    refresh_token: Any = (answer or {}).get("refresh_token")
+    answer = answer or {}
+    refresh_token: Any = answer.get("refresh_token")
     if refresh_token is None:
         raise OAuthProblem(
             f"{host} gave no refresh token, so qbot couldn't stay signed in. The server may need "
@@ -443,7 +477,7 @@ async def redeem(
         )
     if not _keepable(refresh_token):
         raise OAuthProblem(f"{host} gave a refresh token qbot couldn't keep in the Keychain.")
-    return refresh_token
+    return Redeemed(refresh_token=refresh_token, granted=_granted(answer))
 
 
 @dataclass(frozen=True)

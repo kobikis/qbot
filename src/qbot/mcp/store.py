@@ -8,13 +8,19 @@ reviewed (`pinned`):
 - `"changed"`: the server lists it differently from what the Owner reviewed;
 - `"gone"`: the server no longer lists it.
 A tool qbot may not use until the Owner reviews it is never offered to the agent.
+
+While a connection's sign-in is read-only (`access`, qbot#98), a tool that needs more
+(`needs_more`) is Off, whatever the Owner had chosen; their choice (`chosen`) is back once they
+sign in with full access.
 """
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from typing import Literal, cast
 
 from qbot.mcp.definitions import Definition, Kind, Switch, from_json, stored
+from qbot.mcp.scopes import Access
 
 type Review = Literal["new", "changed", "gone"]
 type SignIn = Literal["none", "header-token", "oauth"]
@@ -24,10 +30,22 @@ type SignIn = Literal["none", "header-token", "oauth"]
 class Tool:
     connection: str
     name: str
-    switch: Switch
+    # The Owner's switch, kept while `switch` says Off because the sign-in is read-only.
+    chosen: Switch
     label: Kind | None
     listed: Definition | None
     pinned: Definition | None
+    read_only_access: bool = False
+
+    @property
+    def needs_more(self) -> bool:
+        """It changes things, as far as the server and the Owner say, and the sign-in only
+        reads. One that either calls a read is worth a try: the server has the last word."""
+        return self.read_only_access and self.kind == "action" and self.shown.kind == "action"
+
+    @property
+    def switch(self) -> Switch:
+        return "off" if self.needs_more else self.chosen
 
     @property
     def review(self) -> Review | None:
@@ -67,6 +85,9 @@ class Connection:
     oauth_issuer: str | None
     signed_in_at: str | None
     sign_in_problem: str | None
+    # What its sign-in lets qbot do, and the scopes granted; None: not known, or never signed in.
+    access: Access | None
+    granted_scopes: tuple[str, ...] | None
     added_at: str
     tools: tuple[Tool, ...]
 
@@ -75,22 +96,23 @@ class Connection:
         return self.sign_in != "oauth" or self.signed_in_at is not None
 
 
-def _tool(row: sqlite3.Row) -> Tool:
+def _tool(row: sqlite3.Row, access: Access | None) -> Tool:
     return Tool(
         connection=row["connection"],
         name=row["name"],
-        switch=cast(Switch, row["switch"]),
+        chosen=cast(Switch, row["switch"]),
         label=cast(Kind | None, row["kind"]),
         listed=None if row["listed"] is None else from_json(row["listed"]),
         pinned=None if row["pinned"] is None else from_json(row["pinned"]),
+        read_only_access=access == "read-only",
     )
 
 
 def connections(db: sqlite3.Connection) -> list[Connection]:
     """Every connection, in the order the Owner added them, with its tools in the server's."""
-    tools: dict[str, list[Tool]] = {}
+    tools: dict[str, list[sqlite3.Row]] = {}
     for row in db.execute("SELECT * FROM mcp_tools ORDER BY connection, position, name"):
-        tools.setdefault(row["connection"], []).append(_tool(row))
+        tools.setdefault(row["connection"], []).append(row)
     return [
         Connection(
             name=row["name"],
@@ -105,8 +127,12 @@ def connections(db: sqlite3.Connection) -> list[Connection]:
             oauth_issuer=row["oauth_issuer"],
             signed_in_at=row["signed_in_at"],
             sign_in_problem=row["sign_in_problem"],
+            access=row["access"],
+            granted_scopes=None
+            if row["granted_scopes"] is None
+            else tuple(json.loads(row["granted_scopes"])),
             added_at=row["added_at"],
-            tools=tuple(tools.get(row["name"], [])),
+            tools=tuple(_tool(tool, row["access"]) for tool in tools.get(row["name"], [])),
         )
         for row in db.execute("SELECT * FROM mcp_connections ORDER BY added_at, rowid")
     ]
@@ -197,11 +223,19 @@ def set_public_answers(db: sqlite3.Connection, name: str, public: bool) -> None:
     db.execute("UPDATE mcp_connections SET public_answers = ? WHERE name = ?", (int(public), name))
 
 
-def signed_in(db: sqlite3.Connection, name: str, *, issuer: str, now: str) -> None:
+def signed_in(
+    db: sqlite3.Connection,
+    name: str,
+    *,
+    issuer: str,
+    access: Access,
+    granted: tuple[str, ...],
+    now: str,
+) -> None:
     db.execute(
-        "UPDATE mcp_connections SET oauth_issuer = ?, signed_in_at = ?, sign_in_problem = NULL, "
-        "problem = NULL WHERE name = ?",
-        (issuer, now, name),
+        "UPDATE mcp_connections SET oauth_issuer = ?, signed_in_at = ?, access = ?, "
+        "granted_scopes = ?, sign_in_problem = NULL, problem = NULL WHERE name = ?",
+        (issuer, now, access, json.dumps(granted), name),
     )
 
 

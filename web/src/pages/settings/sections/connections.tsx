@@ -15,19 +15,23 @@ import {
   SIGN_IN_LABELS,
   STATUS_LABELS,
   SWITCH_CHOICES,
+  accessLine,
   connectionNameProblem,
   connectionNeeds,
   readsToAllow,
   schemaText,
   secretToPaste,
   signInReturn,
+  startingAccess,
   toolCountLine,
   toolsNeeds,
   waitingSummary,
+  type Access,
   type McpConnection,
   type McpPage,
   type McpTool,
   type SignIn,
+  type SignInChoice,
   type SignInFinished,
   type Switch,
 } from "../connections";
@@ -246,6 +250,8 @@ function ConnectionCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
+  // Choosing what the sign-in may do, before the browser goes to the server's consent page.
+  const [choosing, setChoosing] = useState<{ choice: SignInChoice; access: Access; tool?: string; asked: number }>();
   const titleId = useId();
   const bodyId = useId();
   const toolsId = useId();
@@ -265,13 +271,24 @@ function ConnectionCard({
     }
   }
 
-  async function connect() {
+  async function signIn(work: () => Promise<void>) {
     try {
-      const { url } = await api<{ url: string }>(path(connection.name, "/sign-in"), { method: "POST" });
-      window.location.assign(url);
+      await work();
     } catch (caught) {
       showToast({ kind: "error", title: "Couldn't start signing in", description: problem(caught) });
     }
+  }
+
+  async function goSignIn(access: Access) {
+    const { url } = await api<{ url: string }>(path(connection.name, "/sign-in"), { body: { access } });
+    window.location.assign(url);
+  }
+
+  /** Asks what the sign-in may do, where the server offers a choice. `tool`: what needs more. */
+  async function connect(access: Access, tool?: string) {
+    const choice = await api<SignInChoice>(path(connection.name, "/sign-in"));
+    if (choice.readOnly === null) await goSignIn("full");
+    else setChoosing({ choice, access, asked: Date.now(), ...(tool !== undefined && { tool }) });
   }
 
   async function remove() {
@@ -316,7 +333,7 @@ function ConnectionCard({
           </div>
           <div className="flex flex-wrap gap-2">
             {connection.signIn === "oauth" && (
-              <Button size="sm" variant={connection.signedIn ? "outline" : "default"} disabled={busy} onClick={() => void connect()}>
+              <Button size="sm" variant={connection.signedIn ? "outline" : "default"} disabled={busy} onClick={() => void run(() => signIn(() => connect(startingAccess(connection))))}>
                 {connection.signedIn ? "Sign in again" : "Connect"}
               </Button>
             )}
@@ -347,6 +364,20 @@ function ConnectionCard({
             )}
           </div>
         </div>
+        {choosing !== undefined && (
+          <ChooseAccess
+            key={choosing.asked}
+            connection={connection.name}
+            tool={choosing.tool}
+            choice={choosing.choice}
+            access={choosing.access}
+            busy={busy}
+            onChoose={(access) => setChoosing({ ...choosing, access })}
+            onContinue={() => void run(() => signIn(() => goSignIn(choosing.access)))}
+            onCancel={() => setChoosing(undefined)}
+          />
+        )}
+        <Granted connection={connection} />
         {connection.problem !== null && (
           <p role="alert" className="m-0 text-sm text-failed">
             {connection.problem}
@@ -388,13 +419,115 @@ function ConnectionCard({
               className="m-0 flex list-none flex-col divide-y divide-border-subtle rounded-lg border border-border-subtle p-0"
             >
               {connection.tools.map((tool) => (
-                <ToolRow key={tool.name} connection={connection.name} tool={tool} onChanged={onChanged} />
+                <ToolRow
+                  key={tool.name}
+                  connection={connection.name}
+                  tool={tool}
+                  onChanged={onChanged}
+                  onNeedsMore={() => void run(() => signIn(() => connect("full", tool.name)))}
+                />
               ))}
             </ul>
           </>
         )}
       </div>
     </li>
+  );
+}
+
+/** Scopes, as the server names them: plain text. */
+function ScopeList({ scopes, label }: { scopes: readonly string[]; label: string }) {
+  return (
+    <ul aria-label={label} className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0 font-mono text-xs break-all text-muted-foreground">
+      {scopes.map((scope) => (
+        <li key={scope}>{scope}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** What the last sign-in was granted, as the server said. */
+function Granted({ connection }: { connection: McpConnection }) {
+  const line = accessLine(connection);
+  if (line === undefined) return null;
+  const scopes = connection.grantedScopes ?? [];
+  return (
+    <div className="flex flex-col gap-1">
+      {scopes.length === 0 ? (
+        <p className="m-0 text-xs text-muted-foreground">{line}</p>
+      ) : (
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            {line} · {scopes.length === 1 ? "1 scope granted" : `${scopes.length} scopes granted`}
+          </summary>
+          <ScopeList scopes={scopes} label={`Scopes granted to ${connection.name}`} />
+        </details>
+      )}
+      {connection.grantedMore && (
+        <p className="m-0 text-sm text-needs-you">
+          You chose read-only, but the server granted more than that. qbot keeps the tools that change things Off all the same. Some servers add to
+          what you granted before: to cut it down, remove qbot&apos;s access on the server&apos;s own site, then sign in again.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What the sign-in may do: read-only or everything the server offers, with the exact scopes. */
+function ChooseAccess({
+  connection,
+  tool,
+  choice,
+  access,
+  busy,
+  onChoose,
+  onContinue,
+  onCancel,
+}: {
+  connection: string;
+  tool: string | undefined;
+  choice: SignInChoice;
+  access: Access;
+  busy: boolean;
+  onChoose: (access: Access) => void;
+  onContinue: () => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  // Asked from a tool far down the list, the choice would open out of sight.
+  useEffect(() => panel.current?.focus(), []);
+  const scopes = access === "read-only" ? (choice.readOnly ?? []) : choice.full;
+  return (
+    <div ref={panel} tabIndex={-1} role="group" aria-labelledby={id} className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2.5 outline-none">
+      <span id={id} className="text-sm font-medium">
+        What may qbot do on {connection}?
+      </span>
+      {tool !== undefined && <p className="m-0 text-sm">{tool} needs more than read-only access. Sign in again with full access, then set it. If it only reads, choose &quot;Treat it as a read&quot; on it instead.</p>}
+      <SegmentedControl
+        labelledBy={id}
+        value={access}
+        onChange={onChoose}
+        choices={[
+          { value: "read-only", label: "Read only", hint: "Tools that change things stay Off." },
+          { value: "full", label: "Full access", hint: "Everything the server offers." },
+        ]}
+      />
+      <details>
+        <summary className="cursor-pointer text-xs text-muted-foreground">
+          {scopes.length === 1 ? "The 1 scope" : `The ${scopes.length} scopes`} qbot asks for
+        </summary>
+        <ScopeList scopes={scopes} label="Scopes qbot asks for" />
+      </details>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={busy} onClick={onContinue}>
+          Continue to sign in
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -480,7 +613,17 @@ function ConnectionSwitch({
   );
 }
 
-function ToolRow({ connection, tool, onChanged }: { connection: string; tool: McpTool; onChanged: (changed: McpConnection) => void }) {
+function ToolRow({
+  connection,
+  tool,
+  onChanged,
+  onNeedsMore,
+}: {
+  connection: string;
+  tool: McpTool;
+  onChanged: (changed: McpConnection) => void;
+  onNeedsMore: () => void;
+}) {
   const [warning, setWarning] = useState<string>();
   const [busy, setBusy] = useState(false);
   const titleId = useId();
@@ -493,6 +636,10 @@ function ToolRow({ connection, tool, onChanged }: { connection: string; tool: Mc
   }
 
   function choose(value: Switch, confirmed = false) {
+    if (value !== "off" && tool.needsMore) {
+      onNeedsMore();
+      return;
+    }
     if (value === "on" && tool.onWarning !== null && !confirmed) {
       setWarning(tool.onWarning);
       return;
@@ -527,6 +674,7 @@ function ToolRow({ connection, tool, onChanged }: { connection: string; tool: Mc
       </div>
       {tool.description !== "" && <p className="m-0 text-sm break-words whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
       {tool.review === "gone" && <p className="m-0 text-xs text-muted-foreground">The server no longer lists it. Forget it, or Check again later.</p>}
+      {tool.needsMore && tool.review !== "gone" && <p className="m-0 text-xs text-muted-foreground">Off while the sign-in is read-only. Turning it on asks you to sign in again; if it only reads, treat it as a read.</p>}
       {tool.unusable !== null && <p className="m-0 text-xs text-failed">{tool.unusable}</p>}
       {warning !== undefined && (
         <div role="alertdialog" aria-label={`Switch ${tool.name} On?`} className="flex flex-col gap-2 rounded-lg border border-failed/40 px-3 py-2.5">
