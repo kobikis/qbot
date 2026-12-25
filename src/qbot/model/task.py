@@ -3,12 +3,12 @@ effect on the next Task.
 
 On Claude: the model (`qbot.model.routing`: the routine model, the model for harder requests, or
 the one the Owner named) and its per-Task budget, unless this month's spend has reached the
-monthly limit (`qbot.model.monthly`). The routing question is asked here, through the app's own
-Anthropic client with the Owner's key, never through the agent; what it used is the Task's. On
-Ollama: the model, after asking Ollama about it
-(it must still be there, run on this Mac and use tools), with `context_tokens` set from its
-context size, because deepagents can't learn it from Ollama: the agent sets `num_ctx` and its
-summarisation thresholds from it.
+monthly limit (`qbot.model.monthly`). A request routed to the model for harder requests hands its
+Subagents the routine model. The routing question is asked here, through the app's own Anthropic
+client with the Owner's key, never through the agent; what it used is the Task's. On Ollama: the
+model, after asking Ollama about it (it must still be there, run on this Mac and use tools), with
+`context_tokens` set from its context size, because deepagents can't learn it from Ollama: the
+agent sets `num_ctx` and its summarisation thresholds from it.
 """
 
 import asyncio
@@ -42,6 +42,8 @@ class TaskModel:
     label: str
     budget_usd: float | None = None
     ollama_base: str | None = None
+    # What its Subagents run on, when that isn't `choice`: a harder request's, the routine model.
+    subagent_model: ModelChoice | None = None
 
 
 _TASK_MODEL = TypeAdapter(TaskModel)
@@ -61,6 +63,11 @@ class ChosenModel:
     model: TaskModel
     # What the routing question used, if it was asked: part of the Task's cost.
     question: Usage | None = None
+
+
+def _on_claude(name: str, *, everyday: bool = False) -> ModelChoice:
+    effort = routing.EVERYDAY_EFFORT if everyday else FULL_EFFORT.get(name)
+    return ModelChoice(provider="anthropic", name=name, effort=effort)
 
 
 class TaskModels:
@@ -97,7 +104,7 @@ class TaskModels:
                 monthly.limit_reached(spent, current.monthly_limit_usd, now, zone)
             )
         question: Usage | None = None
-        everyday = False
+        everyday = harder = False
         if named is not None:
             name = named
         elif origin != "owner":
@@ -109,12 +116,12 @@ class TaskModels:
             harder, question = await self._harder(text, current.routine_model)
             name = current.harder_model if harder else current.routine_model
             everyday = not harder
-        effort = routing.EVERYDAY_EFFORT if everyday else FULL_EFFORT.get(name)
         return ChosenModel(
             TaskModel(
-                choice=ModelChoice(provider="anthropic", name=name, effort=effort),
+                choice=_on_claude(name, everyday=everyday),
                 label=claude_label(name),
                 budget_usd=current.task_budget_usd,
+                subagent_model=_on_claude(current.routine_model) if harder else None,
             ),
             question,
         )

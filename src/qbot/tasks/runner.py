@@ -25,12 +25,13 @@ from langchain_core.language_models import BaseChatModel
 
 from qbot.agent.fake_model import demo_model
 from qbot.agent.gateway_client import GatewayClient
-from qbot.agent.model import gateway_model
+from qbot.agent.model import AgentModels, gateway_models
 from qbot.agent.protocol import AgentEvent, TaskRequest
 from qbot.agent.run import run_task
 from qbot.gateway import Gateway
 
-ModelFactory = Callable[[TaskRequest], BaseChatModel]
+# One model for the whole Task, or the agent's and its Subagents'.
+ModelFactory = Callable[[TaskRequest], BaseChatModel | AgentModels]
 
 log = logging.getLogger("qbot.tasks")
 
@@ -39,18 +40,18 @@ log = logging.getLogger("qbot.tasks")
 IN_PROCESS_CLIENT = ("127.0.0.1", 50000)
 
 
-def through_gateway(gateway: Gateway) -> ModelFactory:
-    """The agent's real model client for each Task (Claude or Ollama, as the Task's model says),
+def through_gateway(gateway: Gateway) -> Callable[[TaskRequest], AgentModels]:
+    """The agent's real model clients for each Task (Claude or Ollama, as the Task's models say),
     calling `gateway`'s app in-process through every check the gateway makes."""
 
-    def model(request: TaskRequest) -> BaseChatModel:
+    def models(request: TaskRequest) -> AgentModels:
         claude = anthropic.DefaultAsyncHttpxClient(
             transport=httpx2.ASGITransport(app=gateway.app, client=IN_PROCESS_CLIENT)
         )
         ollama = httpx.ASGITransport(app=gateway.app, client=IN_PROCESS_CLIENT)
-        return gateway_model(request, anthropic_client=claude, ollama_transport=ollama)
+        return gateway_models(request, anthropic_client=claude, ollama_transport=ollama)
 
-    return model
+    return models
 
 
 class AgentUnavailable(Exception):
@@ -100,7 +101,15 @@ class InProcessAgentRunner:
             transport = httpx.ASGITransport(app=self._gateway.app, client=IN_PROCESS_CLIENT)
             client = GatewayClient(request.key, transport=transport)
             try:
-                await run_task(request, gateway=client, model=self._model(request), emit=emit)
+                made = self._model(request)
+                models = made if isinstance(made, AgentModels) else AgentModels(made)
+                await run_task(
+                    request,
+                    gateway=client,
+                    model=models.main,
+                    subagent_model=models.subagent,
+                    emit=emit,
+                )
             except Exception:
                 # As a container that dies: no more lines, and the app resumes the Task.
                 log.exception("Task %s: the in-process agent stopped", request.task_id)

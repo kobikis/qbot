@@ -29,7 +29,8 @@ class _Strict(BaseModel):
 
 
 class ModelChoice(_Strict):
-    """Which model the Task runs on. The gateway forwards calls for this model only.
+    """Which model the Task runs on, or its Subagents (`TaskRequest.subagent_model`). The gateway
+    forwards calls for these only.
 
     On Ollama, `context_tokens` is the model's context size as the app found it (its `num_ctx`):
     deepagents can't learn it from Ollama, and summarises from it.
@@ -75,6 +76,8 @@ class TaskRequest(_Strict):
     text: str
     system_prompt: str
     model: ModelChoice
+    # What the Task's Subagents run on (ADR-0006). Missing, they run on `model`.
+    subagent_model: ModelChoice | None = None
     key: str = Field(repr=False)
     decisions: dict[str, list[Decision]] | None = None
     resume: bool = False

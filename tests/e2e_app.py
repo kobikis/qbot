@@ -74,6 +74,7 @@ from starlette.types import Receive, Scope, Send
 
 import support.approval_area
 from qbot.agent.fake_model import demo_model
+from qbot.agent.model import AgentModels
 from qbot.agent.protocol import TaskRequest
 from qbot.app import create_app
 from qbot.container.docker import DOCKER_NOT_RUNNING
@@ -215,7 +216,7 @@ class E2EAgent:
     def __init__(self, gateway: Gateway) -> None:
         real = through_gateway(gateway)
 
-        def model(request: TaskRequest) -> BaseChatModel:
+        def model(request: TaskRequest) -> BaseChatModel | AgentModels:
             return real(request) if THROUGH_GATEWAY in request.text else _model(request)
 
         self._inner = InProcessAgentRunner(gateway, model)

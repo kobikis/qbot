@@ -38,7 +38,7 @@ listen on a Docker network. So the route and the right to use it are two separat
 container, can open `127.0.0.1:3180`, so being able to connect proves nothing.
 - Each Task gets its own key: 256 random bits, written only to the container's stdin (never its env, arguments
   or files), and revoked when the Task ends. The ticket's per-boot key became a per-Task key: a leaked key then
-  dies with its Task, and the key fixes what the caller may touch (its own Task's checkpoints, its own model,
+  dies with its Task, and the key fixes what the caller may touch (its own Task's checkpoints, its own models,
   its own tool-call counts).
 - The gateway also refuses a caller that isn't on loopback, a `Host` other than `qbot-gateway`, and anything a
   browser sends (`Origin` or `Sec-Fetch-*`), so a web page or a DNS-rebinding name can't use it even if it knew
@@ -48,8 +48,9 @@ container, can open `127.0.0.1:3180`, so being able to connect proves nothing.
   only.
 
 **The model call** goes through the gateway too: the agent's Anthropic client has the gateway as its base URL
-and the Task's key as its "API key". The gateway forwards only the Messages API, for the Task's model, never
-with `mcp_servers`, and swaps the key for the Owner's from the Keychain; it never follows a redirect.
+and the Task's key as its "API key". The gateway forwards only the Messages API, for the Task's model
+or its Subagents' (ADR-0006), never with `mcp_servers`, and swaps the key for the Owner's from the Keychain;
+it never follows a redirect.
 
 **Tests and dev** run the same agent code in-process (no Docker), calling the gateway's app with no socket
 through the same checks. One CI job builds the image and runs a smoke Task in it against a fake model server
@@ -64,7 +65,8 @@ stale image with "Rebuild it with `make agent-image`".
 ## Amendment (qbot#5): Ollama through the gateway, and the budget held there
 
 **The model a Task runs on** is chosen by the app when the Task starts (Settings → Model) and fixed in its
-grant: Claude (a listed model) or a model on Ollama. A key for a Task on Claude can't reach Ollama, and one
+grant: Claude (a listed model, and another for its Subagents on a harder request, ADR-0006) or a model on
+Ollama. A key for a Task on Claude can't reach Ollama, and one
 for a Task on Ollama can't reach Claude.
 
 **Ollama** is reached only through the gateway, like Claude. The gateway forwards `POST /ollama/api/chat`,
