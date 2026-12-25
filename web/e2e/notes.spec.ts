@@ -158,8 +158,9 @@ test("qbot proposes several Notes at once; Save in the Inbox keeps them", async 
 
   // Nothing is kept before the Owner says so.
   await page.goto("/notes");
-  await expect(page.getByRole("button", { name: "New Note" })).toBeVisible();
-  await expect(page.getByRole("article", { name: `Cabin ${word}` })).toHaveCount(0);
+  const notes = page.getByRole("list", { name: "Notes" });
+  await page.getByRole("searchbox", { name: "Search Notes" }).fill(word);
+  await expect(page.getByText("No Notes match.")).toBeVisible();
 
   await page.goto("/inbox");
   const waiting = page.getByRole("list", { name: "Waiting proposals" }).getByRole("listitem").filter({ hasText: word });
@@ -171,6 +172,7 @@ test("qbot proposes several Notes at once; Save in the Inbox keeps them", async 
   await expect(decided.getByRole("status")).toHaveText(/^Approved /);
 
   await page.goto("/notes");
+  await expect(notes.getByRole("button", { name: `Book ${word}` })).toBeVisible();
+  await notes.getByRole("button", { name: `Cabin ${word}` }).click();
   await expect(page.getByRole("article", { name: `Cabin ${word}` }).getByTestId("note-text")).toHaveText("A hammock between the pines");
-  await expect(page.getByRole("article", { name: `Book ${word}` })).toBeVisible();
 });
