@@ -186,6 +186,15 @@ def forget(db: sqlite3.Connection, task_id: str) -> None:
         raise NotRemembered(FORGOTTEN_ALREADY)
 
 
+def forget_conversation(db: sqlite3.Connection, conversation_id: str) -> None:
+    """Forgets every Task of a Conversation the Owner deletes, remembered or not."""
+    rows = db.execute(
+        "SELECT task_id FROM conversation_tasks WHERE conversation_id = ?", (conversation_id,)
+    ).fetchall()
+    for row in rows:
+        _forget(db, row["task_id"])
+
+
 def forget_all(db: sqlite3.Connection) -> int:
     """Forgets every entry. Returns how many there were."""
     db.execute("DELETE FROM memory_search")

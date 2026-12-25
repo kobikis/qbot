@@ -134,6 +134,8 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")
+        # What the Owner deletes is overwritten in the file, not only unlisted.
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     def _begin(self, mode: str, where: str | None = None) -> sqlite3.Connection:
