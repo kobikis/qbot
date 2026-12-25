@@ -1,12 +1,15 @@
 """How a Reply reaches Gmail: the Gmail connection (found by its host, as Watches find it) and the
 arguments qbot sends its `reply` and `create_draft` tools.
 
-The argument shapes are qbot's choice, kept here in one place (qbot#58): both tools get
-`{"threadId", "to", "subject", "body"}`, all strings. `to` is the To header as the Owner saw it
-in the Inbox (addresses separated by commas), so what is sent is exactly what was shown. The fake
-Gmail in the tests (`tests/support/fake_mcp.py`, `gmail_tools()`) lists the same shapes.
+The argument shapes are Gmail's own (qbot#58, corrected in qbot#119), kept here in one place: both
+tools take `to` as a list of plain addresses, `reply` the `messageId` it answers and no subject (a
+sent reply keeps the thread's own), and `create_draft` a `subject` and `replyToMessageId`. Gmail
+refuses a call with any other field, and so does the tests' fake (`tests/support/fake_mcp.py`,
+`gmail_tools()`).
 """
 
+import re
+from email.utils import getaddresses
 from typing import Any, Literal, Protocol
 
 from qbot.gateway.operators import mcp_operator
@@ -30,6 +33,23 @@ class Connections(Protocol):
     ) -> CallResult | None: ...
 
 
-def arguments(*, thread_id: str, to: str, subject: str, body: str) -> dict[str, str]:
-    """What qbot sends Gmail's `reply` (Send) and `create_draft` (Save as draft)."""
-    return {"threadId": thread_id, "to": to, "subject": subject, "body": body}
+_ADDRESS = re.compile(r"[^\s@<>,;:\"]+@[^\s@<>,;:\"]+")
+
+
+def addresses(to: str) -> list[str] | None:
+    """The plain addresses in a To header, as the Owner sees it ("Dana <dana@x.com>, a@x.com");
+    None when it isn't a list of addresses."""
+    found = [address for _, address in getaddresses([to])]
+    if not found or any(_ADDRESS.fullmatch(address) is None for address in found):
+        return None
+    return found
+
+
+def reply_arguments(*, message_id: str, to: list[str], body: str) -> dict[str, Any]:
+    """What qbot sends Gmail's `reply` (Send)."""
+    return {"messageId": message_id, "to": to, "body": body}
+
+
+def draft_arguments(*, message_id: str, to: list[str], subject: str, body: str) -> dict[str, Any]:
+    """What qbot sends Gmail's `create_draft` (Save as draft)."""
+    return {"replyToMessageId": message_id, "to": to, "subject": subject, "body": body}

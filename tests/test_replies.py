@@ -39,7 +39,7 @@ TO = "Dana <dana@x.com>"
 
 def reply_call(body: str = DRAFT, call_id: str = "reply-1", **changed: str) -> dict[str, Any]:
     args = {
-        "thread_id": "thread-7",
+        "message_id": "message-7",
         "to": TO,
         "subject": "Re: Lunch",
         "answering": "Dana asks whether lunch on Thursday works.",
@@ -202,7 +202,8 @@ def test_a_drafted_reply_waits_with_its_thread_to_subject_and_body(
     assert (proposal["approveLabel"], proposal["secondLabel"]) == ("Send", "Save as draft")
     assert proposal["title"] == f"Reply to {TO}: Re: Lunch"
     assert proposal["detail"] == (
-        f"Thread: thread-7\nTo: {TO}\nSubject: Re: Lunch\n\n"
+        f"Answers message: message-7\nTo: {TO}\nSubject: Re: Lunch\n"
+        "(A sent reply keeps the thread's own subject.)\n\n"
         "Answering:\nDana asks whether lunch on Thursday works."
     )
     assert proposal["edit"]["label"] == "Body"
@@ -230,9 +231,8 @@ def test_send_calls_gmails_reply_with_the_edited_body_and_the_task_says_so(
             "gmailmcp.googleapis.com",
             "reply",
             {
-                "threadId": "thread-7",
-                "to": TO,
-                "subject": "Re: Lunch",
+                "messageId": "message-7",
+                "to": ["dana@x.com"],
                 "body": "Thursday is great. Noon?",
             },
         )
@@ -269,7 +269,15 @@ def test_save_as_draft_calls_create_draft_with_the_edited_body(
 
     done = app.settled(task["id"])
     [call] = app.gmail_calls()
-    assert (call.tool, call.arguments["body"]) == ("create_draft", "Maybe Thursday.")
+    assert (call.tool, call.arguments) == (
+        "create_draft",
+        {
+            "replyToMessageId": "message-7",
+            "to": ["dana@x.com"],
+            "subject": "Re: Lunch",
+            "body": "Maybe Thursday.",
+        },
+    )
     assert done["answer"] == (
         f"Approved: Saved the reply to {TO} as a draft in Gmail; it isn't sent."
     )
@@ -370,6 +378,43 @@ def test_a_gmail_call_that_fails_is_reported_and_not_counted_as_sent(
     # Gmail's own words go to the Owner, never the model.
     assert "Quota" not in done["answer"]
     assert any("Gmail's reply failed" in r.getMessage() for r in caplog.records)
+
+
+def test_a_reply_goes_to_every_address_shown(gmail: Callable[..., Gmail]) -> None:
+    app = gmail(reply_call(to='"Levi, Dana" <dana@x.com>, כרמית <carmit@x.com>, sam@x.com'))
+
+    app.send()
+
+    [call] = app.gmail_calls()
+    assert call.arguments["to"] == ["dana@x.com", "carmit@x.com", "sam@x.com"]
+
+
+@pytest.mark.parametrize("to", ["Dana", "Dana <dana>", "dana@x.com, Dana", "Levi, Dana <d@x.com>"])
+def test_a_to_that_isnt_addresses_is_refused_and_nothing_waits(
+    gmail: Callable[..., Gmail], to: str
+) -> None:
+    app = gmail(reply_call(to=to))
+
+    task = app.ask()
+
+    assert app.waiting() == []
+    assert "`to` must be email addresses separated by commas" in task["answer"]
+
+
+def test_gmails_reason_for_an_http_error_goes_to_the_owner_and_not_the_model(
+    gmail: Callable[..., Gmail],
+) -> None:
+    app = gmail()
+    app.mcp.http_error = (400, "application/json", '{"error": {"message": "Precondition failed"}}')
+
+    done = app.send()
+
+    assert done["lines"] == [
+        f"Couldn't send your reply to {TO}: The MCP server answered with an HTTP error (400). "
+        "It said: Precondition failed"
+    ]
+    assert f"The reply to {TO} was not sent: Gmail refused it." in done["answer"]
+    assert "Precondition" not in done["answer"]
 
 
 def test_a_reply_tool_the_server_changed_isnt_called(gmail: Callable[..., Gmail]) -> None:

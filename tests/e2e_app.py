@@ -165,7 +165,7 @@ def _model(request: TaskRequest) -> BaseChatModel:
     if request.text.startswith(REPLY):
         body = request.text.removeprefix(REPLY).strip()[:2000] or "Thursday works."
         args = {
-            "thread_id": "thread-1",
+            "message_id": "message-1",
             "to": "Dana <dana@example.com>",
             "subject": "Re: Lunch",
             "answering": "Dana asks whether lunch on Thursday works.",

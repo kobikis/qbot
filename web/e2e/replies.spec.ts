@@ -24,7 +24,7 @@ test("a Reply's body is edited in the Inbox, then sent", async ({ page }) => {
 
   const waiting = page.getByRole("list", { name: "Waiting proposals" }).getByRole("listitem").filter({ hasText: question });
   await expect(waiting.getByText("Reply to Dana <dana@example.com>: Re: Lunch")).toBeVisible();
-  await expect(waiting.getByTestId("proposal-detail")).toContainText("Thread: thread-1");
+  await expect(waiting.getByTestId("proposal-detail")).toContainText("Answers message: message-1");
   await expect(waiting.getByTestId("proposal-detail")).toContainText("Subject: Re: Lunch");
   const body = waiting.getByLabel("Body");
   await expect(body).toHaveValue(draft);
