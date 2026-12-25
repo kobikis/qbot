@@ -117,6 +117,10 @@ SKILL.md, or a zip of one Skill) or with **Save as skill** under an answer, whic
 the Inbox. qbot has no shell, so an upload's script files are left out, and the review says which. Don't edit
 Skills there: one whose files change on disk is left out until you add it again.
 
+For a braindump, add the Skill in `docs/skills/braindump/` on the Skills page, then send qbot everything on your
+mind in one message. It adds the to-dos and proposes the Notes and Facts in the Inbox: all the Notes together,
+saved with one tap. List items are added once you have decided on those.
+
 Moving from software-factory's Assistant: follow `docs/cutover.md`. `make import-from-software-factory`
 (`DRY_RUN=1` first) copies its Notes, Lists, Facts, Memory, to-dos, Schedules, Watches, MCP connections and
 Assistant skills, read-only and once; no secret comes, and its Schedules and Watches arrive paused.

@@ -22,6 +22,8 @@ SKILL.md made from the request it learns from (tests/support/skill_model.py).
 
 "Propose a fact: …" and "Show my facts" are Facts' (tests/support/fact_scripts.py,
 web/e2e/facts.spec.ts).
+"Propose notes: <title> = <text> | …" calls `propose_notes` (tests/support/note_scripts.py,
+web/e2e/notes.spec.ts).
 "add to lists: …" and "change list value: …" drive qbot's List tools (`support.list_scripts`).
 
 GitHub is a fake in this process (`support.fake_github`: its tokens are known by their shape), for
@@ -98,6 +100,7 @@ from support.fakes import MemorySecretStore
 from support.github_scripts import github_script
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
+from support.note_scripts import note_script
 from support.proposing_model import ProposingChatModel, searching, send_call
 from support.question_scripts import question_script
 from support.recall_model import recall_or
@@ -198,6 +201,7 @@ def _model(request: TaskRequest) -> BaseChatModel:
         or todo_script(request, delay=MODEL_DELAY)
         or fact_script(request, delay=MODEL_DELAY)
         or list_script(request, delay=MODEL_DELAY)
+        or note_script(request)
         or _demo(request)
     )
 

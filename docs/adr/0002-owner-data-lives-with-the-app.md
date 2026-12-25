@@ -55,6 +55,20 @@ a run a Schedule's next run replaced); a Task opens at most 3, Schedules and Wat
 one that exists already, approved or the Owner's own, isn't proposed while it exists.
 "Identical" is what the words were read as (`schedule_key`, `watch_key`), not their spelling.
 
+## Amendment (qbot#70): qbot proposes Notes
+
+The agent may propose new Notes (`propose_notes`), as it proposes a Fact: a Proposal kind, never a
+write. A Note counts as the Owner's own words, so none exists until the Owner taps Save, and one
+kept that way is then a Note like any other.
+- **One Proposal holds several Notes** (up to 10), saved or rejected together: a message with many
+  things in it costs one tap, and a Task may open only 5 Proposals.
+- **Shown whole.** Their titles and texts are at most 20,000 characters together, what the Inbox
+  shows uncut; more is refused before the Owner sees it. Telegram and Slack give no Save button for
+  one too long to read there, as for any Proposal.
+- **New Notes only.** It can't change or add to a Note, so it can't alter the Owner's words, and
+  files on the message don't go with a proposed Note.
+- It says "Proposed after reading external content" first when the Task or its Conversation did.
+
 ## Amendment: the Owner can delete a Conversation
 
 "Forget" in Settings → Memory took a Task's summary and left the Conversation itself, in the Chat

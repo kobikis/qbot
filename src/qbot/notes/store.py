@@ -2,8 +2,8 @@
 (ADR-0002) with each Attachment's bytes in a file beside it.
 
 Only the Owner adds or changes a Note (software-factory ADR-0021): these writes are reached from
-the Owner's API only, never from a gateway tool. The agent only searches
-(`qbot.notes.gateway_tools`).
+the Owner's API, or once the Owner saves Notes qbot proposed (`add`, qbot#70). The agent itself
+only searches and proposes (`qbot.notes.gateway_tools`).
 
 A List (qbot#10) is a Note with items in place of text: it comes back with its `items`, and
 `qbot.lists.store` changes it (the agent may add items, capped and tagged); here it is only read
@@ -148,6 +148,17 @@ def _reindex(db: sqlite3.Connection, note: Note) -> None:
     )
 
 
+def add(db: sqlite3.Connection, now: str, title: str, text: str) -> Note:
+    """A new Note, in the caller's transaction. Raises `NoteError` when it is too long."""
+    return import_note(db, title=title, text=text, created_at=now, updated_at=now)
+
+
+def has(db: sqlite3.Connection, title: str, text: str) -> bool:
+    """Whether a Note with exactly these words is there already."""
+    row = db.execute("SELECT 1 FROM notes WHERE title = ? AND text = ?", (title, text)).fetchone()
+    return row is not None
+
+
 def import_note(
     db: sqlite3.Connection,
     *,
@@ -240,19 +251,9 @@ class Notes:
 
     def create_many(self, notes: Iterable[tuple[str, str]]) -> list[Note]:
         """Several new Notes in one transaction (an import, or a test's fixture)."""
-        made: list[Note] = []
         now = self._now()
         with self._database.connect() as db:
-            for title, text in notes:
-                note = Note(uuid.uuid4().hex, _check_title(title), _check_text(text), now, now, ())
-                db.execute(
-                    "INSERT INTO notes (id, title, text, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (note.id, note.title, note.text, now, now),
-                )
-                _reindex(db, note)
-                made.append(note)
-        return made
+            return [add(db, now, title, text) for title, text in notes]
 
     def update(
         self,

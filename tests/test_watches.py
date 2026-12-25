@@ -200,6 +200,16 @@ class Qbot:
             time.sleep(0.02)
         raise AssertionError("The Task didn't end.")
 
+    def queued(self, task_id: str) -> bool:
+        """Whether the Task comes to wait in the queue: it's "working" until its launch has found
+        the agent down, on the app's own loop."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.client.get(f"/api/tasks/{task_id}").json()["status"] == "queued":
+                return True
+            time.sleep(0.02)
+        return False
+
 
 def _connect(client: TestClient, name: str, url: str, tool_name: str) -> None:
     added = client.post(
@@ -685,7 +695,7 @@ class TestWhileTheAgentIsDown:
 
         assert qbot.notices() == ["Watch 'GitHub mention': Ping from octo-org/widgets"]
         [task] = qbot.asked()
-        assert task["status"] == "queued"
+        assert qbot.queued(task["id"])
         assert qbot.watch(ask)["lastFired"]["taskId"] == task["id"]
 
         qbot.tick(MINUTES_30)

@@ -135,8 +135,11 @@ def test_reading_notes_is_a_private_read_and_the_tool_only_reads(gateway: Gatewa
     assert tool is not None
     assert tool.private_read is True
     assert gateway.tools.steps()["search_notes"] == "Searching your Notes"
-    # Only the Owner adds or changes a Note: the agent gets no tool that writes one.
-    assert [t.name for t in gateway.tools.all() if "note" in t.name] == ["search_notes"]
+    # Only the Owner adds a Note: the agent's one other Note tool only proposes (qbot#70).
+    assert {t.name: t.proposal is not None for t in gateway.tools.all() if "note" in t.name} == {
+        "propose_notes": True,
+        "search_notes": False,
+    }
 
 
 def test_the_note_text_is_the_owners_but_a_file_name_cant_pose_as_lines(
