@@ -353,3 +353,19 @@ def test_a_zip_over_the_upload_cap_is_refused_unread(
 
     monkeypatch.setattr(unzip.zipfile, "ZipFile", never)
     assert zip_refused(owner, b"0" * (unzip.MAX_ZIP_BYTES + 1)) == unzip.TOO_LARGE
+
+
+# The Skills in the repo that the Owner can add on the Skills page (docs/skills/<name>/SKILL.md).
+EXAMPLE_SKILLS = Path(__file__).parents[1] / "docs" / "skills"
+
+
+def test_the_owner_can_add_the_brief_skill_as_it_is_in_the_repo(owner: TestClient) -> None:
+    entry = ("SKILL.md", (EXAMPLE_SKILLS / "brief" / "SKILL.md").read_text())
+
+    assert listed(owner) == []  # In the repo is not in the library: only the Owner adds it.
+    assert review(owner, entry)["scripts"] == []
+    added = add(owner, entry)
+
+    assert (added["name"], added["enabled"]) == ("brief", True)
+    # The model picks Skills by their descriptions, and the Owner's request says "digest".
+    assert "digest" in added["description"]
