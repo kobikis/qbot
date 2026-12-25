@@ -21,6 +21,8 @@ software-factory's slack-surface.ts).
 - **A clip the Owner recorded** is listened to (`qbot.hearing`, qbot#96): "Listening…" becomes what
   qbot heard, and its words are the question. They never run a command: a word heard wrong
   mustn't change anything by itself.
+- **A Question** a Task waits on (`qbot.questions`, qbot#116) is posted in its thread: a reply
+  there is the answer.
 - **Buttons:** Approve/Reject on each Proposal a Task waits on, and on Skill offers; the message
   changes once it is decided, wherever (`qbot.surfaces.delivery`).
 """
@@ -47,9 +49,11 @@ from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.hearing.hearing import CantHear, Ears
+from qbot.inbox.store import DecisionRefused
 from qbot.lists import chat as list_chat
 from qbot.lists.items import ShowList, parse_list_command
 from qbot.notes.files import type_problem
+from qbot.questions.answers import answer_message
 from qbot.skills.drafts import parse_save_as_skill
 from qbot.slack import files as slack_files
 from qbot.slack import render
@@ -64,7 +68,7 @@ from qbot.slack.api import (
 from qbot.slack.files import FileRefused, SlackFile
 from qbot.surfaces import actions, owners, places, videos
 from qbot.surfaces.actions import ActionRefused
-from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing, ProposalOut
+from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing
 from qbot.surfaces.owners import OneTimeCode
 from qbot.surfaces.words import (
     FILES_ONLY,
@@ -375,7 +379,8 @@ class SlackSurface:
 
     async def _ask(self, text: str, files: list[dict[str, Any]], where: Where) -> None:
         """A Task for the Owner's message and its files; `where` is always in a thread (the
-        message's own)."""
+        message's own). With no files, in a thread whose Task waits on a Question, it is the
+        answer instead."""
         sent: list[MessageFile] = []
         if files:
             owner = self._owner()
@@ -392,6 +397,17 @@ class SlackSurface:
         key = _thread_key(where.channel, where.thread_ts or "")
         with self._database.read() as db:
             conversation = places.conversation_for(db, "slack", key)
+        if not sent:
+            try:
+                answered = await answer_message(
+                    self._database, self._tasks, self._clock, conversation, text
+                )
+            except DecisionRefused as refused:
+                await self._post(where, render.words(str(refused)))
+                return
+            if answered is not None:
+                await self.deliver()  # The question's message says how it was answered.
+                return
         record = self._recorder(where, key)
         try:
             view = await self._tasks.start(text, sent, conversation_id=conversation, then=record)
@@ -555,9 +571,11 @@ class SlackSurface:
                     )
             return _message_id(posted)
         rendered = (
-            render.proposal(item.proposal, self._origin)
-            if isinstance(item, ProposalOut)
-            else (render.offer(item.offer))
+            render.offer(item.offer)
+            if isinstance(item, OfferOut)
+            else render.question(item.proposal, in_thread=where.thread_ts is not None)
+            if item.proposal.question is not None
+            else render.proposal(item.proposal, self._origin)
         )
         if item.message is not None:
             channel, _, ts = item.message.partition(":")
@@ -674,6 +692,17 @@ class SlackSurface:
     async def _click(
         self, action_id: str, value: str, where: Where, clicked: Posted | None
     ) -> None:
+        if action_id in render.QUESTION_ANSWERS:
+            await actions.decide_proposal(
+                self._database,
+                self._tasks,
+                self._clock,
+                value,
+                approve=True,
+                answer=render.QUESTION_ANSWERS.index(action_id),
+            )
+            await self.deliver()
+            return
         if action_id in (render.PROPOSAL_APPROVE, render.PROPOSAL_SECOND, render.PROPOSAL_REJECT):
             await actions.decide_proposal(
                 self._database,

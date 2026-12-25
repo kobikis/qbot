@@ -16,6 +16,10 @@ strict input when they decide. The gateway runs the call with the Owner's text
 (`take_approval`); `approved` reads the decision back. Each Proposal has a page of its own in the
 web Inbox, `inbox_path(id)`.
 
+**A Question** (qbot#116): a kind with `answer_max=` waits for the Owner's words. Answering it is
+approving it with `text` (kept in `owner_text`), skipping it is rejecting it, and `question` in its
+view holds the suggested answers and the answer.
+
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
 before the Owner sees it, and the model is told why when the thread resumes.
@@ -66,6 +70,10 @@ REJECTED = (
     "The Owner rejected this in the Inbox, so it wasn't done. Don't propose it again unless "
     "the Owner asks."
 )
+SKIPPED = (
+    "The Owner skipped this question. Carry on with what you have, go with the most sensible "
+    "assumption, and say in your answer what you assumed. Don't ask it again."
+)
 TOO_MANY = (
     f"This Task has already proposed {MAX_PROPOSALS_PER_TASK} things, the most one Task may. "
     "Answer with what you have."
@@ -73,6 +81,7 @@ TOO_MANY = (
 NO_SUCH_PROPOSAL = "There's no such Proposal."
 NO_SUCH_BUTTON = "This Proposal has no such button."
 NOTHING_TO_EDIT = "This Proposal has nothing to edit."
+NO_ANSWER = "Write an answer, or choose Skip."
 TOOL_GONE = "qbot no longer has the tool this Proposal is for, so it can't run as you edited it."
 
 Status = Literal["waiting", "approved", "rejected"]
@@ -95,6 +104,16 @@ class EditView(BaseModel):
     ownerText: str | None
 
 
+class QuestionView(BaseModel):
+    """What a Question waits for (`qbot.gateway.tools.ProposalKind.answer_max`)."""
+
+    # Answers the agent suggested, to tap; the Owner may always write their own.
+    choices: list[str]
+    maxLength: int
+    # The Owner's answer; None until then, or when they skipped it.
+    answer: str | None
+
+
 class ProposalView(BaseModel):
     id: str
     kind: str
@@ -106,6 +125,8 @@ class ProposalView(BaseModel):
     # Which approve button the Owner pressed, once approved.
     choice: Choice | None = None
     edit: EditView | None = None
+    # Set for a Question: the Owner answers it rather than approves it.
+    question: QuestionView | None = None
     title: str
     detail: str
     status: Status
@@ -121,7 +142,10 @@ class ProposalView(BaseModel):
 
     def outcome(self) -> str:
         """How it was decided, for a chat: "Approved", "Rejected", or for a kind with a second
-        button the one pressed, "Approved (Save as draft)"."""
+        button the one pressed, "Approved (Save as draft)". A Question is "Answered" or
+        "Skipped"."""
+        if self.question is not None:
+            return {"approved": "Answered", "rejected": "Skipped"}.get(self.status, "")
         if self.status == "rejected":
             return "Rejected"
         if self.status != "approved":
@@ -164,8 +188,12 @@ def _app_kinds() -> dict[str, AppProposalKind]:
 
 
 class AlreadyDecided(Exception):
-    def __init__(self, status: str) -> None:
-        super().__init__(f"That Proposal was already {status}.")
+    def __init__(self, status: str, *, question: bool = False) -> None:
+        if question:
+            done = "skipped" if status == "rejected" else "answered"
+            super().__init__(f"That question was already {done}.")
+        else:
+            super().__init__(f"That Proposal was already {status}.")
 
 
 class MalformedPause(Exception):
@@ -242,6 +270,8 @@ def open_pause(
                 "edit_field": None,
                 "edit_label": None,
                 "edit_max": None,
+                "answer_max": None,
+                "choices": None,
                 "title": "",
                 "detail": "",
                 "arguments": "{}",
@@ -268,6 +298,10 @@ def open_pause(
                     "edit_field": None if editable is None else editable.field,
                     "edit_label": None if editable is None else editable.label,
                     "edit_max": None if editable is None else tool.edit_cap(editable.field),
+                    "answer_max": tool.proposal.answer_max,
+                    "choices": json.dumps(text.choices, ensure_ascii=False)
+                    if tool.proposal.answer_max is not None
+                    else None,
                     "title": one_line(text.title, TITLE_LIMIT) or tool.proposal.label,
                     "detail": _detail(text.detail),
                     "arguments": arguments.model_dump_json(),
@@ -280,10 +314,12 @@ def open_pause(
             db.execute(
                 "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
                 "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
-                "edit_max, title, detail, arguments, status, refusal, created_at) VALUES (:id, "
+                "edit_max, answer_max, choices, title, detail, arguments, "
+                "status, refusal, created_at) VALUES (:id, "
                 ":task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, :kind, "
                 ":kind_label, :approve_label, :second_label, :edit_field, :edit_label, :edit_max, "
-                ":title, :detail, :arguments, :status, :refusal, :created_at)",
+                ":answer_max, :choices, :title, :detail, :arguments, :status, :refusal, "
+                ":created_at)",
                 row
                 | {
                     "id": uuid.uuid4().hex,
@@ -308,7 +344,8 @@ def decisions(db: sqlite3.Connection, task_id: str) -> dict[str, list[Decision]]
     if latest is None:
         return None
     rows = db.execute(
-        "SELECT interrupt_id, status, refusal FROM proposals WHERE pause_id = ? ORDER BY rowid",
+        "SELECT interrupt_id, status, refusal, answer_max FROM proposals "
+        "WHERE pause_id = ? ORDER BY rowid",
         (latest["pause_id"],),
     ).fetchall()
     if any(row["status"] == "waiting" for row in rows):
@@ -319,7 +356,8 @@ def decisions(db: sqlite3.Connection, task_id: str) -> dict[str, list[Decision]]
             case "approved":
                 decision = Decision(type="approve")
             case "rejected":
-                decision = Decision(type="reject", message=REJECTED)
+                words = REJECTED if row["answer_max"] is None else SKIPPED
+                decision = Decision(type="reject", message=words)
             case _:
                 decision = Decision(type="reject", message=row["refusal"] or REJECTED)
         resume.setdefault(row["interrupt_id"], []).append(decision)
@@ -349,6 +387,16 @@ def _edit_view(row: sqlite3.Row) -> EditView | None:
     )
 
 
+def _question_view(row: sqlite3.Row) -> QuestionView | None:
+    if row["answer_max"] is None:
+        return None
+    return QuestionView(
+        choices=json.loads(row["choices"] or "[]"),
+        maxLength=row["answer_max"],
+        answer=row["owner_text"],
+    )
+
+
 def _view(row: sqlite3.Row) -> ProposalView:
     return ProposalView(
         id=row["id"],
@@ -358,6 +406,7 @@ def _view(row: sqlite3.Row) -> ProposalView:
         secondLabel=row["second_label"],
         choice=row["choice"],
         edit=_edit_view(row),
+        question=_question_view(row),
         title=row["title"],
         detail=row["detail"],
         status=row["status"],
@@ -400,6 +449,35 @@ def _get_app(db: sqlite3.Connection, proposal_id: str) -> ProposalView | None:
 def get(db: sqlite3.Connection, proposal_id: str) -> ProposalView | None:
     row = db.execute(_VIEW + "WHERE p.id = ? AND p.status != 'refused'", (proposal_id,)).fetchone()
     return _get_app(db, proposal_id) if row is None else _view(row)
+
+
+def waiting_question(db: sqlite3.Connection, task_id: str) -> ProposalView | None:
+    """The Question the Task waits on, the oldest if there are several."""
+    row = db.execute(
+        _VIEW + "WHERE p.task_id = ? AND p.status = 'waiting' AND p.answer_max IS NOT NULL "
+        "ORDER BY p.rowid LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return None if row is None else _view(row)
+
+
+def waiting_questions(db: sqlite3.Connection, conversation_id: str) -> list[str]:
+    """The ids of the Questions waiting in a Conversation, oldest first."""
+    rows = db.execute(
+        "SELECT p.id FROM proposals p JOIN conversation_tasks c ON c.task_id = p.task_id "
+        "WHERE c.conversation_id = ? AND p.status = 'waiting' AND p.answer_max IS NOT NULL "
+        "ORDER BY p.rowid",
+        (conversation_id,),
+    ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def suggested(db: sqlite3.Connection, proposal_id: str, place: int) -> str | None:
+    """The answer at `place` among those a Question suggested: what its button says."""
+    view = get(db, proposal_id)
+    if view is None or view.question is None or not 0 <= place < len(view.question.choices):
+        return None
+    return view.question.choices[place]
 
 
 def listing(db: sqlite3.Connection) -> list[ProposalView]:
@@ -516,8 +594,24 @@ def _edit_words(label: str, text: str, error: ValidationError) -> str:
     return f"{label} doesn't fit: {validation_words(error)} Nothing was done."
 
 
+def _answer(row: sqlite3.Row, text: str | None) -> str:
+    """The Owner's answer to a Question, once it fits."""
+    answer = (text or "").replace("\x00", "").strip()
+    if not answer:
+        raise DecisionRefused(NO_ANSWER)
+    if len(answer) > row["answer_max"]:
+        raise DecisionRefused(
+            f"Your answer is too long: {len(answer):,} characters, and the most it may be is "
+            f"{row['answer_max']:,}. Nothing was done: shorten it and try again."
+        )
+    return answer
+
+
 def _owner_text(row: sqlite3.Row, text: str | None, tools: ToolRegistry | None) -> str | None:
-    """The text the call will run with: the Owner's, once the tool's strict input takes it."""
+    """The text the call will run with: the Owner's, once the tool's strict input takes it; for
+    a Question, their answer."""
+    if row["answer_max"] is not None:
+        return _answer(row, text)
     if row["edit_field"] is None:
         if text is not None:
             raise DecisionRefused(NOTHING_TO_EDIT)
@@ -549,7 +643,8 @@ def decide(
 ) -> ProposalView:
     """Approves or rejects a waiting Proposal. To approve, `choice` is the button pressed (the
     kind's second one is "second"), and `text` the Owner's text for its editable field (None: as
-    the agent wrote it), checked against the tool's input in `tools`. LookupError if there's no
+    the agent wrote it), checked against the tool's input in `tools`; for a Question, their answer
+    (rejecting one skips it). LookupError if there's no
     such Proposal; AlreadyDecided if it was decided before (here, or on another Surface);
     DecisionRefused if it can't be approved that way (nothing is decided)."""
     found = get(db, proposal_id)
@@ -564,8 +659,9 @@ def decide(
             raise LookupError(proposal_id)
         return view
     row = db.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    question = found.question is not None
     if found.status != "waiting":
-        raise AlreadyDecided(found.status)
+        raise AlreadyDecided(found.status, question=question)
     owner_text: str | None = None
     if approve:
         if choice == "second" and row["second_label"] is None:
@@ -579,7 +675,7 @@ def decide(
     ).rowcount
     if changed == 0:
         current = get(db, proposal_id)
-        raise AlreadyDecided(current.status if current is not None else status)
+        raise AlreadyDecided(current.status if current else status, question=question)
     view = get(db, proposal_id)
     if view is None:
         raise LookupError(proposal_id)
@@ -619,10 +715,14 @@ def take_approval(
     """For the gateway, as an approved call is about to run: marks one approved, not yet run
     Proposal of this Task (on its thread) for exactly this call, as the agent proposed it, as run.
     None if there's none: a later Task of the Conversation never runs an earlier one's
-    approval."""
+    approval. A Question's answer may be taken again, since handing it over changes nothing: a
+    Task that stopped just after it was answered asks for it again as it resumes."""
     row = db.execute(
         "SELECT * FROM proposals WHERE task_id = ? AND thread_id = ? AND tool = ? "
-        "AND arguments = ? AND status = 'approved' AND ran_at IS NULL ORDER BY rowid LIMIT 1",
+        "AND arguments = ? AND status = 'approved' "
+        "AND (ran_at IS NULL OR answer_max IS NOT NULL) "
+        # One not taken yet first, oldest first; else the answer taken last.
+        "ORDER BY ran_at IS NOT NULL, IIF(ran_at IS NULL, rowid, -rowid) LIMIT 1",
         (task_id, thread_id, tool, arguments),
     ).fetchone()
     if row is None:

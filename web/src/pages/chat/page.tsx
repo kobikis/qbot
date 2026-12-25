@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, problem } from "@/lib/api";
 import { textDirection } from "@/lib/text-direction";
+import type { Proposal } from "@/pages/inbox/proposals";
+import { QuestionButtons } from "@/pages/inbox/question-buttons";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { conversationDetail, tasksPath, withSentSince, type Conversations, type ConversationSummary } from "./conversations";
@@ -127,6 +129,7 @@ export default function ChatPage() {
   }, [tasks, update]);
 
   const working = (tasks ?? []).some(inProgress);
+  const asked = (tasks ?? []).some((task) => task.question != null);
   const now = useNow(working);
 
   function openChat(id: string | undefined) {
@@ -194,6 +197,11 @@ export default function ChatPage() {
         if (sent.open !== null) void navigate(sent.open);
         return;
       }
+      // It answered the Question a Task here waits on: that Task goes on, and none started.
+      if (tasks?.some((task) => task.id === sent.id) === true) {
+        update(sent);
+        return;
+      }
       started(sent);
     } catch (caught) {
       setError(problem(caught));
@@ -242,7 +250,7 @@ export default function ChatPage() {
             ) : (
               <ol aria-label="Tasks" className="m-0 flex list-none flex-col gap-3 p-0">
                 {tasks.map((task) => (
-                  <TaskItem key={task.id} task={task} now={now} skillChat={skillChat} onDrafting={started} onSkillChanged={loadSkillChat} />
+                  <TaskItem key={task.id} task={task} now={now} skillChat={skillChat} onDrafting={started} onSkillChanged={loadSkillChat} onChanged={update} />
                 ))}
               </ol>
             ))}
@@ -258,7 +266,7 @@ export default function ChatPage() {
             onChange={(event) => setText(event.target.value)}
             onKeyDown={askOnEnter}
             rows={3}
-            placeholder="Ask qbot to look something up, plan something, or answer a question"
+            placeholder={asked ? "Write your answer to qbot's question" : "Ask qbot to look something up, plan something, or answer a question"}
             aria-describedby="ask-hint"
             className="resize-y"
           />
@@ -417,12 +425,14 @@ function TaskItem({
   skillChat,
   onDrafting,
   onSkillChanged,
+  onChanged,
 }: {
   task: Task;
   now: number;
   skillChat: SkillChat | undefined;
   onDrafting: (task: Task) => void;
   onSkillChanged: () => void;
+  onChanged: (task: Task) => void;
 }) {
   const offers = skillChat?.offers.filter((offer) => offer.taskId === task.id) ?? [];
   return (
@@ -432,7 +442,8 @@ function TaskItem({
         {statusLine(task, now)}
       </p>
       <TaskProgress task={task} />
-      {task.status === "waiting" && (
+      {task.question != null && <AskedQuestion task={task} question={task.question} onChanged={onChanged} />}
+      {task.status === "waiting" && task.question == null && (
         <Link to="/inbox" className="w-fit text-sm text-link">
           Open the Inbox
         </Link>
@@ -471,5 +482,27 @@ function TaskItem({
       ))}
       {canSaveAsSkill(task, skillChat) && <SaveAsSkill task={task} onDrafting={onDrafting} />}
     </li>
+  );
+}
+
+/** What a Task asks the Owner, mid-way (qbot#116): plain text, its suggested answers and Skip. */
+function AskedQuestion({ task, question, onChanged }: { task: Task; question: Proposal; onChanged: (task: Task) => void }) {
+  // Its Task as it now stands: at work again, or answered elsewhere meanwhile.
+  async function decided() {
+    await api<Task>(`/api/tasks/${encodeURIComponent(task.id)}`).then(onChanged, () => undefined);
+  }
+  return (
+    <div role="group" aria-label="qbot's question" className="flex flex-col gap-2 rounded-lg border border-border-subtle px-3 py-2">
+      <p dir={textDirection(question.title)} className="m-0 text-sm font-medium break-words">
+        {question.title}
+      </p>
+      {question.detail !== "" && (
+        <p dir={textDirection(question.detail)} className="m-0 text-sm break-words whitespace-pre-wrap">
+          {question.detail}
+        </p>
+      )}
+      <QuestionButtons proposal={question} onDecided={decided} />
+      <p className="m-0 text-xs text-muted-foreground">Or write your own answer below.</p>
+    </div>
   );
 }

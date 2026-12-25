@@ -91,6 +91,10 @@ field, checked again by the strict input, and `ctx.approved`: which button (`cho
 or "second") and the agent's and the Owner's text. The agent still resumes with a plain approve
 and calls the tool as it proposed it; the gateway swaps in the Owner's text (ADR-0003).
 
+**A Question** (qbot#116, `qbot.questions`): a kind with `answer_max=` is one the Owner answers in
+words rather than approves. `describe` words the question, with any `choices` to tap; the answer
+reaches `run` as `ctx.approved.owner_text`, never in the arguments. Reject reads Skip.
+
 **Runtime tools.** Tools the Owner adds while the app runs (an MCP connection's, `qbot.mcp`) come
 from a source, `ToolRegistry.add_source(source)`: a callable the registry asks for its current
 tools on every list and call, so a tool switched Off, removed or changed stops at once. A runtime
@@ -162,8 +166,8 @@ type Choice = Literal["approve", "second"]
 class Approved:
     """How the Owner approved the Proposal a call runs for (`ToolContext.approved`): which button,
     and, for a kind with an editable field, what the agent wrote there and what the Owner left
-    there (what the call runs with). The decision is kept with the Proposal
-    (`qbot.inbox.store.decision`)."""
+    there (what the call runs with). For a Question, `owner_text` is the Owner's answer. The
+    decision is kept with the Proposal (`qbot.inbox.store.decision`)."""
 
     proposal_id: str
     choice: Choice
@@ -172,7 +176,7 @@ class Approved:
 
     @property
     def edited(self) -> bool:
-        return self.owner_text != self.agent_text
+        return self.agent_text is not None and self.owner_text != self.agent_text
 
 
 @dataclass(frozen=True)
@@ -212,10 +216,12 @@ type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
 @dataclass(frozen=True)
 class ProposalText:
     """What the Owner sees in the Inbox: a one-line title and exactly what would happen, as plain
-    text (the app cuts both: 120 characters for the title, 21,000 for the detail)."""
+    text (the app cuts both: 120 characters for the title, 21,000 for the detail). `choices` are
+    a Question's suggested answers."""
 
     title: str
     detail: str
+    choices: tuple[str, ...] = ()
 
 
 class NotProposable(Exception):
@@ -249,7 +255,7 @@ class ProposalKind[I: ToolInput]:
     is its name in the Inbox ("Fact"), `describe` words one call for the Owner, and `approve` is
     the Inbox's Approve button's word for it ("Remember"). `second` is a second approve button's
     word ("Save as draft"), and `editable` the field the Owner may edit first (see the module's
-    docstring)."""
+    docstring). `answer_max` makes it a Question: the most characters the Owner's answer may be."""
 
     id: str
     label: str
@@ -257,6 +263,7 @@ class ProposalKind[I: ToolInput]:
     approve: str = "Approve"
     second: str | None = None
     editable: Editable | None = None
+    answer_max: int | None = None
 
 
 @dataclass(frozen=True)
@@ -324,6 +331,7 @@ class GatewayTool[I: ToolInput]:
         if self.proposal is not None:
             self._check_second(self.proposal)
             self._check_editable(self.proposal)
+            self._check_question(self.proposal)
         if self.outbound is not None and not self.outbound.name.strip():
             raise ToolDefinitionError(f"{self.name}: its outbound route needs a name.")
         if self.outbound is not None and self.outbound.operator == "":
@@ -348,6 +356,15 @@ class GatewayTool[I: ToolInput]:
             raise ToolDefinitionError(
                 f"{self.name}: its editable field must be a string field of its input with a "
                 "max_length, and have a label."
+            )
+
+    def _check_question(self, proposal: ProposalKind[I]) -> None:
+        if proposal.answer_max is not None and (
+            proposal.answer_max < 1 or proposal.second is not None or proposal.editable is not None
+        ):
+            raise ToolDefinitionError(
+                f"{self.name}: a question takes an answer of at least 1 character, and has no "
+                "second button or editable field."
             )
 
     def edit_cap(self, name: str) -> int | None:

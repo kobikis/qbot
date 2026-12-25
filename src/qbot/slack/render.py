@@ -16,7 +16,7 @@ from qbot.skills.proposals import OfferView
 from qbot.slack.api import Block
 from qbot.slack.direction import RLM, marked, right_to_left
 from qbot.slack.rich_text import rich_text, rich_text_blocks, rich_text_elements
-from qbot.surfaces.words import footer_lines
+from qbot.surfaces.words import SKIP, footer_lines
 from qbot.tasks.service import TaskView
 from qbot.todos.chat_commands import LISTED, NONE_OPEN, todo_line
 from qbot.todos.store import Change, TodoView
@@ -27,6 +27,10 @@ type Rendered = tuple[str, list[Block]]
 PROPOSAL_APPROVE = "proposal_approve"
 PROPOSAL_SECOND = "proposal_second"
 PROPOSAL_REJECT = "proposal_reject"
+# A Question's suggested answers, each button with an id of its own as Slack wants: its place.
+QUESTION_ANSWERS = tuple(f"question_answer_{place}" for place in range(10))
+ANSWER_HERE = "Reply in this thread with your answer."
+ANSWER_IN_INBOX = "Answer it in qbot's Inbox, or with a button here."
 # A link button: Slack opens its URL, and the click it sends is acknowledged and ignored (it is
 # not in `ACTIONS`).
 PROPOSAL_EDIT = "proposal_edit"
@@ -56,6 +60,7 @@ ACTIONS = (
     PROPOSAL_APPROVE,
     PROPOSAL_SECOND,
     PROPOSAL_REJECT,
+    *QUESTION_ANSWERS,
     OFFER_YES,
     OFFER_NO,
     *TODO_ACTIONS,
@@ -233,6 +238,28 @@ def proposal(view: ProposalView, origin: str) -> Rendered:
 
 def decision_refused(error: str) -> str:
     return f"Couldn't do that: {escape(error)}"
+
+
+def question(view: ProposalView, *, in_thread: bool) -> Rendered:
+    """A Question as its own message: a button for each suggested answer and Skip while it waits,
+    and the Owner's answer after. `in_thread`: a reply in its thread answers it."""
+    heading = f"{view.kindLabel}: {view.title}"
+    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *_plain_sections(view.detail)]
+    if view.status == "waiting":
+        choices = [] if view.question is None else view.question.choices
+        buttons = [
+            _button(action_id, choice, view.id)
+            for action_id, choice in zip(QUESTION_ANSWERS, choices, strict=False)
+        ]
+        buttons.append(_button(PROPOSAL_REJECT, SKIP, view.id))
+        blocks.append(_plain(ANSWER_HERE if in_thread else ANSWER_IN_INBOX))
+        blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
+        return f"qbot asks: {escape(view.title)}", blocks
+    outcome = view.outcome()
+    if view.question is not None and view.question.answer is not None:
+        outcome = f"{outcome}: {view.question.answer}"
+    blocks.append(_plain(_reading(_cut(outcome, SECTION_LENGTH))))
+    return escape(f"{outcome}\n{heading}"), blocks
 
 
 # --- A Skill offer ---

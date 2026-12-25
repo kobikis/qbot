@@ -14,6 +14,9 @@ A question starting "Send a message:" (web/e2e/inbox.spec.ts) instead calls the 
 `send_message` tool, which is marked for approval (tests/support/approval_area): its Proposal
 waits in the Inbox, and the answer says what the Owner decided.
 
+"Ask me: <question> | <suggested answer>…" calls `ask_owner` (tests/support/question_scripts.py,
+web/e2e/questions.spec.ts).
+
 A Task that drafts a Skill (Save as skill under an answer, web/e2e/skills.spec.ts) proposes a
 SKILL.md made from the request it learns from (tests/support/skill_model.py).
 
@@ -92,6 +95,7 @@ from support.github_scripts import github_script
 from support.list_scripts import list_script
 from support.memory_model import recall_memory_or
 from support.proposing_model import ProposingChatModel, searching, send_call
+from support.question_scripts import question_script
 from support.recall_model import recall_or
 from support.schedule_agent import track_script
 from support.skill_model import drafting_model
@@ -170,6 +174,9 @@ def _model(request: TaskRequest) -> BaseChatModel:
         return ProposingChatModel(calls=[{"name": "propose_reply", "args": args, "id": "reply-1"}])
     if SLOW in request.text:
         return _slow(request)
+    asking = question_script(request)
+    if asking is not None:
+        return asking
     github = github_script(request)
     if github is not None:
         return github
