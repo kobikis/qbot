@@ -34,16 +34,17 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 
 ## Tomorrow
 
-A daily brief that covers the calendar also looks at tomorrow, even when the request asks only for the last 24 hours, so an early start is never a surprise. Leave this out of a weekly digest or a news roundup.
+A daily brief that covers the calendar also looks at tomorrow, so an early start is never a surprise. Do this even when the request asks only for the last 24 hours, and even when another Skill for the digest has no place for it. Leave it out of a weekly digest or a news roundup.
 
-- Look at tomorrow in every calendar you read for today. Then search the mail once for a flight or other booking for tomorrow. The booking may have been made long ago: the window doesn't apply.
-- Tell only these:
-  - **Travel:** a flight, train, ferry or long drive, a hotel to check into, a car to pick up. Say when it leaves, from where, and its number, as the source gives them. A flight that leaves before 6:00 the morning after counts as well, since the Owner sets out for it tomorrow night.
-  - **An early start:** the first thing tomorrow, if it begins before 8:00. One that comes round at that hour every day or every week is not news.
-- Put it under the heading "Tomorrow", straight after what the Owner must do today. Nothing else about tomorrow goes there.
-- If there is nothing to tell, leave the heading out and don't mention tomorrow. If a calendar didn't answer, say with the other things you couldn't check that tomorrow wasn't checked.
-- Give times in the Owner's time zone. For a departure somewhere else, give the local time and say so.
-- Don't say a flight is on time: you haven't checked.
+- Look from midnight tonight until 6:00 the day after tomorrow, since the Owner sets out tomorrow for a flight that leaves just after midnight. If the request says the brief skips the weekend, Friday's looks until 6:00 on Tuesday.
+- Read those hours in every calendar you read for today. Then search the mail once for a booking, by those dates and not by the word "tomorrow", with no limit on how old the mail is.
+- Tell only these, each once:
+  - **Travel:** a flight, or another long journey. Say when it leaves, from where, and its number, as the source gives them.
+  - **An early start:** an event that begins before 8:00 tomorrow. Skip all-day events, and events that repeat every day or every week.
+- Put it under the heading "Tomorrow", straight after what the Owner must do today. A booking in an old mail is not marked "older" here.
+- If there is nothing to tell, leave the heading out, and don't mention tomorrow unless the request asks about it.
+- If a calendar or the mail didn't answer, name it with the other things you couldn't check, and say that tomorrow is missing from it too.
+- Give times in the Owner's time zone. For a departure somewhere else, give the local time there, and say that it is local.
 
 ## Every claim has a confidence
 

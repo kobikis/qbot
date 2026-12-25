@@ -137,9 +137,9 @@ secret. qbot offers none of its tools to the agent until then.
   on the Schedules page (**Approve**), and delete the imported one (**Delete…**, then **Delete**).
 - **The morning digest:** if no imported Schedule sends it, ask for it as above from where you want it. For a
   source on every item, fresh news only, a confidence for each claim and a warning of tomorrow's flights and
-  early starts, add the Skill in `docs/skills/brief/` on the **Skills** page. It works beside your own digest Skill. Name both in the Schedule's words, so neither
-  is missed: `schedule every day at 8:00 send me the morning digest of the last 24 hours, using
-  the digest and brief skills`.
+  early starts, add the Skill in `docs/skills/brief/` on the **Skills** page. It works beside your own digest
+  Skill. Name both in the Schedule's words, so neither is missed: `schedule every day at 8:00 send me the
+  morning digest of the last 24 hours, using the digest and brief skills`.
 
 ## 5. Check
 
