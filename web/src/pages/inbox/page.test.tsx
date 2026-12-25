@@ -182,6 +182,21 @@ test("a Question takes the Owner's own words, a suggested answer or Skip", async
   await waitFor(() => expect(sent().at(-1)?.key).toBe("POST /api/inbox/q1/reject"));
 });
 
+test("what an MCP server asks to confirm takes only its own choices, or Reject", async () => {
+  const confirmation: Proposal = { ...question, kindLabel: "Confirmation", question: { choices: ["Allow once", "Don't allow"], maxLength: 60, answer: null, choicesOnly: true } };
+  const calls = serve({
+    "GET /api/inbox": () => [200, { proposals: [confirmation] }],
+    "POST /api/inbox/q1/approve": () => [200, confirmation],
+  });
+  renderAt("/inbox");
+  const item = await screen.findByRole("listitem", { name: "Which hotel?" });
+
+  expect(within(item).getAllByRole("button").map((each) => each.textContent)).toEqual(["Allow once", "Don't allow", "Reject"]);
+  expect(within(item).queryByLabelText("Your answer")).toBeNull();
+  fireEvent.click(within(item).getByRole("button", { name: "Allow once" }));
+  await waitFor(() => expect(calls.find((call) => call.key.startsWith("POST"))?.body).toEqual({ text: "Allow once" }));
+});
+
 test("an answered Question shows the answer", async () => {
   const answered = { ...question, status: "approved", decidedAt: "2026-12-19T09:05:00+00:00", question: { ...question.question, answer: "Old Town" } };
   serve({ "GET /api/inbox/q1": () => [200, answered] });

@@ -13,7 +13,10 @@ from email.utils import getaddresses
 from typing import Any, Literal, Protocol
 
 from qbot.gateway.operators import mcp_operator
+from qbot.gateway.tools import ToolContext
 from qbot.mcp.client import CallResult
+from qbot.mcp.confirmations import Lines
+from qbot.mcp.service import Asking
 
 GMAIL_HOST = "gmailmcp.googleapis.com"
 GMAIL_URL = f"https://{GMAIL_HOST}/mcp/v1"
@@ -29,8 +32,13 @@ class Connections(Protocol):
     def approvable(self, host: str, tool: str) -> Literal["yes", "off", "not-connected"]: ...
 
     async def call_approved(
-        self, host: str, tool: str, arguments: dict[str, Any]
-    ) -> CallResult | None: ...
+        self,
+        ctx: ToolContext,
+        host: str,
+        tool: str,
+        arguments: dict[str, Any],
+        lines: Lines,
+    ) -> CallResult | Asking | None: ...
 
 
 _ADDRESS = re.compile(r"[^\s@<>,;:\"]+@[^\s@<>,;:\"]+")

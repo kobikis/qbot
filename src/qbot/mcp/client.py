@@ -9,6 +9,12 @@ elicitation), so a server has nothing to call back into, and it passes over what
 sends besides the answer it waits for. It never follows a redirect, reads at most
 `MAX_ANSWER_BYTES` of an answer, and gives up after the session's time.
 
+**A call a person must confirm** (qbot#121). A server that needs that refuses a client that can't
+ask (`CLIENT_CANT_ASK`), without making the call. For a call made for a Task, qbot then makes it
+again as MCP 2026-07-28 has it (`Session.call_asking`): each request on its own, saying that qbot
+can show a form. The server answers with the form (`ConfirmationNeeded`), which the Owner answers
+(`Session.answer`). Every other server keeps the older protocol.
+
 What a server answers is untrusted text: a call's result is reduced to its text parts (anything
 else is named by its type alone), and a server's error is one short line. An HTTP error's reason
 is left out if it holds the connection's credential.
@@ -25,10 +31,15 @@ from typing import Any, Literal, cast
 import anyio
 import httpx
 
+from qbot.mcp.confirming import Form, Unshowable, form_in
 from qbot.mcp.definitions import MAX_TOOLS, Definition, checked, one_line
 
 PROTOCOL_VERSION = "2025-06-18"
 KNOWN_VERSIONS = frozenset({"2025-06-18", "2025-03-26", "2025-11-25"})
+# The revision in which a server asks a person something in the middle of a call.
+ASKING_VERSION = "2026-07-28"
+# "MissingRequiredClientCapability": the call wasn't made, since it needs a client that can ask.
+CLIENT_CANT_ASK = -32021
 CLIENT_INFO = {"name": "qbot", "version": "1.0.0"}
 MAX_ANSWER_BYTES = 2_000_000
 MAX_PAGES = 20
@@ -40,6 +51,9 @@ REASON_LIMIT = 200
 type Refusal = Literal["unreachable", "refused-host", "server-refused", "server-error", "timeout"]
 
 UNREACHABLE = "qbot couldn't reach the MCP server."
+CANT_SHOW = (
+    "The MCP server asks for a confirmation in a form qbot can't show you, so the call wasn't made."
+)
 TOO_LONG = "The MCP server took too long to answer, so qbot gave up."
 
 
@@ -47,16 +61,32 @@ class McpFailure(Exception):
     """Why a session with an MCP server stopped, in words for the Owner (never a credential)."""
 
     def __init__(
-        self, refusal: Refusal, words: str, *, offers_oauth: bool = False, said: str = ""
+        self,
+        refusal: Refusal,
+        words: str,
+        *,
+        offers_oauth: bool = False,
+        said: str = "",
+        code: int | None = None,
     ) -> None:
         super().__init__(words)
         self.refusal: Refusal = refusal
         self.words = words
         # The server's own words, when `words` quotes them: someone else's text.
         self.said = said
+        # The JSON-RPC error's code, when it was one.
+        self.code = code
         # The server's refusal named its OAuth metadata (RFC 9728's `resource_metadata`): it
         # takes an OAuth sign-in (qbot#78).
         self.offers_oauth = offers_oauth
+
+
+class ConfirmationNeeded(Exception):
+    """The server didn't make the call: it asks a person to confirm it first, with `form`."""
+
+    def __init__(self, form: Form) -> None:
+        super().__init__("The MCP server asks for a confirmation.")
+        self.form = form
 
 
 @dataclass(frozen=True)
@@ -108,40 +138,49 @@ class Session:
         return headers
 
     @asynccontextmanager
-    async def _send(self, message: dict[str, Any]) -> AsyncGenerator[httpx.Response]:
+    async def _send(
+        self, message: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> AsyncGenerator[httpx.Response]:
         try:
             async with self._http.stream(
-                "POST", self._url, content=json.dumps(message), headers=self._headers()
+                "POST",
+                self._url,
+                content=json.dumps(message),
+                headers=self._headers() if headers is None else headers,
             ) as response:
                 status = response.status_code
-                reason = "" if status < 400 or status == 401 else await self._reason(response)
-                _check_status(status, response.headers.get("www-authenticate", ""), reason)
+                reason, code = "", None
+                if status >= 400 and status != 401:
+                    reason, code = await self._reason(response)
+                _check_status(status, response.headers.get("www-authenticate", ""), reason, code)
                 yield response
         except httpx.ReadTimeout:
             raise McpFailure("timeout", TOO_LONG) from None
         except httpx.HTTPError as error:
             raise McpFailure("unreachable", _transport_words(error)) from None
 
-    async def _reason(self, response: httpx.Response) -> str:
-        """Why the server answered with an HTTP error, as it says itself; "" when it doesn't, or
-        when its words hold the credential qbot sent."""
+    async def _reason(self, response: httpx.Response) -> tuple[str, int | None]:
+        """Why the server answered with an HTTP error, as it says itself, and a JSON-RPC error's
+        code; "" when it doesn't, or when its words hold the credential qbot sent."""
         data = b""
         with contextlib.suppress(httpx.HTTPError):
             async for chunk in response.aiter_bytes():
                 data += chunk
                 if len(data) > MAX_ERROR_BYTES:
-                    return ""
+                    return "", None
         text = data.decode("utf-8", "replace")
         secrets = [part for value in self._credential.values() for part in value.split()]
         if any(secret in text for secret in secrets if len(secret) >= 8):
-            return ""
-        return _reason_in(text, response.headers.get("content-type", "").lower())
+            return "", None
+        return _reason_in(text, response.headers.get("content-type", "").lower()), _code_in(text)
 
-    async def call(self, method: str, params: dict[str, Any]) -> Any:
+    async def call(
+        self, method: str, params: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> Any:
         request_id = self._next_id
         self._next_id += 1
         message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-        async with self._send(message) as response:
+        async with self._send(message, headers) as response:
             answer = await _read_answer(response, request_id)
             if method == "initialize":
                 given = response.headers.get("mcp-session-id")
@@ -154,6 +193,7 @@ class Session:
                 "server-error",
                 f"The MCP server answered {method} with an error" + (f": {said}." if said else "."),
                 said=said,
+                code=_code(cast(dict[str, Any], error)),
             )
         return answer.get("result")
 
@@ -211,19 +251,75 @@ class Session:
         raise McpFailure("server-error", "The MCP server's tool list went on for too many pages.")
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallResult:
-        result: Any = await self.call("tools/call", {"name": name, "arguments": arguments})
-        answer = cast(dict[str, Any], result) if isinstance(result, dict) else {}
-        content: Any = answer.get("content")
-        if not isinstance(content, list):
-            raise McpFailure(
-                "server-error",
-                "The MCP server's answer to the call wasn't one an MCP server sends.",
-            )
-        return CallResult(
-            text=_content_text(cast(list[Any], content)),
-            is_error=answer.get("isError") is True,
-            structured=answer.get("structuredContent"),
+        return _call_result(await self.call("tools/call", {"name": name, "arguments": arguments}))
+
+    async def call_asking(self, name: str, arguments: dict[str, Any]) -> CallResult:
+        """`call_tool`, for a server that may ask a person first: raises `ConfirmationNeeded`
+        with its question, the call not made."""
+        try:
+            return await self.call_tool(name, arguments)
+        except McpFailure as failure:
+            if failure.code != CLIENT_CANT_ASK:
+                raise
+        return await self._call_as_asker(name, arguments, {})
+
+    async def answer(
+        self, name: str, arguments: dict[str, Any], form: Form, value: str
+    ) -> CallResult:
+        """Makes the call `form` was asked about, the same one, with the Owner's choice."""
+        with_answer: dict[str, Any] = {
+            "inputResponses": {
+                form.request_key: {"action": "accept", "content": {form.field: value}}
+            }
+        }
+        if form.request_state is not None:
+            with_answer["requestState"] = form.request_state
+        return await self._call_as_asker(name, arguments, with_answer)
+
+    async def _call_as_asker(
+        self, name: str, arguments: dict[str, Any], more: dict[str, Any]
+    ) -> CallResult:
+        # No session in this revision: every request carries what `initialize` agreed before.
+        meta: dict[str, Any] = {
+            "io.modelcontextprotocol/protocolVersion": ASKING_VERSION,
+            "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}},
+        }
+        headers = self._headers()
+        headers.pop("mcp-session-id", None)
+        # A tool's name is plain ASCII (`definitions.checked`), so it goes as it is.
+        headers |= {
+            "mcp-protocol-version": ASKING_VERSION,
+            "mcp-method": "tools/call",
+            "mcp-name": name,
+        }
+        result: Any = await self.call(
+            "tools/call", {"name": name, "arguments": arguments, **more, "_meta": meta}, headers
         )
+        if isinstance(result, dict):
+            answered = cast(dict[str, Any], result)
+            if answered.get("resultType") == "input_required":
+                try:
+                    form = form_in(answered)
+                except Unshowable:
+                    raise McpFailure("server-error", CANT_SHOW) from None
+                raise ConfirmationNeeded(form)
+        return _call_result(result)
+
+
+def _call_result(result: Any) -> CallResult:
+    answer = cast(dict[str, Any], result) if isinstance(result, dict) else {}
+    content: Any = answer.get("content")
+    if not isinstance(content, list):
+        raise McpFailure(
+            "server-error",
+            "The MCP server's answer to the call wasn't one an MCP server sends.",
+        )
+    return CallResult(
+        text=_content_text(cast(list[Any], content)),
+        is_error=answer.get("isError") is True,
+        structured=answer.get("structuredContent"),
+    )
 
 
 @asynccontextmanager
@@ -286,7 +382,24 @@ def _reason_in(text: str, content_type: str) -> str:
     return one_line(found, REASON_LIMIT) if isinstance(found, str) else ""
 
 
-def _check_status(status: int, challenge: str = "", reason: str = "") -> None:
+def _code(error: dict[str, Any]) -> int | None:
+    code: Any = error.get("code")
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def _code_in(text: str) -> int | None:
+    """The code of the JSON-RPC error in an HTTP error's body."""
+    try:
+        body: Any = json.loads(text)
+    except ValueError:
+        return None
+    error: Any = cast(dict[str, Any], body).get("error") if isinstance(body, dict) else None
+    return _code(cast(dict[str, Any], error)) if isinstance(error, dict) else None
+
+
+def _check_status(
+    status: int, challenge: str = "", reason: str = "", code: int | None = None
+) -> None:
     said = f" It said: {reason}" if reason else ""
     if status in (401, 403):
         raise McpFailure(
@@ -304,6 +417,7 @@ def _check_status(status: int, challenge: str = "", reason: str = "") -> None:
             "server-error",
             f"The MCP server answered with an HTTP error ({status}).{said}",
             said=reason,
+            code=code,
         )
 
 

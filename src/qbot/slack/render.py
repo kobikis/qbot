@@ -244,15 +244,22 @@ def question(view: ProposalView, *, in_thread: bool) -> Rendered:
     """A Question as its own message: a button for each suggested answer and Skip while it waits,
     and the Owner's answer after. `in_thread`: a reply in its thread answers it."""
     heading = f"{view.kindLabel}: {view.title}"
-    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *_plain_sections(view.detail)]
+    # What an MCP server asks to confirm: only its buttons answer it, and it's shown exactly. Its
+    # detail is short enough to always fit (`qbot.mcp.confirming`, and the call's own limit).
+    decision = view.question is not None and view.question.choicesOnly
+    sections = _plain_sections(view.detail, exact=decision)
+    if decision and len(sections) > PROPOSAL_SECTIONS:
+        sections = [*sections[:PROPOSAL_SECTIONS], _plain(TOO_LONG_HERE)]
+    blocks = [_plain(_cut(heading, SECTION_LENGTH)), *sections]
     if view.status == "waiting":
         choices = [] if view.question is None else view.question.choices
         buttons = [
             _button(action_id, choice, view.id)
             for action_id, choice in zip(QUESTION_ANSWERS, choices, strict=False)
         ]
-        buttons.append(_button(PROPOSAL_REJECT, SKIP, view.id))
-        blocks.append(_plain(ANSWER_HERE if in_thread else ANSWER_IN_INBOX))
+        buttons.append(_button(PROPOSAL_REJECT, "Reject" if decision else SKIP, view.id))
+        if not decision:
+            blocks.append(_plain(ANSWER_HERE if in_thread else ANSWER_IN_INBOX))
         blocks.append({"type": "actions", "block_id": f"proposal:{view.id}", "elements": buttons})
         return f"qbot asks: {escape(view.title)}", blocks
     outcome = view.outcome()

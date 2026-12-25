@@ -13,9 +13,11 @@ export async function decideQuestion(id: string, text?: string): Promise<void> {
 
 /**
  * A waiting Question's suggested answers and Skip, in the Inbox and under its Task in the chat.
+ * One that only its choices answer (an MCP server's confirmation) has Reject in Skip's place.
  * `typed`, in the Inbox, is what the Owner wrote in its box: Answer sends it.
  */
 export function QuestionButtons({ proposal, typed, onDecided }: { proposal: Proposal; typed?: string; onDecided: () => Promise<void> }) {
+  const decision = proposal.question?.choicesOnly === true;
   const [busy, setBusy] = useState(false);
 
   async function decide(text?: string) {
@@ -23,7 +25,7 @@ export function QuestionButtons({ proposal, typed, onDecided }: { proposal: Prop
     try {
       await decideQuestion(proposal.id, text);
     } catch (caught) {
-      showToast({ kind: "error", title: text === undefined ? "Couldn't skip it" : "Couldn't answer", description: problem(caught) });
+      showToast({ kind: "error", title: text === undefined ? decision ? "Couldn't reject it" : "Couldn't skip it" : "Couldn't answer", description: problem(caught) });
     } finally {
       setBusy(false);
       await onDecided();
@@ -43,7 +45,7 @@ export function QuestionButtons({ proposal, typed, onDecided }: { proposal: Prop
         </Button>
       ))}
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide()}>
-        Skip
+        {decision ? "Reject" : "Skip"}
       </Button>
     </div>
   );

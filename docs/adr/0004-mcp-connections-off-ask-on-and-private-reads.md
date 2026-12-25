@@ -157,3 +157,32 @@ it, and qbot reaches MCP servers only on the public internet, so qbot asks the r
 - **External content.** Every answer marks its Task before it goes back.
 
 This isn't a pattern for reaching apps that hold the Owner's data: those stay MCP connections.
+
+## Amendment (qbot#121): a server may ask the Owner to confirm a call
+
+Some servers ask a person before they act: Gmail does before it sends mail to anyone else. MCP
+does this with a form (elicitation, revision 2026-07-28), and qbot used to offer no such thing, so
+those calls failed. qbot now shows the Owner the server's question and passes on their answer. The
+rest of qbot's own rules stay: an Ask call is still approved in qbot first.
+
+- **When.** Only after a server refused a Task's call because the client can't ask (error -32021,
+  the call not made) does qbot make that call again saying that it can. Every other call, and
+  every other server, keeps the older protocol. A call with no Task behind it (a Watch's check)
+  never asks. No other client capability is offered: no roots, no sampling, no links to open.
+- **The model neither words nor answers it.** It gets an id, and may only call `confirm_action`
+  with it, which pauses the run (`interrupt_on`). The question, the choices and the call the Owner
+  sees are what the app kept, not what the agent sent. The server's words don't go to the model.
+- **Only the Owner's tap answers it**, on one of the server's own choices. A message in the chat
+  isn't an answer, unlike a Question's (ADR-0003 amendment qbot#116), and qbot never answers by
+  itself, even though the Owner just approved the call: the server asked for a person. Reject
+  sends the server nothing. "Always allow", where a server offers it, is the Owner's to pick; it
+  changes what that server asks, not what qbot asks.
+- **The same call, once.** The choice goes with exactly the call the server asked about, to the
+  same connection, and only while the tool is still listed as the Owner reviewed it. It is marked
+  as sent before it goes, so a Task that resumes never sends it twice: it says that the outcome
+  isn't known.
+- **Read strictly.** One form with one choice field, of at most 8 choices, and a message of at most
+  3,000 characters, shown as plain text and never cut. Anything else is refused in words. At most
+  10 a Task; they don't count towards its 5 Proposals.
+- **A Reply** (amendment qbot#58) comes to the same question on Send. The model hears only whether
+  it was sent; Gmail's words go to the Owner.

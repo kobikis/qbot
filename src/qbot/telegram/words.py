@@ -124,7 +124,11 @@ REPLY_TO_ANSWER = "Reply to this message with your answer."
 
 def question(view: ProposalView, *, here: bool) -> tuple[str, Keyboard | None]:
     """A Question waiting for the Owner's answer: a button for each suggested answer, then Skip.
-    `here`: the next message in this chat answers it; otherwise only a reply to it does."""
+    `here`: the next message in this chat answers it; otherwise only a reply to it does. One only
+    its buttons answer (what an MCP server asks to confirm) is a decision, so like a Proposal it
+    gets no buttons when it is too long to read whole here."""
+    if view.question is not None and view.question.choicesOnly:
+        return _confirmation(view, view.question.choices)
     how = ANSWER_HERE if here else REPLY_TO_ANSWER
     detail = view.detail.strip()
     whole = "\n\n".join([f"{view.kindLabel}: {view.title}", *([detail] if detail else []), how])
@@ -134,6 +138,23 @@ def question(view: ProposalView, *, here: bool) -> tuple[str, Keyboard | None]:
         [(SKIP, f"pr:{view.id}")],
     ]
     return ellipsized(whole, MAX_MESSAGE_LENGTH), keyboard
+
+
+def _confirmation(view: ProposalView, choices: list[str]) -> tuple[str, Keyboard | None]:
+    head = f"{view.kindLabel}: {view.title}"
+    body = view.detail.strip()
+    whole = f"{head}\n\n{body}"
+    if len(whole) > MAX_MESSAGE_LENGTH:
+        return _too_long(head, body), None
+    return whole, [
+        *([(choice, f"qa:{view.id}:{place}")] for place, choice in enumerate(choices)),
+        [("Reject", f"pr:{view.id}")],
+    ]
+
+
+def _too_long(head: str, body: str) -> str:
+    room = MAX_MESSAGE_LENGTH - len(head) - len(TOO_LONG_HERE) - 4
+    return f"{head}\n\n{ellipsized(body, room)}\n\n{TOO_LONG_HERE}"
 
 
 def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
@@ -158,8 +179,7 @@ def proposal(view: ProposalView) -> tuple[str, Keyboard | None]:
             [(view.approveLabel, f"pa:{view.id}"), (view.secondLabel, f"ps:{view.id}")],
             last,
         ]
-    room = MAX_MESSAGE_LENGTH - len(head) - len(TOO_LONG_HERE) - 4
-    return f"{head}\n\n{ellipsized(body, room)}\n\n{TOO_LONG_HERE}", None
+    return _too_long(head, body), None
 
 
 def proposal_decided(view: ProposalView) -> str:

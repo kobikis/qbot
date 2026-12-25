@@ -129,7 +129,7 @@ export default function ChatPage() {
   }, [tasks, update]);
 
   const working = (tasks ?? []).some(inProgress);
-  const asked = (tasks ?? []).some((task) => task.question != null);
+  const asked = (tasks ?? []).some((task) => task.question != null && task.question.question?.choicesOnly !== true);
   const now = useNow(working);
 
   function openChat(id: string | undefined) {
@@ -502,7 +502,7 @@ function AskedQuestion({ task, question, onChanged }: { task: Task; question: Pr
         </p>
       )}
       <QuestionButtons proposal={question} onDecided={decided} />
-      <p className="m-0 text-xs text-muted-foreground">Or write your own answer below.</p>
+      {question.question?.choicesOnly !== true && <p className="m-0 text-xs text-muted-foreground">Or write your own answer below.</p>}
     </div>
   );
 }

@@ -121,6 +121,7 @@ def test_a_question_waits_with_its_task_and_shows_in_the_inbox(qbot: App) -> Non
         "choices": ["Sea View", "Old Town"],
         "maxLength": 10_000,
         "answer": None,
+        "choicesOnly": False,
     }
     assert qbot.client.get("/api/inbox").json()["proposals"] == [question]
 

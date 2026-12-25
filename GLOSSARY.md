@@ -96,6 +96,10 @@ _Avoid_: Request, suggestion, pending action
 Something qbot asks the Owner in the middle of a Task, which waits for the answer and then carries on with it. The Owner answers in their own words, picks a suggested answer or skips it. It never stands in for an approval. Only the Owner's own Tasks ask one, not a Schedule's or a Watch's.
 _Avoid_: Clarification, prompt, form
 
+**Confirmation**:
+What a Connection's own server asks the Owner before it makes a call, as Gmail does before it sends mail to someone else. qbot shows the server's words and choices, and only the Owner's tap on one answers it. It comes after qbot's own approval, never instead of it.
+_Avoid_: Question, second approval, elicitation
+
 **Private read**:
 qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. A search that finds nothing isn't one. Nor is calling a connection the Owner said answers with public data. After one, tools that could carry what was read to someone else are closed for the rest of the Task.
 _Avoid_: Taint, sensitive read

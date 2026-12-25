@@ -93,7 +93,9 @@ and calls the tool as it proposed it; the gateway swaps in the Owner's text (ADR
 
 **A Question** (qbot#116, `qbot.questions`): a kind with `answer_max=` is one the Owner answers in
 words rather than approves. `describe` words the question, with any `choices` to tap; the answer
-reaches `run` as `ctx.approved.owner_text`, never in the arguments. Reject reads Skip.
+reaches `run` as `ctx.approved.owner_text`, never in the arguments. Reject reads Skip. With
+`choices_only=True` only a tap on one of the `choices` answers it, never the Owner's own words or
+a message in the chat, and Reject stays Reject: it is a decision (`qbot.mcp.gateway_tools`).
 
 **Runtime tools.** Tools the Owner adds while the app runs (an MCP connection's, `qbot.mcp`) come
 from a source, `ToolRegistry.add_source(source)`: a callable the registry asks for its current
@@ -255,7 +257,8 @@ class ProposalKind[I: ToolInput]:
     is its name in the Inbox ("Fact"), `describe` words one call for the Owner, and `approve` is
     the Inbox's Approve button's word for it ("Remember"). `second` is a second approve button's
     word ("Save as draft"), and `editable` the field the Owner may edit first (see the module's
-    docstring). `answer_max` makes it a Question: the most characters the Owner's answer may be."""
+    docstring). `answer_max` makes it a Question: the most characters the Owner's answer may be.
+    `choices_only`: it is one of `describe`'s choices, and nothing else."""
 
     id: str
     label: str
@@ -264,6 +267,7 @@ class ProposalKind[I: ToolInput]:
     second: str | None = None
     editable: Editable | None = None
     answer_max: int | None = None
+    choices_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -359,6 +363,8 @@ class GatewayTool[I: ToolInput]:
             )
 
     def _check_question(self, proposal: ProposalKind[I]) -> None:
+        if proposal.choices_only and proposal.answer_max is None:
+            raise ToolDefinitionError(f"{self.name}: only a question has choices to pick from.")
         if proposal.answer_max is not None and (
             proposal.answer_max < 1 or proposal.second is not None or proposal.editable is not None
         ):

@@ -38,6 +38,8 @@ call whose Proposal waits in the Inbox (web/e2e/connections.spec.ts).
 A connection at gmailmcp.googleapis.com lists a fake Gmail's tools instead (`gmail_tools()`, with
 `reply` and `create_draft`). "Draft a reply: <body>" calls `propose_reply` with that body, a Reply
 to Dana whose body the Owner edits in the Inbox before Send (web/e2e/replies.spec.ts).
+"Confirmed call: <connection> <text>" calls `<connection>__post_update`, which the server asks the
+Owner to confirm once they approved it (`support.confirming_model`, web/e2e/confirming.spec.ts).
 
 The Browser is a fake serving the fixture pages (tests/fixtures/browser, `support.fake_browser`)
 at `BROWSER_PAGES`' addresses. "browse: <url> | <step>…" opens the page, takes each step and
@@ -80,12 +82,13 @@ from qbot.mcp.service import McpNetwork
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, through_gateway
 from support.browser_model import browsing_or
+from support.confirming_model import ConfirmingChatModel
 from support.fact_scripts import fact_script
 from support.fake_anthropic import FakeAnthropic
 from support.fake_browser import FakeBrowser
 from support.fake_github import FakeGitHub
 from support.fake_hearing import FakeHearing
-from support.fake_mcp import GMAIL_HOST, FakeMcp, gmail_tools
+from support.fake_mcp import GMAIL_HOST, FakeMcp, gmail_tools, tool
 from support.fake_ollama import FakeOllama
 from support.fake_slack import FakeSlack, FakeSocketMode
 from support.fake_slack import web_transport as slack_transport
@@ -116,6 +119,8 @@ BROWSER_PAGES = {
 }
 SEND = "Send a message:"
 MCP_CALL = "MCP call:"
+CONFIRMED_CALL = "Confirmed call:"
+CONFIRM_HOST = "confirming.mcp.example"
 REPLY = "Draft a reply:"
 # "Chart: <title>" draws a year of a share's price under the answer (qbot#84).
 CHART = "Chart:"
@@ -150,6 +155,11 @@ def _model(request: TaskRequest) -> BaseChatModel:
         name = f"{connection}__create_task"
         call = {"name": name, "args": {"title": title[:200]}, "id": "mcp-1"}
         return ProposingChatModel(before=[searching(name)], calls=[call])
+    if request.text.startswith(CONFIRMED_CALL):
+        connection, _, text = request.text.removeprefix(CONFIRMED_CALL).strip().partition(" ")
+        name = f"{connection}__post_update"
+        call = {"name": name, "args": {"text": text[:200]}, "id": "post-1"}
+        return ConfirmingChatModel(calls=[searching(name), call])
     if request.text.startswith(CHART):
         args = {
             "title": request.text.removeprefix(CHART).strip()[:80] or "A chart",
@@ -240,7 +250,11 @@ def create_e2e_app() -> FastAPI:
         raise SystemExit("The e2e app needs its own QBOT_DATA_DIR.")
     shutil.rmtree(settings.data_dir, ignore_errors=True)
     Path(settings.data_dir).mkdir(parents=True)
-    fake_mcp = FakeMcp(host_tools={GMAIL_HOST: gmail_tools()})
+    post = tool("post_update", "Posts an update.", properties={"text": {"type": "string"}})
+    fake_mcp = FakeMcp(
+        host_tools={GMAIL_HOST: gmail_tools(), CONFIRM_HOST: [post]},
+        confirms={"post_update": "Post this update for **everyone** to see?"},
+    )
     origin = settings.origin
 
     def browser_url(url: str) -> str:
