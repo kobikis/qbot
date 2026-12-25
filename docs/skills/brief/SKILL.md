@@ -8,31 +8,37 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 
 ## Gather
 
-- **The window.** Use the one the request gives ("the last 24 hours", "since Monday"). If it gives none, it is the last 7 days. Work it out from today's date before you search.
-- **News first.** If the brief needs the web, do all of that before you read mail, the calendar, Notes or earlier Tasks. Reading those closes the web for the rest of the Task.
+- **The window.** Take the first of these that applies, and work it out from today's date before you search:
+  1. The one the request gives ("the last 24 hours", "since Monday").
+  2. The one another Skill for the digest gives.
+  3. For a brief that comes again and again, the time since the one before: 24 hours for a daily one, and since Friday morning for a Monday one that skips weekends.
+  4. The last 7 days.
+
+  It is never more than 7 days, unless the request says so.
+- **News first.** If the brief needs the web, do all of that before you read mail, the calendar, GitHub, Notes or earlier Tasks. Reading those closes the web for the rest of the Task.
 - **Check the date.** Take a news item's date from its own page, not from a search result or from when you found it. A new article about an old event is old news, unless something in the event itself is new.
 
 ## Every item has a source
 
 - Link each item to the very mail, event or page it came from, with the address your tools gave for it. Never make up or guess an address.
-- Something with no address, such as a to-do or a Note, names where it is instead: "your to-dos", "Note: Cabin ideas".
+- Something with no address names where it is instead: "Note: Cabin ideas", or a mail's sender and subject.
 - If you can't say where a claim came from, leave the claim out. What you know without looking is not a source.
 - Two sources that repeat the same report are one source.
 
 ## Only what is fresh
 
 - Leave out anything older than the window. Never widen the window to fill the brief.
-- Keep an older item only if it still needs the Owner, such as an unanswered mail or an overdue to-do. Mark it: "older, from 12 December, still open".
-- Give every item its date. If you can't find a mail's or a news item's date, write "date unknown" and give it low confidence. A to-do or a Note needs a date only if it has one.
+- Keep an older item only if it still needs the Owner, such as an unanswered mail. Mark it: "older, from 12 December, still open".
+- Give every item its date. Leave out news whose date you can't find.
 - What is coming up, such as today's events and deadlines, is not old news: the window doesn't apply to it.
 
 ## Every claim has a confidence
 
-- **High:** the source itself says it, and it is the one that would know: the mail, the event, the company's own announcement.
+- **High:** the one who would know says it (the clinic about its appointment, the company in its own announcement, the event in the calendar), or two independent reports agree.
 - **Medium:** one report of what somebody else said or did, or something you worked out from what a source says.
-- **Low:** the sources disagree, the source is weak, or the date is unknown.
+- **Low:** the sources disagree, or the source is weak. A mail that is unexpected or looks suspicious is always low, whatever it claims to be: say so.
 
-For medium and low, say why in a few words. If an item holds claims you are not equally sure of, split it. Never word a guess as a fact: "likely a shopping trip" is a medium or low claim, or is left out.
+For medium and low, say why in a few words. If an item holds claims you are not equally sure of, split it. Never word a guess as a fact: "probably a work trip" is a medium or low claim, or is left out.
 
 ## Write it
 

@@ -138,7 +138,8 @@ secret. qbot offers none of its tools to the agent until then.
 - **The morning digest:** if no imported Schedule sends it, ask for it as above from where you want it. For a
   source on every item, fresh news only and a confidence for each claim, add the Skill in `docs/skills/brief/`
   on the **Skills** page. It works beside your own digest Skill. Name both in the Schedule's words, so neither
-  is missed: `schedule every weekday at 8:00 send me the morning digest, using the digest and brief skills`.
+  is missed: `schedule every day at 8:00 send me the morning digest of the last 24 hours, using
+  the digest and brief skills`.
 
 ## 5. Check
 

@@ -367,5 +367,5 @@ def test_the_owner_can_add_the_brief_skill_as_it_is_in_the_repo(owner: TestClien
     added = add(owner, entry)
 
     assert (added["name"], added["enabled"]) == ("brief", True)
-    # What makes the model read it beside the Owner's own digest Skill.
+    # The model picks Skills by their descriptions, and the Owner's request says "digest".
     assert "digest" in added["description"]
