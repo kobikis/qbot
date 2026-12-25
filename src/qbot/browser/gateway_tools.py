@@ -9,6 +9,8 @@ runs a site's scripts, signed in nowhere, in a container of its own (`qbot.brows
   first: a number it doesn't have, a field that isn't one, an option it doesn't list are
   refused in words, as are a file input and a password field. It still never submits: the
   browser aborts a posted form, a download, a pop-up and a file chooser, and says so.
+- **A site's robot check** ("Just a moment...") is named as one, with what to do instead, and
+  never acted on (`qbot.browser.robot_check`).
 - **Capped:** `MAX_STEPS` page actions a Task, opens and reads included (`qbot.browser.store`),
   `fill` text of at most 500 characters.
 - **Never twice:** each call is recorded by its tool-call id with what it answered; a resumed
@@ -30,6 +32,7 @@ from pydantic import Field
 
 from qbot.browser import store
 from qbot.browser.driver import Node, PageFailed, PageLost, PageTimedOut
+from qbot.browser.robot_check import LEAVE_IT, is_robot_check
 from qbot.browser.service import Browser, NoPage, Shown
 from qbot.browser.snapshot import MAX_OPTION, MAX_OPTIONS, SNAPSHOT_CHARS, answer, one_line
 from qbot.browser.store import MAX_STEPS
@@ -192,10 +195,12 @@ async def _run(
 
 
 async def _numbered(ctx: ToolContext, browser: Browser, n: int) -> Node:
-    """The element numbered `n` in the Task's last snapshot."""
+    """The element numbered `n` in the Task's last snapshot, unless that is a robot check."""
     last = browser.last(ctx.task_id)
     if last is None:
         raise await _gone(ctx)
+    if is_robot_check(last.page, last.text):
+        raise ToolRefused(LEAVE_IT)
     node = next((node for node in last.page.nodes if node.n == n), None)
     if node is None:
         raise ToolRefused(not_numbered(n))

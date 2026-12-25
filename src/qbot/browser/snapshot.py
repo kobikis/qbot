@@ -12,6 +12,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from qbot.browser.driver import Blocked, Node, Page
+from qbot.browser.robot_check import ROBOT_CHECK, is_robot_check
 
 SNAPSHOT_CHARS = 15_000
 MAX_NAME = 300
@@ -100,8 +101,8 @@ BLOCKED: dict[Blocked, str] = {
 
 
 def answer(page: Page, text: str, offset: int = 0) -> str:
-    """What a Browser tool returns: where the page is, what it tried and didn't get, whose words
-    follow, and one window of them, saying how to read on."""
+    """What a Browser tool returns: where the page is, whether it is a site's robot check, what it
+    tried and didn't get, whose words follow, and one window of them, saying how to read on."""
     shown = window(text, offset)
     if shown.total == 0:
         where = "The page has no text."
@@ -116,6 +117,7 @@ def answer(page: Page, text: str, offset: int = 0) -> str:
         [
             f"The Browser's page: {one_line(page.url, MAX_URL)}",
             f"Title: {one_line(page.title, MAX_TITLE)}",
+            *([ROBOT_CHECK] if is_robot_check(page, text) else []),
             *[BLOCKED[blocked] for blocked in page.blocked if offset == 0],
             SITE_WORDS,
             where,
