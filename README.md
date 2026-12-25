@@ -18,6 +18,12 @@ You talk to it in its web UI, in Slack and in Telegram.
 | **qbot agent** (untrusted) | A Docker container running [LangChain deepagents](https://github.com/langchain-ai/deepagents) and qbot's tools. It holds no secrets and no data, and its only route out is the gateway |
 | **UI** | React + TypeScript (Vite), served by the app on `127.0.0.1:3100` and used at http://localhost:3100, signed in with a passkey |
 
+[![How qbot works: the Owner's message becomes a Task, which runs in the untrusted agent's container; the agent's only route out is the gateway, and its Proposals wait in the Inbox for the Owner](docs/images/architecture.svg)](docs/images/architecture.svg)
+
+A message becomes a Task, handed to the agent's container with a key of its own. The gateway checks that key, the
+Task's limits and any approval on every call, then runs the tool in the app. When the agent makes a Proposal, the
+Task pauses in the Inbox until you decide.
+
 Why it's shaped this way: `docs/adr/`. The words it uses: `GLOSSARY.md`.
 
 ## Develop
