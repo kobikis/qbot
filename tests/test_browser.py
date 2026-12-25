@@ -40,6 +40,7 @@ from qbot.browser.gateway_tools import (
     not_numbered,
 )
 from qbot.browser.gateway_tools import tools as browser_tools
+from qbot.browser.robot_check import LEAVE_IT, ROBOT_CHECK
 from qbot.browser.service import Browser
 from qbot.browser.snapshot import BLOCKED, SITE_WORDS, SNAPSHOT_CHARS
 from qbot.browser.store import MAX_STEPS
@@ -928,3 +929,90 @@ def test_a_call_id_is_the_shape_models_give_them(qbot: App) -> None:
     assert status == 422
     assert qbot.fake.calls == []
     assert words
+
+
+# --- A site's robot check ---
+
+RAIL = "https://rail.example/plan"
+# The title and words Israel Railways' site answered qbot's Browser with, and things to act on.
+RAIL_CHECK = (
+    "<title>Just a moment...</title><p>תכנון נסיעה</p><p>שירות לקוחות</p>"
+    "<p>לפני שנעביר אותך לאתר,</p><p>חשוב לנו לוודא שאינך רובוט</p>"
+    '<label for="ok">I am human</label><input id="ok" type="checkbox">'
+    '<label for="code">Code</label><input id="code">'
+    '<select aria-label="Language"><option>HE</option><option>EN</option></select>'
+)
+
+
+def test_a_sites_robot_check_is_named_with_what_to_do_instead(qbot: App) -> None:
+    qbot.fake.pages[RAIL] = RAIL_CHECK
+    qbot.turn_on()
+    grant = qbot.grant()
+
+    status, opened = qbot.use(grant, "open_page", url=RAIL)
+    _, read = qbot.use(grant, "read_page")
+
+    assert status == 200
+    for text in (opened, read):
+        head, _, words = text.partition("\n---\n")
+        assert ROBOT_CHECK in head
+        assert "חשוב לנו לוודא שאינך רובוט" in words  # The page's own words are still shown.
+    assert qbot.external()
+
+
+def test_the_browser_never_tries_to_pass_a_robot_check(qbot: App) -> None:
+    qbot.fake.pages[RAIL] = RAIL_CHECK
+    qbot.turn_on()
+    grant = qbot.grant()
+    qbot.use(grant, "open_page", url=RAIL)
+
+    assert qbot.use(grant, "click", n=1) == (502, LEAVE_IT)
+    assert qbot.use(grant, "fill", n=2, text="7H2K") == (502, LEAVE_IT)
+    assert qbot.use(grant, "select", n=3, option="EN") == (502, LEAVE_IT)
+    assert [op for _, op, _ in qbot.fake.calls] == ["goto"]
+
+    # Another site opens as ever, and can be worked.
+    _, text = qbot.use(grant, "open_page", url=TRICKS)
+    assert ROBOT_CHECK not in text
+    assert qbot.use(grant, "click", n=1)[1] != LEAVE_IT
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<title>Just a moment…</title><p>stays.example</p>",
+        "<title>Attention Required! | Cloudflare</title><p>Sorry, you have been blocked</p>",
+        "<title>Pardon Our Interruption</title><p>Something about your browser.</p>",
+        "<title>shop.example</title><p>Sorry, we just need to make sure you’re not a robot.</p>",
+        "<title>https://www.google.com/search</title><p>Our systems have detected unusual "
+        "traffic from your computer network.</p>",
+        "<title>deals.example</title><p>Press &amp; Hold to\n confirm you are a human</p>",
+        "<title>rail.example</title><p>חשוב לנו לוודא שאינך רובוט</p>",
+        "<title>fares.example</title><h1>Please confirm that you are a real user.</h1>",
+        "<title>fares.example</title><h1>Are you a person or a robot?</h1>",
+    ],
+)
+def test_robot_checks_are_told_by_their_title_or_their_words(qbot: App, html: str) -> None:
+    qbot.fake.pages[RAIL] = html
+    qbot.turn_on()
+
+    assert ROBOT_CHECK in qbot.use(qbot.grant(), "open_page", url=RAIL)[1]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # A site's own form, with the box many forms have.
+        "<title>Contact us</title><p>Ask us anything.</p><input aria-label='Message'>"
+        "<input type='checkbox' aria-label=\"I'm not a robot\">",
+        # An article that quotes one.
+        "<title>How robot checks work</title><p>Sites ask you to verify you are human.</p>"
+        + "<p>It began with squiggly letters, and grew from there.</p>" * 60,
+        "<title>Robots for sale</title><p>Is it a robot? Is it a human?</p>",
+    ],
+)
+def test_an_ordinary_page_isnt_taken_for_a_robot_check(qbot: App, html: str) -> None:
+    qbot.fake.pages[RAIL] = html
+    qbot.turn_on()
+
+    assert ROBOT_CHECK not in qbot.use(qbot.grant(), "open_page", url=RAIL)[1]
