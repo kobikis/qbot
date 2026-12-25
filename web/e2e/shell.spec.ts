@@ -30,7 +30,8 @@ test("the sidebar shows qbot's icon", async ({ page }) => {
   await page.goto("/");
   const mark = page.locator('img[src="/qbot-icon-128.png"]').first();
   await expect(mark).toBeVisible();
-  expect(await mark.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  // Visible before its file has arrived, so wait for that.
+  await expect.poll(() => mark.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
 });
 
 test("a page path loads on its own, and 127.0.0.1 moves to localhost", async ({ page }) => {

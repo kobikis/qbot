@@ -33,6 +33,9 @@ then the model must answer with what it has (`qbot.agent.step_limit`). The graph
 well above that, as a backstop; a run that ends without an answer either way says so in plain
 words.
 
+**The answer** is the model's last message, after anything long it wrote for the Owner on the way
+(`whole_answer`): a model may write its answer, call one more tool (a to-do), then only close.
+
 **Tool search** (qbot#80): an MCP connection's tools aren't given to the model up front; it finds
 them with `tool_search` (`qbot.agent.tool_search`), which never finds a closed one.
 
@@ -42,7 +45,7 @@ parent's middleware. It carries qbot's own middleware (private reads, Skills, Fa
 parent's order, and has the parent's tools, backend and `interrupt_on`.
 """
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, Literal, cast
 
 import httpx
@@ -51,7 +54,7 @@ from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.subagents import SubAgent
 from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command, Interrupt
 
@@ -139,6 +142,20 @@ def answer_text(message: AIMessage) -> str:
     return "".join(parts).strip()
 
 
+# Text beside a tool call that is at least this long is part of the answer. Shorter is the model
+# saying what it does next ("Kayak is blocked. Trying Google Flights."), which the steps show. Of
+# the first 80 Tasks, such notes were at most 81 characters, and lost answers 1,312 or more.
+ANSWER_PART_LENGTH = 300
+
+
+def whole_answer(messages: Iterable[AIMessage]) -> str:
+    """What the model wrote for the Owner in one Task: its last message, after any earlier part of
+    the answer that the last one doesn't repeat word for word."""
+    *earlier, last = [answer_text(message) for message in messages] or [""]
+    parts = [text for text in earlier if len(text) >= ANSWER_PART_LENGTH and text not in last]
+    return "\n\n".join([*parts, last]).strip()
+
+
 def fit_context(model: BaseChatModel, context_tokens: int | None) -> None:
     """Tells deepagents the model's context, as the app counts it (`TaskRequest.context_tokens`).
     Its summarisation then works from it: once a call would pass 85% of it, the older turns of
@@ -195,23 +212,35 @@ def _interrupt_on(names: list[str]) -> dict[str, bool | InterruptOnConfig] | Non
     return {name: InterruptOnConfig(allowed_decisions=list(DECISIONS)) for name in names}
 
 
-async def _input(agent: Any, request: TaskRequest, config: Any) -> Any:
+def _since_the_question(messages: Sequence[BaseMessage]) -> list[AIMessage]:
+    """The model's messages since the Owner's last one: what this Task's earlier runs wrote."""
+    said: list[AIMessage] = []
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, AIMessage):
+            said.append(message)
+    return said[::-1]
+
+
+async def _input(agent: Any, request: TaskRequest, config: Any) -> tuple[Any, list[AIMessage]]:
     """What the graph runs on: the Owner's decisions on the interrupts still pending, else the
-    last checkpoint's pending tasks when resuming (None), else the question."""
+    last checkpoint's pending tasks when resuming (None), else the question. With what the model
+    wrote in this Task already, when it carries on."""
     question: Any = {"messages": [human_message(request)]}
     if request.decisions is None and not request.resume:
-        return question
+        return question, []
     state: Any = await agent.aget_state(config)
+    said = _since_the_question(cast(list[BaseMessage], state.values.get("messages") or []))
     pending = {interrupt.id for interrupt in cast(Sequence[Interrupt], state.interrupts)}
     if request.decisions is not None and pending and set(request.decisions) <= pending:
-        return Command(
-            resume={
-                interrupt_id: {"decisions": [d.model_dump(exclude_none=True) for d in decisions]}
-                for interrupt_id, decisions in request.decisions.items()
-            }
-        )
+        resume = {
+            interrupt_id: {"decisions": [d.model_dump(exclude_none=True) for d in decisions]}
+            for interrupt_id, decisions in request.decisions.items()
+        }
+        return Command(resume=resume), said
     # The last checkpoint still has tasks to run (or whose writes to apply): carry on from it.
-    return None if state.tasks else question
+    return (None, said) if state.tasks else (question, [])
 
 
 async def run_task(
@@ -261,14 +290,16 @@ async def run_task(
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(found.needs_approval),
         )
-        last: AIMessage | None = None
         paused: PausedEvent | None = None
         config: Any = {
             "configurable": {"thread_id": request.thread_id},
             "recursion_limit": RECURSION_LIMIT,
         }
+        start, before = await _input(agent, request, config)
+        # By id: the approval step passes on the message it paused at.
+        said = {message.id or f"unnamed-{n}": message for n, message in enumerate(before)}
         stream = agent.astream(  # pyright: ignore[reportUnknownMemberType]
-            await _input(agent, request, config),
+            start,
             config=config,
             stream_mode="updates",
             # Each step's state is saved before the next begins, so if the agent dies only the
@@ -288,7 +319,7 @@ async def run_task(
                 messages = cast(list[BaseMessage], update.get("messages") or [])
                 for message in messages:
                     if isinstance(message, AIMessage):
-                        last = message
+                        said[message.id or f"unnamed-{len(said)}"] = message
                         if node.startswith(_HITL_NODE):
                             continue
                         for call in message.tool_calls:
@@ -301,7 +332,7 @@ async def run_task(
         if paused is not None:
             await emit(paused)
             return
-        text = answer_text(last) if last is not None else ""
+        text = whole_answer(said.values())
         if text == "":
             reason = OUT_OF_STEPS if steps.reached else "qbot's model gave no answer."
             await emit(FailedEvent(reason=reason))
