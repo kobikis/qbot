@@ -53,3 +53,31 @@ test("a follow-up reaches the model with the earlier turn; New chat starts anoth
   await expect(tasks).toHaveCount(2);
   await expect(tasks.first()).toContainText(first);
 });
+
+// The list of the Conversation's Tasks is read before the follow-up is sent, and arrives after it.
+test("a follow-up sent while the chat is still loading stays shown", async ({ page }) => {
+  const run = `${test.info().workerIndex}-${Date.now()}`;
+  const followUp = `The late one ${run}`;
+  let arrive = () => {};
+  const held = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route("**/api/tasks?conversation=*", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.goto("/chat");
+  const ask = page.getByRole("textbox", { name: "Ask qbot" });
+  const listRead = page.waitForRequest("**/api/tasks?conversation=*");
+  await ask.fill(`Which list? (slow) ${run}`);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await listRead;
+
+  await ask.fill(followUp);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const queued = page.getByRole("listitem", { name: followUp });
+  await expect(queued).toBeVisible();
+  const listArrived = page.waitForResponse("**/api/tasks?conversation=*");
+  arrive();
+  await (await listArrived).finished();
+  await expect(queued.getByTestId("task-answer")).toContainText(`You asked: ${followUp}`, { timeout: 20_000 });
+});
