@@ -1,7 +1,8 @@
 """What the Owner can't see in a call they are asked to approve: characters that show as nothing,
 or that reorder what is shown (zero-width and direction marks, Unicode tags, variation selectors,
 blank letters). Words can be spelled in them, so a mail holding one isn't shown as mail
-(`qbot.mcp.mail`), and in the exact JSON each is written out as its escape. An emoji's own
+(`qbot.mcp.mail`), a Reply holding one is refused (`qbot.replies`), and in the exact JSON each is
+written out as its escape. An emoji's own
 invisible parts are left alone where an emoji uses them.
 """
 
@@ -39,6 +40,11 @@ def _places(text: str) -> list[int]:
 
 def hides(text: str) -> bool:
     return bool(_places(text))
+
+
+def hidden(text: str) -> list[str]:
+    """The characters of `text` the Owner couldn't see, once each, by name ("U+202E")."""
+    return list(dict.fromkeys(f"U+{ord(text[place]):04X}" for place in _places(text)))
 
 
 def exact_json(arguments: dict[str, Any]) -> str:
