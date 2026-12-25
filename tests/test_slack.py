@@ -33,7 +33,7 @@ from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.fake_github import FakeGitHub
-from support.fake_slack import BOT_USER, OWNER, STRANGER, FakeSlack, Sent, click, dm, mention
+from support.fake_slack import BOT_USER, OWNER, STRANGER, FakeSlack, Sent, click, dm, mention, pick
 from support.fakes import MemorySecretStore
 from support.proposing_model import proposing, reply_call
 from support.question_scripts import ASK, question_model
@@ -159,12 +159,68 @@ class TestTasks:
     def test_a_dm_asks_qbot_and_the_answer_comes_in_its_thread(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(dm("what's on today?", "5.0"))
-        answer = slack_app.message("qbot: Answer to what's on today?")
+        answer = slack_app.message("Answer to what's on today?")
         assert (answer.channel, answer.thread_ts) == (f"D{OWNER}", "5.0")
-        working = slack_app.message("Done in")
-        assert working.edits[-1] == "Done in 0s"
+        assert answer.words == "Answer to what's on today?"
+        [working] = slack_app.until(lambda: slack_app.slack.deleted, "the progress message to go")
+        assert working.words == "Asked qbot. It's working on it."
         assert working.thread_ts == "5.0"
-        assert slack_app.slack.messages.index(working) < slack_app.slack.messages.index(answer)
+        assert slack_app.slack.in_thread(f"D{OWNER}", "5.0") == [answer]
+
+    def test_a_progress_message_slack_wont_delete_says_how_it_ended(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.slack.refuse_deletes = "cant_delete_message"
+        slack_app.send(dm("what's on today?", "5.0"))
+        slack_app.message("Answer to what's on today?")
+        assert slack_app.message("Done in").thread_ts == "5.0"
+
+    def test_in_an_open_thread_slacks_own_status_says_qbot_is_working(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("first", "5.0"))
+        slack_app.message("Answer to first")
+        assert slack_app.slack.statuses == []
+        held = models.hold("second")
+        slack_app.send(dm("second", "6.0", thread_ts="5.0"))
+        thread = (f"D{OWNER}", "5.0")
+        slack_app.until(
+            lambda: slack_app.slack.statuses == [(thread, "is working on it…")], "the status"
+        )
+        assert not any("working on it" in words for words in slack_app.slack.words())
+        held.set()
+        slack_app.message("Answer to second")
+        slack_app.until(lambda: slack_app.slack.statuses[-1] == (thread, ""), "it to be cleared")
+
+    @pytest.mark.parametrize("in_thread", [True, False])
+    def test_an_answer_slack_wont_take_is_said_to_be_in_qbots_chat(
+        self, slack_app: SlackApp, in_thread: bool
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("first", "5.0"))
+        slack_app.message("Answer to first")
+        slack_app.slack.refuse_words = "Answer to second"
+        slack_app.send(dm("second", "6.0", thread_ts="5.0" if in_thread else None))
+        said = slack_app.message(
+            "Done in 0s. Slack didn't take the answer: it's in qbot's own chat."
+        )
+        assert said.thread_ts == ("5.0" if in_thread else "6.0")
+
+    def test_a_status_slack_refuses_is_said_in_a_message(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("first", "5.0"))
+        slack_app.message("Answer to first")
+        slack_app.slack.refuse_status = "access_denied"
+        held = models.hold("second")
+        slack_app.send(dm("second", "6.0", thread_ts="5.0"))
+        slack_app.message("Asked qbot. It's working on it.")
+        held.set()
+        slack_app.message("Answer to second")
+        slack_app.until(lambda: len(slack_app.slack.deleted) == 2, "the progress message to go")
 
     def test_a_video_the_answer_links_to_gets_slacks_player_and_nothing_else_does(
         self, slack_app: SlackApp
@@ -175,7 +231,7 @@ class TestTasks:
         )
 
         video = slack_app.message("https://www.youtube.com/watch?v=")
-        answer = slack_app.message("qbot: Answer to play")
+        answer = slack_app.message("Answer to play")
         assert (video.text, video.previews, video.blocks) == (
             "https://www.youtube.com/watch?v=jVBlkOF8sHk",
             True,
@@ -190,7 +246,7 @@ class TestTasks:
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("Okay, thanks", "5.0"))
-        slack_app.message("qbot: Answer to Okay, thanks")
+        slack_app.message("Answer to Okay, thanks")
         slack_app.send(dm("Okay, thanks", "5.0"))
         slack_app.send(dm("Okay, thanks", "6.0"))
 
@@ -205,7 +261,7 @@ class TestTasks:
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("haiku: what's on today?", "5.0"))
-        slack_app.message("qbot: Answer to what's on today?")
+        slack_app.message("Answer to what's on today?")
         [task] = [t for t in slack_app.client.get("/api/tasks").json() if t["status"] == "done"]
         assert task["text"] == "what's on today?"
         assert task["model"] == "Haiku 5.5"
@@ -215,12 +271,12 @@ class TestTasks:
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("what's on today?", "5.0"))
-        slack_app.message("qbot: Answer to what's on today?")
+        slack_app.message("Answer to what's on today?")
         slack_app.send(dm("and tomorrow?", "6.0", thread_ts="5.0"))
-        slack_app.message("qbot: Answer to and tomorrow?")
+        slack_app.message("Answer to and tomorrow?")
         assert "Answer to what's on today?" in models.sent("and tomorrow?")
         slack_app.send(dm("something new", "7.0"))
-        slack_app.message("qbot: Answer to something new")
+        slack_app.message("Answer to something new")
         assert "Answer to what's on today?" not in models.sent("something new")
 
     def test_a_message_while_its_conversation_works_waits_its_turn(
@@ -233,8 +289,8 @@ class TestTasks:
         slack_app.send(dm("next one", "6.0", thread_ts="5.0"))
         queued = slack_app.message("Queued: I'll take this once I've answered the last one.")
         held.set()
-        slack_app.message("qbot: Answer to next one")
-        slack_app.until(lambda: queued.edits and queued.edits[-1].startswith("Done in"), "Done")
+        slack_app.message("Answer to next one")
+        slack_app.until(lambda: queued in slack_app.slack.deleted, "the queued message to go")
 
     def test_a_dm_that_mentions_qbot_is_answered_once(
         self, slack_app: SlackApp, models: TalkingModels
@@ -245,7 +301,7 @@ class TestTasks:
         slack_app.send(event, bot_user_id=BOT_USER)
         slack_app.send({**event, "type": "app_mention"}, bot_user_id=BOT_USER)
 
-        slack_app.message("qbot: Answer to what's on today?")
+        slack_app.message("Answer to what's on today?")
         assert [text for text, _ in models.seen] == ["what's on today?"]
 
     @pytest.mark.parametrize("kind", ["message", "app_mention"])
@@ -287,7 +343,7 @@ class TestTasks:
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("what's on today?", "5.0"))
-        slack_app.message("qbot: Answer to what's on today?")
+        slack_app.message("Answer to what's on today?")
         [conversation] = slack_app.client.get("/api/conversations").json()["conversations"]
         deleted = slack_app.until(
             lambda: slack_app.client.delete(f"/api/conversations/{conversation['id']}")
@@ -296,13 +352,13 @@ class TestTasks:
 
         slack_app.send(dm("and tomorrow?", "6.0", thread_ts="5.0"))
 
-        slack_app.message("qbot: Answer to and tomorrow?")
+        slack_app.message("Answer to and tomorrow?")
         assert not any("what's on today?" in words for words in models.sent("and tomorrow?"))
 
     def test_a_mention_in_a_channel_is_answered_in_its_thread(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(mention("what's on today?", "8.0"))
-        answer = slack_app.message("qbot: Answer to what's on today?")
+        answer = slack_app.message("Answer to what's on today?")
         assert (answer.channel, answer.thread_ts) == ("CTEAM", "8.0")
 
     def test_other_channel_messages_and_bots_are_not_for_qbot(
@@ -320,9 +376,9 @@ class TestTasks:
         slack_app.slack.refuse_tables = True
         slack_app.claim()
         slack_app.send(dm("prices\n| a | b |\n|---|---|\n| 1 | 2 |", "5.0"))
-        answer = slack_app.message("qbot: Answer to prices")
-        assert [block["type"] for block in answer.blocks or []] == ["rich_text"] * 3
-        assert answer.words == "qbot: Answer to prices\na  b\n-  -\n1  2\nSonnet 5.6"
+        answer = slack_app.message("Answer to prices")
+        assert [block["type"] for block in answer.blocks or []] == ["rich_text"] * 2
+        assert answer.words == "Answer to prices\na  b\n-  -\n1  2"
 
     def test_a_message_slack_wont_take_is_skipped_not_retried(self, slack_app: SlackApp) -> None:
         slack_app.claim()
@@ -335,7 +391,7 @@ class TestTasks:
         slack_app.slack.refuse = None
         slack_app.client.portal.call(slack_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
         slack_app.send(dm("second", "6.0"))
-        slack_app.message("qbot: Answer to second")
+        slack_app.message("Answer to second")
         assert not any("Answer to first" in words for words in slack_app.slack.words())
 
     def test_the_answer_is_block_kit_with_its_table_and_the_apps_lines(
@@ -343,22 +399,10 @@ class TestTasks:
     ) -> None:
         slack_app.claim()
         slack_app.send(dm("prices\n| a | b |\n|---|---|\n| 1 | <2> |", "5.0"))
-        answer = slack_app.message("qbot: Answer to prices")
-        assert [block["type"] for block in answer.blocks or []] == [
-            "rich_text",
-            "table",
-            "rich_text",
-        ]
-        assert answer.text == (
-            "*qbot:* Answer to prices\n| a | b |\n|---|---|\n| 1 | &lt;2&gt; |\n_Sonnet 5.6_"
-        )
-        assert answer.blocks is not None
-        assert answer.blocks[-1]["elements"] == [
-            {
-                "type": "rich_text_section",
-                "elements": [{"type": "text", "text": "Sonnet 5.6", "style": {"italic": True}}],
-            }
-        ]
+        answer = slack_app.message("Answer to prices")
+        # The model and the cost are in qbot's own chat, and Slack names who wrote it.
+        assert [block["type"] for block in answer.blocks or []] == ["rich_text", "table"]
+        assert answer.text == "Answer to prices\n| a | b |\n|---|---|\n| 1 | &lt;2&gt; |"
 
 
 class SteppedRunner:
@@ -416,9 +460,8 @@ def test_progress_edits_the_working_message_at_most_every_10_seconds(
         time.sleep(0.2)
         assert len(working.edits) == 1
         runner.next()  # 24s: the answer
-        slack_app.message("qbot: All done.")
-        slack_app.until(lambda: working.edits[-1].startswith("Done"), "Done")
-        assert working.edits[-1] == "Done in 24s"
+        slack_app.message("All done.")
+        slack_app.until(lambda: working in slack_app.slack.deleted, "it to go")
         client.portal.call(slack_app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -499,7 +542,7 @@ class TestCharts:
         chart_app.send(dm("nvidia 1 year", "5.0"))
 
         [image] = chart_app.until(lambda: chart_app.slack.images, "the chart")
-        answer = chart_app.message("qbot: Approved:")
+        answer = chart_app.message("Approved:")
         assert (image.channel, image.thread_ts) == (f"D{OWNER}", "5.0")
         assert image.title == "NVDA over the past year"
         assert image.alt == (
@@ -515,7 +558,7 @@ class TestCharts:
         chart_app.slack.refuse_uploads = "missing_scope"
         chart_app.send(dm("nvidia 1 year", "5.0"))
 
-        answer = chart_app.message("qbot: Approved:")
+        answer = chart_app.message("Approved:")
         chart_app.until(lambda: chart_app.surface.charts_problem, "the problem")
         assert "Chart: NVDA over the past year" in answer.words
         assert chart_app.slack.images == []
@@ -574,7 +617,7 @@ class TestProposals:
         proposal = proposing_app.message("Message: Send a message to Dana")
         assert (proposal.channel, proposal.thread_ts) == (f"D{OWNER}", None)
         proposing_app.press(click(proposal, "Approve"))
-        proposing_app.message("qbot: Approved: Sent to Dana.")
+        proposing_app.message("Approved: Sent to Dana.")
         assert SENT == ["Dana: Running late."]
 
     def test_a_schedules_run_still_asking_when_the_next_starts_loses_its_buttons(
@@ -589,14 +632,14 @@ class TestProposals:
             proposing_app.client.portal.call(proposing_app.app.state.timer.tick)  # pyright: ignore[reportOptionalMemberAccess]
 
         def asked() -> list[Sent]:
-            return [m for m in proposing_app.slack.messages if m.words.startswith("Message: Send")]
+            return [m for m in proposing_app.slack.messages if "Message: Send" in m.words]
 
         tick(timedelta(hours=1, minutes=1))
         first = proposing_app.until(lambda: asked(), "the first run's Proposal")[0]
         tick(timedelta(days=1))
         proposing_app.until(lambda: len(asked()) == 2, "the next run's Proposal")
         proposing_app.until(lambda: first.buttons() == [], "the first one's buttons to go")
-        assert first.words.endswith("*Rejected*")
+        assert first.words == "Rejected · Message: Send a message to Dana"
         proposing_app.message("qbot couldn't do that: Schedule #1's next run started while")
         assert asked()[1].buttons() != []
         assert SENT == []
@@ -612,21 +655,21 @@ class TestProposals:
         assert [b["text"]["text"] for b in proposal.buttons()] == ["Approve", "Reject"]
         working = proposing_app.slack.messages[1]
         proposing_app.until(lambda: working.edits, "an edit")
-        assert working.edits[-1] == "Waiting for your approval in the Inbox"
+        assert working.edits[-1] == "Waiting for your approval"
         proposing_app.press(click(proposal, "Approve"))
-        answer = proposing_app.message("qbot: Approved: Sent to Dana.")
-        assert answer.words.endswith("Sent 1 message to Dana.\nSonnet 5.6")
+        answer = proposing_app.message("Approved: Sent to Dana.")
+        assert answer.words.endswith("Sent 1 message to Dana.")
         assert SENT == ["Dana: Running late."]
         assert proposal.buttons() == []
-        assert proposal.words.endswith("*Approved*")
+        assert proposal.words == "Approved · Message: Send a message to Dana"
 
     def test_reject_tells_the_model_and_nothing_is_sent(self, proposing_app: SlackApp) -> None:
         proposing_app.send(dm("tell Dana I'm late", "5.0"))
         proposal = proposing_app.message("Message: Send a message to Dana")
         proposing_app.press(click(proposal, "Reject"))
-        proposing_app.message("qbot: Rejected:")
+        proposing_app.message("Rejected:")
         assert SENT == []
-        assert proposal.words.endswith("*Rejected*")
+        assert proposal.words == "Rejected · Message: Send a message to Dana"
 
     def test_a_decision_in_the_inbox_changes_the_slack_message(
         self, proposing_app: SlackApp
@@ -638,7 +681,7 @@ class TestProposals:
         assert response.status_code == 200, response.text
         proposing_app.client.portal.call(proposing_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
         proposing_app.until(lambda: proposal.buttons() == [], "the buttons to go")
-        assert proposal.words.endswith("*Approved*")
+        assert proposal.words == "Approved · Message: Send a message to Dana"
         proposing_app.press(click_value(proposal, "proposal_approve", proposal_id))
         assert proposing_app.slack.messages[-1].words.startswith(
             "Couldn't do that: That Proposal was already approved."
@@ -691,12 +734,12 @@ class TestEditableProposals:
 
         replying_app.press(click(proposal, "Save as draft"))
 
-        replying_app.message("qbot: Approved: Saved a draft of the reply to Dana")
+        replying_app.message("Approved: Saved a draft of the reply to Dana")
         assert [(r.choice, r.text) for r in REPLIES] == [
             ("second", "Running late, start without me.")
         ]
         assert proposal.buttons() == []
-        assert proposal.words.endswith("*Approved (Save as draft)*")
+        assert proposal.words == "Approved (Save as draft) · Reply: Reply to Dana"
         [shown] = replying_app.client.get("/api/inbox").json()["proposals"]
         assert (shown["status"], shown["choice"]) == ("approved", "second")
 
@@ -719,7 +762,7 @@ class TestEditableProposals:
         assert shown["status"] == "waiting"
         assert REPLIES == []
 
-    def test_one_edited_in_the_web_inbox_shows_what_ran(self, replying_app: SlackApp) -> None:
+    def test_one_edited_in_the_web_inbox_is_one_line_here(self, replying_app: SlackApp) -> None:
         replying_app.send(dm("reply to Dana", "5.0"))
         proposal = replying_app.message("Reply: Reply to Dana")
         proposal_id = proposal.button("Send")["value"]
@@ -731,9 +774,8 @@ class TestEditableProposals:
         replying_app.client.portal.call(replying_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
 
         replying_app.until(lambda: proposal.buttons() == [], "the buttons to go")
-        assert "Message:\nLate! Go ahead." in proposal.words
-        assert proposal.words.endswith("*Approved (Send)*")
-        replying_app.message("qbot: Approved: Sent the reply to Dana: Late! Go ahead.")
+        assert proposal.words == "Approved (Send) · Reply: Reply to Dana"
+        replying_app.message("Approved: Sent the reply to Dana: Late! Go ahead.")
         replying_app.press(click_value(proposal, "proposal_second", proposal_id))
         assert replying_app.slack.messages[-1].words.startswith(
             "Couldn't do that: That Proposal was already approved."
@@ -795,25 +837,44 @@ class TestCommands:
         assert added.words == "Added to-do #1: pay rent (due 2026-12-20)"
         assert also.text == "Added to-do #2: call &lt;mom&gt;"
         assert listed.words == "*To-dos* (2 open)\n#1 pay rent (due 2026-12-20)\n#2 call <mom>"
-        assert [b["text"]["text"] for b in listed.buttons()] == [
-            "Done",
-            "Tomorrow",
-            "Next week",
-        ] * 2
+        # One line each, with a menu beside it.
+        assert listed.buttons() == []
+        assert listed.blocks is not None
+        assert [block["type"] for block in listed.blocks] == ["section"] * 3
+        assert [
+            [option["text"]["text"] for option in block["accessory"]["options"]]
+            for block in listed.blocks[1:]
+        ] == [["Done", "Tomorrow", "Next week"]] * 2
         assert models.seen == []
 
-    def test_a_todo_button_changes_it(self, slack_app: SlackApp) -> None:
+    def test_a_todos_menu_changes_it(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(dm("todo pay rent", "1.0"))
         slack_app.send(dm("todos", "2.0"))
         listed = slack_app.slack.messages[-1]
-        slack_app.press(click(listed, "Next week"))
+        slack_app.press(pick(listed, 0, "Next week"))
         assert slack_app.slack.messages[-1].words == "Snoozed until 2026-12-21: pay rent"
-        slack_app.press(click(listed, "Done"))
+        slack_app.press(pick(listed, 0, "Done"))
         assert slack_app.slack.messages[-1].words == "Done: pay rent"
         slack_app.send(dm("todos", "3.0"))
         assert slack_app.slack.messages[-1].words == (
             'No open to-dos. Send "todo" and what to do to add one.'
+        )
+
+    def test_a_todos_button_on_a_message_from_before_the_menu_still_works(
+        self, slack_app: SlackApp
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("todo pay rent", "1.0"))
+        slack_app.send(dm("todos", "2.0"))
+        listed = slack_app.slack.messages[-1]
+        assert listed.blocks is not None
+        todo_id = listed.blocks[1]["block_id"].removeprefix("todo:")
+        slack_app.press(click_value(listed, "todo_done", todo_id))
+        assert slack_app.slack.messages[-1].words == "Done: pay rent"
+        slack_app.press(click_value(listed, "todo_menu", f"delete:{todo_id}"))
+        assert slack_app.slack.messages[-1].words == (
+            "Couldn't do that: That button isn't one of qbot's."
         )
 
     def test_a_list_shows_with_tick_buttons_and_a_tick_changes_it_in_place(
@@ -931,11 +992,11 @@ class TestSchedulesAndSkills:
         assert approved.status_code == 200, approved.text
 
         _tick(skills_app, timedelta(hours=1))
-        run = skills_app.message("qbot: Answer to check fares")
+        run = skills_app.message("Answer to check fares")
         assert (run.channel, run.thread_ts) == (f"D{OWNER}", None)
 
         skills_app.send(dm("and for July?", "9.0", thread_ts=run.ts))
-        follow_up = skills_app.message("qbot: Answer to and for July?")
+        follow_up = skills_app.message("Answer to and for July?")
         assert follow_up.thread_ts == run.ts
 
     def test_a_schedule_made_on_the_page_answers_in_the_owners_dm(
@@ -952,10 +1013,10 @@ class TestSchedulesAndSkills:
         )
 
         _tick(skills_app, timedelta(hours=1))
-        run = skills_app.message("qbot: Answer to check fares")
+        run = skills_app.message("Answer to check fares")
         assert (run.channel, run.thread_ts) == (f"D{OWNER}", None)
         skills_app.send(dm("and for July?", "9.0", thread_ts=run.ts))
-        follow_up = skills_app.message("qbot: Answer to and for July?")
+        follow_up = skills_app.message("Answer to and for July?")
         assert follow_up.thread_ts == run.ts
 
     def test_a_schedule_switched_to_slack_brings_only_the_runs_from_then_on(
@@ -974,23 +1035,23 @@ class TestSchedulesAndSkills:
         moved = skills_app.client.put("/api/schedules/1", json={**fields, "answersOn": "slack"})
         assert moved.status_code == 200, moved.text
         skills_app.client.portal.call(skills_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
-        assert not any(m.words.startswith("qbot: Answer") for m in skills_app.slack.messages)
+        assert not any(m.words.startswith("Answer") for m in skills_app.slack.messages)
 
         _tick(skills_app, timedelta(days=1, minutes=-5))
-        skills_app.message("qbot: Answer to check fares")
-        answers = [m for m in skills_app.slack.messages if m.words.startswith("qbot: Answer")]
+        skills_app.message("Answer to check fares")
+        answers = [m for m in skills_app.slack.messages if m.words.startswith("Answer")]
         assert len(answers) == 1
 
     def test_save_as_skill_in_an_answers_thread_drafts_it_for_approval(
         self, skills_app: SlackApp
     ) -> None:
         skills_app.send(dm(FARES, "1.0"))
-        skills_app.message(f"qbot: Answer to {FARES}")
+        skills_app.message(f"Answer to {FARES}")
         skills_app.send(dm("save as skill flight-check", "2.0", thread_ts="1.0"))
         proposal = skills_app.message("Skill: Add the Skill flight-check")
         assert proposal.thread_ts == "1.0"
         skills_app.press(click(proposal, "Save skill"))
-        skills_app.message("qbot: Approved")
+        skills_app.message("Approved: ")
         skills = skills_app.client.get("/api/skills").json()["skills"]
         assert [s["name"] for s in skills] == ["flight-check"]
 
@@ -1008,14 +1069,14 @@ class TestSchedulesAndSkills:
         skills_app.client.post("/api/schedules/1/approve")
 
         def answers() -> int:
-            return sum(m.words.startswith("qbot: Answer") for m in skills_app.slack.messages)
+            return sum(m.words.startswith("Answer") for m in skills_app.slack.messages)
 
         for day in range(5):
             _tick(skills_app, timedelta(hours=1) if day == 0 else timedelta(days=1))
             runs = day + 1
             skills_app.until(lambda: answers() >= runs, f"run {runs}")  # noqa: B023
         offer = skills_app.message("Save this schedule's request as a Skill?")
-        fifth = [m for m in skills_app.slack.messages if m.words.startswith("qbot: Answer")][-1]
+        fifth = [m for m in skills_app.slack.messages if m.words.startswith("Answer")][-1]
         assert offer.thread_ts == fifth.ts
         skills_app.press(click(offer, "Draft it"))
         assert offer.words == "Drafting a Skill from schedule #1's request."
@@ -1063,9 +1124,9 @@ class TestWatchesOnSlack:
             _tick(app, timedelta(minutes=30))
             _tick(app, timedelta(seconds=10))
 
-            notice = app.message("qbot: Watch 'GitHub mention'")
+            notice = app.message("Watch 'GitHub mention'")
             assert notice.channel == f"D{OWNER}"
-            assert notice.words == "qbot: Watch 'GitHub mention': [Pay](https://x.example) from o/w"
+            assert notice.words == "Watch 'GitHub mention': [Pay](https://x.example) from o/w"
             assert all(block["type"] == "section" for block in notice.blocks or [])
             client.portal.call(app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
 
@@ -1122,7 +1183,7 @@ def test_a_proposal_too_long_to_show_whole_gets_no_approve_button() -> None:
     assert shown[1:] == ["אל: דנה", "\u200f\u2067Body:\u2069\n\u200f\u2067תשע בערב.\u2069"]
 
 
-def test_a_hebrew_answer_puts_qbots_name_on_the_right_too() -> None:
+def test_a_hebrew_answer_reads_from_the_right() -> None:
     task = TaskView(
         id="t",
         conversationId=None,
@@ -1145,9 +1206,12 @@ def test_a_hebrew_answer_puts_qbots_name_on_the_right_too() -> None:
         [block, *_] = render.answer(view)[1]
         return [leaf["text"] for leaf in block["elements"][0]["elements"]]
 
-    assert opening(task) == ["\u200fqbot: ", "\u200f\u2067הרכבת הבאה ב-18:22.\u2069"]
+    assert opening(task) == ["\u200f\u2067הרכבת הבאה ב-18:22.\u2069"]
     english = task.model_copy(update={"answer": "The next train is at 18:22."})
-    assert opening(english) == ["qbot: ", "The next train is at 18:22."]
+    assert opening(english) == ["The next train is at 18:22."]
+
+    empty = task.model_copy(update={"answer": "  ", "lines": ["Added 1 to-do."]})
+    assert render.answer(empty)[0] == "qbot finished, but wrote no answer.\n_Added 1 to-do._"
 
 
 @pytest.fixture
@@ -1182,7 +1246,7 @@ class TestQuestions:
 
         asking_app.press(click(question, "Old Town"))
 
-        asking_app.message("qbot: Approved: The Owner answered: Old Town")
+        asking_app.message("Approved: The Owner answered: Old Town")
         assert question.buttons() == []
         assert question.words == "Question: Which hotel?\nAnswered: Old Town"
 
@@ -1193,11 +1257,11 @@ class TestQuestions:
         question = asking_app.message("Question: Which hotel?")
 
         asking_app.send(dm("what's on today?", "6.0"))
-        asking_app.message("qbot: Done: what's on today?")
+        asking_app.message("Done: what's on today?")
         assert question.buttons() != []
 
         asking_app.send(dm("the cheaper one", "7.0", thread_ts="5.0"))
-        asking_app.message("qbot: Approved: The Owner answered: the cheaper one")
+        asking_app.message("Approved: The Owner answered: the cheaper one")
         assert question.words == "Question: Which hotel?\nAnswered: the cheaper one"
 
     def test_skip_carries_on(self, asking_app: SlackApp) -> None:
@@ -1206,5 +1270,5 @@ class TestQuestions:
 
         asking_app.press(click(question, "Skip"))
 
-        asking_app.message("qbot: Rejected:")
+        asking_app.message("Rejected:")
         assert question.words == "Question: Which hotel?\nSkipped"

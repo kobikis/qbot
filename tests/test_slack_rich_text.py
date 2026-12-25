@@ -295,6 +295,12 @@ class Recording:
     async def update_message(self, message: SlackMessage) -> None:
         await self.post_message(message)
 
+    async def delete_message(self, posted: Posted) -> None:
+        raise AssertionError("Nothing to delete here.")
+
+    async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
+        raise AssertionError("No status here.")
+
     async def upload_image(self, image: SlackImage) -> None:
         raise AssertionError("No picture here.")
 

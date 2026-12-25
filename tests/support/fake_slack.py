@@ -62,7 +62,8 @@ def shown(text: str, blocks: list[dict[str, Any]] | None) -> str:
         elif block["type"] == "section":
             parts.append(block["text"]["text"])
         elif block["type"] == "context":
-            parts.extend(element["text"] for element in block["elements"])
+            texts = [element["text"] for element in block["elements"]]
+            parts.extend(text if isinstance(text, str) else text["text"] for text in texts)
         elif block["type"] == "table":
             parts.append(json.dumps(block["rows"]))
     return "\n".join(parts)
@@ -77,7 +78,16 @@ class FakeSlack:
         self._ts = itertools.count(1)
         self.refuse: str | None = None
         self.refused: list[str] = []
+        # Words no message may hold: one that does is refused, the rest go through.
+        self.refuse_words: str | None = None
         self.refuse_tables = False
+        # Messages the bot deleted, and Slack's error for deleting one.
+        self.deleted: list[Sent] = []
+        self.refuse_deletes: str | None = None
+        # Slack's own line in a thread: each one shown ((channel, thread), words), the empty one
+        # clearing it, and Slack's error for it.
+        self.statuses: list[tuple[tuple[str, str], str]] = []
+        self.refuse_status: str | None = None
         # Pictures shared (qbot#86), and Slack's error for an upload, as without files:write.
         self.images: list[SlackImage] = []
         self.refuse_uploads: str | None = None
@@ -134,6 +144,9 @@ class FakeSlack:
         if self.refuse is not None:
             self.refused.append(message.text)
             raise SlackApiError(self.refuse)
+        if self.refuse_words is not None and self.refuse_words in message.text:
+            self.refused.append(message.text)
+            raise SlackApiError("invalid_blocks")
         if self.refuse_tables and any(b["type"] == "table" for b in message.blocks or []):
             raise SlackApiError("invalid_blocks")
         channel = f"D{message.channel}" if message.channel.startswith("U") else message.channel
@@ -157,6 +170,18 @@ class FakeSlack:
         sent = self.find(message.channel, message.ts or "")
         sent.edits.append(shown(message.text, message.blocks))
         sent.text, sent.blocks = message.text, message.blocks
+
+    async def delete_message(self, posted: Posted) -> None:
+        if self.refuse_deletes is not None:
+            raise SlackApiError(self.refuse_deletes)
+        sent = self.find(posted.channel, posted.ts)
+        self.messages.remove(sent)
+        self.deleted.append(sent)
+
+    async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
+        if self.refuse_status is not None:
+            raise SlackApiError(self.refuse_status)
+        self.statuses.append(((channel, thread_ts), status))
 
     async def upload_image(self, image: SlackImage) -> None:
         if self.refuse_uploads is not None:
@@ -258,6 +283,23 @@ def click(sent: Sent, label: str, *, user: str = OWNER) -> dict[str, Any]:
     }
 
 
+def pick(sent: Sent, place: int, label: str, *, user: str = OWNER) -> dict[str, Any]:
+    """A choice in the "…" menu beside a message's `place`th line, as Slack sends it: what was
+    picked is in `selected_option`, and the action has no `value`."""
+    menus = [b["accessory"] for b in sent.blocks or [] if "accessory" in b]
+    menu = menus[place]
+    [option] = [o for o in menu["options"] if o["text"]["text"] == label]
+    return {
+        "type": "block_actions",
+        "user": {"id": user},
+        "channel": {"id": sent.channel},
+        "message": {"ts": sent.ts},
+        "actions": [
+            {"type": menu["type"], "action_id": menu["action_id"], "selected_option": option}
+        ],
+    }
+
+
 def web_transport(
     *,
     bot: str = "ok",
@@ -296,6 +338,19 @@ def web_transport(
             if app != "ok" or not token.startswith("xapp-"):
                 return httpx.Response(200, json={"ok": False, "error": app})
             return httpx.Response(200, json={"ok": True, "url": socket_url})
+        if method == "chat.delete" and slack is not None:
+            body = json.loads(request.content)
+            try:
+                sent = slack.find(body["channel"], body["ts"])
+            except SlackApiError as refused:
+                return httpx.Response(200, json={"ok": False, "error": refused.code})
+            slack.messages.remove(sent)
+            slack.deleted.append(sent)
+            return httpx.Response(200, json={"ok": True})
+        if method == "assistant.threads.setStatus" and slack is not None:
+            body = json.loads(request.content)
+            slack.statuses.append(((body["channel_id"], body["thread_ts"]), body["status"]))
+            return httpx.Response(200, json={"ok": True})
         if method in ("chat.postMessage", "chat.update") and slack is not None:
             if not token.startswith("xoxb-"):
                 return httpx.Response(200, json={"ok": False, "error": "not_allowed_token_type"})

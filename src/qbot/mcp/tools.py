@@ -3,9 +3,10 @@ the Owner set (ADR-0004). This is how they meet the rest of qbot's rules:
 
 - **Off** tools, and tools waiting for the Owner's review (new, changed, gone), aren't built, so
   the agent never sees them and the gateway has no such tool.
-- **Ask** tools carry `proposal=ASK_KIND`: each call is a Proposal in the Inbox (qbot#8) showing
-  the connection, the tool and the arguments exactly as they will be sent, and the gateway makes
-  the call only once the Owner approves it.
+- **Ask** tools carry a `proposal`: each call is a Proposal in the Inbox (qbot#8) showing the
+  connection, the tool and the arguments exactly as they will be sent (a mail as mail, with
+  nothing left out: `qbot.mcp.mail`), and the gateway makes the call only once the Owner approves
+  it. One that is a read may offer "Always allow" (`may_always`).
 - **On** tools run when the agent calls them.
 - Every tool is `outbound` (its arguments go to the server's operator) and a `private_read` held
   by that operator (what it answers may be the Owner's mail or calendar): after a private read
@@ -25,7 +26,6 @@ The server's description reaches the model marked as the server's words, and its
 external content.
 """
 
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, cast
 
@@ -41,7 +41,9 @@ from qbot.gateway.tools import (
     ToolInput,
     ToolResult,
 )
+from qbot.mcp import mail
 from qbot.mcp.definitions import Definition, canonical, model_name, one_line
+from qbot.mcp.visible import exact_json
 
 # The longest an Ask call's arguments may be, as JSON: shown whole in the Inbox, never cut.
 ASK_ARGUMENTS_LIMIT = 3000
@@ -164,12 +166,15 @@ def _describe_for(connection: str, host: str, tool: str, usable: Callable[[], st
         why_not = usable()
         if why_not is not None:
             raise NotProposable(why_not)
+        as_mail = mail.as_mail(connection, host, tool, args.arguments)
+        if as_mail is not None:
+            title, detail = as_mail
+            return ProposalText(title=title, detail=detail)
         return ProposalText(
             title=f"Call {tool} on {connection}",
             detail=(
                 f"Connection: {connection} ({host})\nTool: {tool}\n"
-                "Arguments, exactly as they will be sent:\n"
-                + json.dumps(args.arguments, indent=2, ensure_ascii=False)
+                "Arguments, exactly as they will be sent:\n" + exact_json(args.arguments)
             ),
         )
 
@@ -177,6 +182,18 @@ def _describe_for(connection: str, host: str, tool: str, usable: Callable[[], st
 
 
 ASK_LABEL = "MCP call"
+MAIL_LABEL = "Email"
+
+
+def _ask_kind(
+    connection: str, host: str, tool: str, usable: Callable[[], str | None], read: bool
+) -> ProposalKind[McpArguments]:
+    describe = _describe_for(connection, host, tool, usable)
+    if mail.is_mail(host, tool):
+        return ProposalKind(
+            id="email", label=MAIL_LABEL, describe=describe, approve=mail.approve_word(tool)
+        )
+    return ProposalKind(id="mcp_call", label=ASK_LABEL, describe=describe, may_always=read)
 
 
 def gateway_tool(
@@ -188,6 +205,7 @@ def gateway_tool(
     public_answers: bool,
     definition: Definition,
     ask: bool,
+    read: bool,
     binding: str,
     run: Callable[[ToolContext, McpArguments], Awaitable[ToolResult]],
     usable: Callable[[], str | None],
@@ -203,13 +221,7 @@ def gateway_tool(
         input=input_for(definition, binding=binding, ask=ask),
         run=run,
         max_calls_per_task=MAX_CALLS_PER_TASK,
-        proposal=ProposalKind(
-            id="mcp_call",
-            label=ASK_LABEL,
-            describe=_describe_for(connection, host, definition.name, usable),
-        )
-        if ask
-        else None,
+        proposal=_ask_kind(connection, host, definition.name, usable, read) if ask else None,
         # What a server answers may be the Owner's (mail, files), unless they said it is public.
         private_read=not public_answers,
         outbound=Outbound(name=connection, operator=operator, may_receive_reads=may_receive_reads),

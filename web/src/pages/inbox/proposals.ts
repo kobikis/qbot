@@ -41,6 +41,8 @@ export interface Proposal {
   readonly secondLabel?: string | null;
   /** Which approve button was pressed, once approved. */
   readonly choice?: Choice | null;
+  /** Approved with Slack's "Always allow": its tool is On since (ADR-0004). */
+  readonly always?: boolean;
   /** The field the Owner may edit first, for a kind that has one. */
   readonly edit?: Edit | null;
   /** Set for a Question (qbot#116): the Owner answers or skips it, rather than approving it. */
@@ -104,6 +106,7 @@ export function outcome(proposal: Proposal): string {
   if (proposal.question != null && proposal.status !== "rejected") return "Answered";
   if (proposal.question != null && proposal.question.choicesOnly !== true) return "Skipped";
   if (proposal.status === "rejected") return "Rejected";
+  if (proposal.always === true) return "Always allowed";
   if (proposal.secondLabel == null) return "Approved";
   return `Approved (${proposal.choice === "second" ? proposal.secondLabel : proposal.approveLabel})`;
 }

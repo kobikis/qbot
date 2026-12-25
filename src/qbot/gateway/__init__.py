@@ -369,9 +369,14 @@ class Gateway:
         async with self.database.transaction() as db:
             private_reads.note_read_before(db, request.state.grant)
             read = private_reads.sources(db, request.state.grant)
+            # A run that resumes a pause pauses before the same tools, though one is On since.
+            paused = inbox.paused_tools(db, request.state.grant.task_id)
         tools = self.tools.all()
         return {
-            "tools": [tool.spec() for tool in tools],
+            "tools": [
+                spec | {"approval": True} if spec["name"] in paused else spec
+                for spec in (tool.spec() for tool in tools)
+            ],
             "closed": private_reads.closed(tools, read),
         }
 
@@ -396,8 +401,17 @@ class Gateway:
             """Counts the call, and takes its approval if it needs one. Gives the approval and
             the arguments to run: an approved call runs with what the Owner approved (their text,
             if they edited it), checked by the strict input again. Raising rolls it back."""
+            # Taken for an On tool too: one the Owner set On while this approved call waited.
+            approval = inbox.take_approval(
+                db,
+                task_id=grant.task_id,
+                thread_id=grant.thread_id,
+                tool=tool.name,
+                arguments=arguments.model_dump_json(),
+                now=timestamp(self.clock()),
+            )
             read = private_reads.sources(db, grant)
-            if private_reads.closes(tool, read):
+            if approval is None and private_reads.closes(tool, read):
                 to = tool.outbound.name if tool.outbound is not None else tool.name
                 line = private_reads.skipped_line(tool.name, to)
                 if tool.outbound is not None and tool.outbound.closed_line is not None:
@@ -405,24 +419,14 @@ class Gateway:
                 if line not in grant.answer_lines:
                     grant.add_answer_line(line)
                 raise Refused(403, private_reads.closed_words(tool.name, to))
-            approval: inbox.Taken | None = None
             run_with: Any = arguments
-            if tool.proposal is not None:
-                approval = inbox.take_approval(
-                    db,
-                    task_id=grant.task_id,
-                    thread_id=grant.thread_id,
-                    tool=tool.name,
-                    arguments=arguments.model_dump_json(),
-                    now=timestamp(self.clock()),
-                )
-                if approval is None:
-                    raise Refused(403, NOT_APPROVED.format(tool=tool.name))
-                if approval.approved.edited:
-                    try:
-                        run_with = tool.input.model_validate_json(approval.arguments)
-                    except ValidationError as error:
-                        raise Refused(422, validation_words(error)) from None
+            if approval is None and tool.proposal is not None:
+                raise Refused(403, NOT_APPROVED.format(tool=tool.name))
+            if approval is not None and approval.approved.edited:
+                try:
+                    run_with = tool.input.model_validate_json(approval.arguments)
+                except ValidationError as error:
+                    raise Refused(422, validation_words(error)) from None
             grant.calls[tool.name] += 1
             return approval, run_with
 

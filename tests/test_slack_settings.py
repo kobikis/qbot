@@ -193,7 +193,7 @@ def test_the_owner_claims_it_and_then_it_answers_over_socket_mode(
 
     slack.socket.event(dm("what's on today?", "2.0"))
     until(
-        lambda: any(m.words.startswith("qbot: Answer to") for m in slack.messages.messages),
+        lambda: any(m.words.startswith("Answer to") for m in slack.messages.messages),
         "the answer",
     )
     posts = [(method, token) for method, token in slack.calls if method == "chat.postMessage"]

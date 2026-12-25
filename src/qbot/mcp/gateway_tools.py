@@ -10,7 +10,6 @@ with it, the run pauses (`interrupt_on`), and the Owner sees the server's own wo
 - **Each question is put to the Owner once**, and their answer is sent once.
 """
 
-import json
 from typing import Annotated, Protocol, cast
 
 from pydantic import Field
@@ -26,8 +25,9 @@ from qbot.gateway.tools import (
     ToolRefused,
     ToolResult,
 )
-from qbot.mcp import confirmations
+from qbot.mcp import confirmations, mail
 from qbot.mcp.confirming import LABEL_LIMIT
+from qbot.mcp.visible import exact_json
 
 TOOL = "confirm_action"
 DESCRIPTION = (
@@ -43,6 +43,8 @@ NO_MCP = "qbot has no MCP connections now."
 
 class Confirming(Protocol):
     """What this needs of `qbot.mcp.service.McpConnections` (`app.state.mcp`)."""
+
+    def host_of(self, name: str) -> str: ...
 
     def confirmable(self, asked: confirmations.Confirmation) -> str | None: ...
 
@@ -74,13 +76,19 @@ def _describe(ctx: ToolContext, args: ConfirmAction) -> ProposalText:
     why_not = NO_MCP if service is None else service.confirmable(asked)
     if why_not is not None:
         raise NotProposable(why_not)
+    call = mail.as_mail(
+        asked.connection,
+        "" if service is None else service.host_of(asked.connection),
+        asked.tool,
+        asked.arguments,
+    )
+    shown = exact_json(asked.arguments) if call is None else call[1]
     return ProposalText(
         title=f"{asked.connection} asks you to confirm {asked.tool}",
         detail=(
             f"{asked.connection} hasn't done this yet. Its question, in its own words:\n\n"
             f"{asked.form.message}\n\n"
-            f"The call, exactly as it will be made:\n"
-            + json.dumps(asked.arguments, indent=2, ensure_ascii=False)
+            f"The call, exactly as it will be made:\n{shown}"
         ),
         choices=tuple(label for _, label in asked.form.options),
     )

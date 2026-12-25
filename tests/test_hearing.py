@@ -98,7 +98,7 @@ class TestSlack:
     def test_a_clip_is_shown_as_heard_then_answered(self, slack_app: SlackApp) -> None:
         slack_app.send(with_files(dm("", "5.0"), self.clip(slack_app)))
 
-        slack_app.message(f"qbot: Answer to {DENTIST}")
+        slack_app.message(f"Answer to {DENTIST}")
         assert self.replies(slack_app)[0] == f"Heard: “{DENTIST}”"
         [task] = slack_app.client.get("/api/tasks").json()
         assert task["text"] == DENTIST
@@ -109,7 +109,7 @@ class TestSlack:
         photo = slack_app.slack.file("card.png", "image/png", PNG)
         slack_app.send(with_files(dm("About this card:", "5.0"), self.clip(slack_app), photo))
 
-        slack_app.message("qbot: Answer to About this card:")
+        slack_app.message("Answer to About this card:")
         [task] = slack_app.client.get("/api/tasks").json()
         assert task["text"] == f"About this card:\n\n{DENTIST}"
         sent = "\n".join(models.sent(task["text"]))
@@ -122,7 +122,7 @@ class TestSlack:
         ears.says[CLIP] = "todo call the bank"
         slack_app.send(with_files(dm("", "5.0"), self.clip(slack_app)))
 
-        slack_app.message("qbot: Answer to todo call the bank")
+        slack_app.message("Answer to todo call the bank")
         assert slack_app.client.get("/api/todos").json()["open"] == []
 
     def test_a_clip_someone_else_recorded_isnt_heard(

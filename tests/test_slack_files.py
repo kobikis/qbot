@@ -52,7 +52,7 @@ class TestTasks:
         photo = slack_app.slack.file("menu.png", "image/png", PNG)
         slack_app.send(with_files(event("What's this?", "5.0"), photo))
 
-        slack_app.message("qbot: Answer to What's this?")
+        slack_app.message("Answer to What's this?")
         assert "menu.png" in "\n".join(models.sent("What's this?"))
         assert slack_app.slack.downloads == [photo["url_private"]]
 
@@ -63,7 +63,7 @@ class TestTasks:
         event = with_files(dm(f"<@{BOT_USER}> What's this?", "5.0"), photo)
         slack_app.send(event, bot_user_id=BOT_USER)
 
-        slack_app.message("qbot: Answer to What's this?")
+        slack_app.message("Answer to What's this?")
         assert "menu.png" in "\n".join(models.sent("What's this?"))
 
     def test_a_reply_also_sent_to_the_dm_brings_its_file_too(
@@ -73,14 +73,14 @@ class TestTasks:
         reply = with_files(dm("What's this?", "5.0", thread_ts="4.0"), photo)
         slack_app.send({**reply, "subtype": "thread_broadcast"})
 
-        slack_app.message("qbot: Answer to What's this?")
+        slack_app.message("Answer to What's this?")
         assert "menu.png" in "\n".join(models.sent("What's this?"))
 
     def test_files_with_no_words_are_asked_about(self, slack_app: SlackApp) -> None:
         files = [slack_app.slack.file(f"{n}.jpg", "image/jpeg", JPEG) for n in range(2)]
         slack_app.send(with_files(dm("", "5.0"), *files))
 
-        slack_app.message("qbot: Answer to Here are some files.")
+        slack_app.message("Answer to Here are some files.")
         assert len(slack_app.slack.downloads) == 2
 
     def test_a_slack_connect_file_is_looked_up_first(self, slack_app: SlackApp) -> None:
@@ -88,7 +88,7 @@ class TestTasks:
         shared = {"id": photo["id"], "mode": "file_access", "file_access": "check_file_info"}
         slack_app.send(with_files(dm("What's this?", "5.0"), shared))
 
-        slack_app.message("qbot: Answer to What's this?")
+        slack_app.message("Answer to What's this?")
         assert slack_app.slack.downloads == [photo["url_private"]]
 
 
@@ -200,7 +200,7 @@ class TestRefusals:
         # Once it is added, the next file that is read clears it.
         slack_app.slack.refuse_files = None
         slack_app.send(with_files(dm("And now?", "6.0"), photo))
-        slack_app.message("qbot: Answer to And now?")
+        slack_app.message("Answer to And now?")
         assert slack_app.client.get("/api/slack").json()["filesProblem"] is None
 
 

@@ -148,6 +148,11 @@ ACTION_ON_WARNING = (
     "qbot reads could steer it into doing harm. Keep it at Ask unless you're sure."
 )
 
+NOT_ALWAYS = (
+    "qbot can't always allow that tool from here: it isn't marked as a read, or it changed since "
+    "this was proposed. Nothing was done. Approve this once, or set it in Settings → Connections."
+)
+
 
 class McpRefused(Exception):
     """What the Owner asked can't be done: the words say why, `status` is the HTTP status."""
@@ -497,6 +502,7 @@ class McpConnections:
             public_answers=connection.public_answers,
             definition=pinned,
             ask=tool.switch == "ask",
+            read=tool.kind == "read",
             binding=f"{connection.server_id}:{pinned_version}",
             run=run,
             usable=usable,
@@ -763,6 +769,36 @@ class McpConnections:
 
         await self._write(allow)
         return await self.view_of(name)
+
+    async def always_allow[T](self, tool_name: str, binding: str, approve: Callable[[Any], T]) -> T:
+        """ "Always allow" on a Proposal: the tool it calls (its gateway name) goes On. Only a
+        read, and only as the Owner reviewed it when it was proposed (`binding`, which names the
+        server and the definition). Raises `McpRefused` otherwise. `approve` decides the Proposal
+        in the same transaction: if it can't, the tool stays as it was."""
+        server_id, _, pinned = binding.partition(":")
+        for connection in self.connections():
+            if connection.server_id != server_id:
+                continue
+            for tool in connection.tools:
+                if model_name(connection.name, tool.name) != tool_name or tool.kind != "read":
+                    continue
+                if self._unusable_now(connection.name, tool.name, pinned) is not None:
+                    continue
+                definition = self._seen(tool, pinned)
+                if (problem := _unusable(connection, tool)) is not None:
+                    raise McpRefused(problem)
+
+                def allow(
+                    db: Any,
+                    name: str = connection.name,
+                    tool: str = tool.name,
+                    pin: Definition = definition,
+                ) -> T:
+                    store.set_tool(db, name, tool, switch="on", pin=pin)
+                    return approve(db)
+
+                return await self._write(allow)
+        raise McpRefused(NOT_ALWAYS, 409)
 
     async def set_kind(self, name: str, tool: str, kind: Kind | None) -> ConnectionView:
         """Relabels a tool by hand (None: as the server says). A tool relabelled an action
@@ -1143,6 +1179,11 @@ class McpConnections:
                 name=connection.name, tool=tool, most=confirmations.PER_TASK
             )
         return ASKS_OWNER.format(name=connection.name, tool=tool, id=asked)
+
+    def host_of(self, name: str) -> str:
+        """The host the connection talks to; empty when there's no such connection."""
+        connection = self._connections.get(name)
+        return "" if connection is None else _host(connection.url)
 
     def confirmable(self, asked: confirmations.Confirmation) -> str | None:
         """Why the call a server asked about can't be made now, if it can't."""

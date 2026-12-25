@@ -16,9 +16,9 @@ from qbot.gateway.operators import mcp_operator
 from qbot.gateway.tools import ToolContext
 from qbot.mcp.client import CallResult
 from qbot.mcp.confirmations import Lines
+from qbot.mcp.mail import GMAIL_HOST
 from qbot.mcp.service import Asking
 
-GMAIL_HOST = "gmailmcp.googleapis.com"
 GMAIL_URL = f"https://{GMAIL_HOST}/mcp/v1"
 GMAIL_OPERATOR = mcp_operator(GMAIL_URL)
 SEND_TOOL = "reply"

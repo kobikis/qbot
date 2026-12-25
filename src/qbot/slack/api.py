@@ -72,6 +72,15 @@ class SlackApi(Protocol):
 
     async def update_message(self, message: SlackMessage) -> None: ...
 
+    async def delete_message(self, posted: Posted) -> None:
+        """Deletes a message the bot posted."""
+        ...
+
+    async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
+        """Slack's own line in a thread, "qbot is working on it…" (`status` follows the app's
+        name; empty clears it). Slack clears it when the bot posts there, or after 2 minutes."""
+        ...
+
     async def upload_image(self, image: SlackImage) -> None: ...
 
     async def file_info(self, file_id: str) -> dict[str, Any]:
@@ -220,6 +229,18 @@ class WebSlackApi:
         if not answer.get("ok"):
             raise SlackApiError(str(answer.get("error") or "unknown"))
 
+    async def delete_message(self, posted: Posted) -> None:
+        params = {"channel": posted.channel, "ts": posted.ts}
+        answer = await self._web.call("chat.delete", self._token, params)
+        if not answer.get("ok"):
+            raise SlackApiError(str(answer.get("error") or "unknown"))
+
+    async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
+        params = {"channel_id": channel, "thread_ts": thread_ts, "status": status}
+        answer = await self._web.call("assistant.threads.setStatus", self._token, params)
+        if not answer.get("ok"):
+            raise SlackApiError(str(answer.get("error") or "unknown"))
+
     async def upload_image(self, image: SlackImage) -> None:
         """Slack's three steps: an upload address for the file, its bytes to that address (a
         `files.slack.com` one only, with no token), then the file shared where `image` says.
@@ -325,6 +346,12 @@ class _RichText:
 
     async def update_message(self, message: SlackMessage) -> None:
         await self._send(message, update=True)
+
+    async def delete_message(self, posted: Posted) -> None:
+        await self._api.delete_message(posted)
+
+    async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
+        await self._api.set_status(channel, thread_ts, status)
 
     async def upload_image(self, image: SlackImage) -> None:
         await self._api.upload_image(image)
