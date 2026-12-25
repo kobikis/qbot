@@ -44,7 +44,7 @@ test("a follow-up reaches the model with the earlier turn; New chat starts anoth
 
   // The first Conversation is listed, and reopens with both turns.
   await page.getByText(/^Past conversations \(\d+\)$/).click();
-  await page.getByRole("list", { name: "Past conversations" }).getByRole("button", { name: first }).click();
+  await page.getByRole("list", { name: "Past conversations" }).getByText(first, { exact: true }).click();
   await expect(page).toHaveURL(opened);
   await expect(tasks).toHaveCount(2);
 
@@ -52,4 +52,30 @@ test("a follow-up reaches the model with the earlier turn; New chat starts anoth
   await page.reload();
   await expect(tasks).toHaveCount(2);
   await expect(tasks.first()).toContainText(first);
+});
+
+test("a past conversation is deleted for good, once confirmed", async ({ page }) => {
+  const title = `A chat to delete ${test.info().workerIndex}-${Date.now()}`;
+  await page.goto("/chat");
+  await page.getByRole("textbox", { name: "Ask qbot" }).fill(title);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByRole("listitem", { name: title }).getByTestId("task-answer")).toBeVisible({ timeout: 15_000 });
+  const opened = page.url();
+
+  const past = page.getByRole("list", { name: "Past conversations" });
+  const confirm = past.getByRole("group", { name: `Delete “${title}”?` });
+  await page.getByText(/^Past conversations \(\d+\)$/).click();
+  await past.getByRole("button", { name: `Delete “${title}”…` }).click();
+  await confirm.getByRole("button", { name: "Keep" }).click();
+  await expect(confirm).toHaveCount(0);
+
+  await past.getByRole("button", { name: `Delete “${title}”…` }).click();
+  await confirm.getByRole("button", { name: "Delete" }).click();
+
+  // It was the open one: a new chat takes its place, and it is listed no more.
+  await expect(page.getByText("Deleted the chat.")).toBeVisible();
+  await expect(page).not.toHaveURL(/\?chat=/);
+  await expect(past.getByText(title, { exact: true })).toHaveCount(0);
+  await page.goto(opened);
+  await expect(page.getByRole("alert")).toContainText("Couldn't load the chat");
 });

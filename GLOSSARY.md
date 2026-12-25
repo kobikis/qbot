@@ -17,7 +17,7 @@ One request to qbot and its answer, from the Owner, a Schedule or a Watch.
 _Avoid_: Job, errand, Assistant Task
 
 **Conversation**:
-Tasks that follow on from each other. Each Task sees the earlier turns.
+Tasks that follow on from each other. Each Task sees the earlier turns. The Owner can delete one for good, with what Memory kept of it; Notes, To-dos and the rest made in it stay.
 _Avoid_: Thread, session, chat history
 
 **Note**:

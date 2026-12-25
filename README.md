@@ -26,6 +26,10 @@ Task pauses in the Inbox until you decide.
 
 Why it's shaped this way: `docs/adr/`. The words it uses: `GLOSSARY.md`.
 
+## Licence
+
+MIT: see [LICENSE](LICENSE).
+
 ## Develop
 
 You need [uv](https://docs.astral.sh/uv/) and Node 26.

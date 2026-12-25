@@ -54,3 +54,22 @@ one the Owner rejected is refused for 30 days (their own Reject only, `proposals
 a run a Schedule's next run replaced); a Task opens at most 3, Schedules and Watches together; and
 one that exists already, approved or the Owner's own, isn't proposed while it exists.
 "Identical" is what the words were read as (`schedule_key`, `watch_key`), not their spelling.
+
+## Amendment: the Owner can delete a Conversation
+
+"Forget" in Settings → Memory took a Task's summary and left the Conversation itself, in the Chat
+page, the agent's saved thread and the Proposals. The Chat page's "Past conversations" now deletes
+one for good (`qbot.conversations.delete`).
+
+- **What goes:** its Tasks, the agent's checkpoints, its Proposals and Skill offers, where it
+  answered on Slack and Telegram, and what Memory kept of it. A reply in its Slack thread, or to
+  its Telegram message, starts a new Conversation. The messages already sent there stay there.
+- **What stays:** what the Owner got out of it (Notes, Lists, To-dos, Facts, Skills, Schedules,
+  Watches, tracked values, Reply examples), each with a Delete or Forget of its own, and its cost
+  alone (`deleted_task_costs`), or deleting would raise the monthly limit.
+- **Not while it works** or waits in the Inbox: the Owner is told to wait or decide first.
+- **Gone from the file too.** SQLite otherwise leaves deleted words in the file until it reuses the
+  space, so every connection sets `secure_delete`, and Memory's search index does the same.
+- **A Proposal the Owner rejected in it is forgotten too,** so qbot may propose the same again
+  within the 30 days (qbot#62).
+- Copies of the database made earlier, and what the model's provider keeps, are out of its reach.

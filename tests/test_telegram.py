@@ -338,6 +338,21 @@ class TestConversations:
         assert self._conversation(phone, "Opening hours?") == first
         assert self._conversation(phone, "Something else") != first
 
+    def test_a_reply_to_an_answer_of_a_deleted_conversation_starts_a_new_one(
+        self, phone: Phone
+    ) -> None:
+        answered = self._exchange(phone, "Best ramen in Tel Aviv?")
+        deleted = self._conversation(phone, "Best ramen in Tel Aviv?")
+        assert phone.client.delete(f"/api/conversations/{deleted}").status_code == 204
+
+        self._exchange(
+            phone,
+            "Do they take bookings?",
+            lambda: phone.telegram.reply(OWNER, "Do they take bookings?", answered.message_id),
+        )
+
+        assert self._conversation(phone, "Do they take bookings?") != deleted
+
     def test_a_reply_to_an_answer_continues_its_conversation_even_after_a_restart(
         self, phone: Phone
     ) -> None:
