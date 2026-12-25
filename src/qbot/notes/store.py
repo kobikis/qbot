@@ -150,13 +150,7 @@ def _reindex(db: sqlite3.Connection, note: Note) -> None:
 
 def add(db: sqlite3.Connection, now: str, title: str, text: str) -> Note:
     """A new Note, in the caller's transaction. Raises `NoteError` when it is too long."""
-    note = Note(uuid.uuid4().hex, _check_title(title), _check_text(text), now, now, ())
-    db.execute(
-        "INSERT INTO notes (id, title, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        (note.id, note.title, note.text, now, now),
-    )
-    _reindex(db, note)
-    return note
+    return import_note(db, title=title, text=text, created_at=now, updated_at=now)
 
 
 def has(db: sqlite3.Connection, title: str, text: str) -> bool:

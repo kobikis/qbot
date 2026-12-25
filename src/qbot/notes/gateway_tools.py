@@ -16,7 +16,8 @@ A Note counts as the Owner's own words, so the agent never adds or changes one: 
 and they exist only once the Owner taps Save. One Proposal holds up to 10 Notes, so sorting a long
 message costs one tap, and the Inbox shows them whole: more text than fits there is refused, or
 the Owner would approve words they can't see. It never touches a Note that exists, and files on
-the message don't go with a proposed Note.
+the message don't go with a proposed Note. It isn't a private read: all it can say of the Notes
+there are is that one holds exactly the words the agent gave.
 """
 
 import base64

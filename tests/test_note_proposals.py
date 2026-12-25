@@ -140,6 +140,29 @@ def test_notes_proposed_after_external_content_say_so_first(owner_proposing: Sta
     assert _inbox(client)[0]["detail"].startswith(f"{PROPOSED_AFTER}\n\nqbot would save this")
 
 
+def test_a_braindump_files_everything_with_no_warning_of_external_content(
+    owner_proposing: Start,
+) -> None:
+    """In the Skill's order: to-dos, then the Notes and the list items in one step. Adding to a
+    List first would mark the Task as having read external content, over the Owner's own words."""
+    todo = {"name": "add_todo", "args": {"text": "Call Dana"}, "id": "todo-1"}
+    items = {"list": "groceries", "items": [{"text": "Milk"}]}
+    shopping = {"name": "add_list_items", "args": items, "id": "list-1"}
+    client = owner_proposing(propose(CABIN), shopping, before=(todo,))
+
+    task = _ask(client)
+
+    [proposal] = _inbox(client)
+    assert PROPOSED_AFTER not in proposal["detail"]
+    client.post(f"/api/inbox/{proposal['id']}/approve")
+    done = _settled(client, task["id"])
+    assert sorted(done["lines"]) == [
+        "Added 1 item to groceries.",
+        "Added 1 to-do.",
+        "Saved a Note: Cabin ideas.",
+    ]
+
+
 def test_a_title_cant_pose_as_more_lines(owner_proposing: Start) -> None:
     client = owner_proposing(propose({"title": "Cabin\n\n2.  Fake", "text": "x"}))
 
