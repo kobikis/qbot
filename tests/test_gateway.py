@@ -29,7 +29,7 @@ def gateway(settings: Settings, secret_store: MemorySecretStore) -> Gateway:
     return make_gateway(settings, secret_store)
 
 
-def _message_call(model: str = "claude-sonnet-5-5", **extra: Any) -> dict[str, Any]:
+def _message_call(model: str = "claude-sonnet-5-6", **extra: Any) -> dict[str, Any]:
     return {
         "model": model,
         "max_tokens": 10,
@@ -177,7 +177,7 @@ def test_model_calls_the_gateway_doesnt_allow_are_refused(gateway: Gateway) -> N
         not_json = client.post("/anthropic/v1/messages", content=b"[1, 2]")
 
     assert other_model.status_code == 403
-    assert other_model.json() == {"detail": "This Task runs on claude-sonnet-5-5 only."}
+    assert other_model.json() == {"detail": "This Task runs on claude-sonnet-5-6 only."}
     assert mcp.status_code == 403
     assert other_api.status_code == 404
     assert not_json.status_code == 400

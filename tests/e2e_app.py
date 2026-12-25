@@ -128,7 +128,7 @@ CHART = "Chart:"
 SLOW = "(slow)"
 _slow = demo_model(delay=2.5)
 THROUGH_GATEWAY = "[through the gateway]"
-# 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.5.
+# 12,000 tokens in and 500 out a call: $0.029 a call on Sonnet 5.6.
 FAKE_USAGE = {"input_tokens": 12_000, "output_tokens": 500}
 
 

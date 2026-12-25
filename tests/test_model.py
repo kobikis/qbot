@@ -64,7 +64,7 @@ def test_the_model_starts_as_claude_haiku_then_sonnet_with_a_dollar_a_task_and_1
 
     assert model["provider"] == "anthropic"
     assert model["routineModel"] == "claude-haiku-5-5"
-    assert model["harderModel"] == "claude-sonnet-5-5"
+    assert model["harderModel"] == "claude-sonnet-5-6"
     assert model["taskBudgetUsd"] == 1
     assert model["monthlyLimitUsd"] == 10
     assert model["monthSpentUsd"] == 0
@@ -74,12 +74,12 @@ def test_the_model_starts_as_claude_haiku_then_sonnet_with_a_dollar_a_task_and_1
     assert model["keyCheck"] is None
     assert [m["id"] for m in model["claudeModels"]] == [
         "claude-haiku-5-5",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
     ]
     assert model["claudeModels"][1] == {
-        "id": "claude-sonnet-5-5",
-        "label": "Sonnet 5.5",
+        "id": "claude-sonnet-5-6",
+        "label": "Sonnet 5.6",
         "note": "Balanced: good answers at a moderate cost",
     }
     assert model["budgetBounds"] == {"min": 0.05, "max": 20, "default": 1}
@@ -92,7 +92,7 @@ def test_saving_claude_keeps_both_models_the_budget_and_the_monthly_limit(
     saved = _put(
         model_owner,
         provider="anthropic",
-        routineModel="claude-sonnet-5-5",
+        routineModel="claude-sonnet-5-6",
         harderModel="claude-opus-5-5",
         taskBudgetUsd=2.5,
         monthlyLimitUsd=25.5,
@@ -100,7 +100,7 @@ def test_saving_claude_keeps_both_models_the_budget_and_the_monthly_limit(
 
     assert saved.status_code == 200, saved.text
     model = model_owner.get("/api/model").json()
-    assert model["routineModel"] == "claude-sonnet-5-5"
+    assert model["routineModel"] == "claude-sonnet-5-6"
     assert model["harderModel"] == "claude-opus-5-5"
     assert model["taskBudgetUsd"] == 2.5
     assert model["monthlyLimitUsd"] == 25.5
@@ -127,11 +127,11 @@ def test_saving_part_of_claude_keeps_the_rest(model_owner: TestClient) -> None:
         ({"monthlyLimitUsd": 10.001}, "The monthly limit is in whole cents, like 10 or 25.50."),
         (
             {"routineModel": "claude-3-opus"},
-            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5.",
+            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-6 or claude-opus-5-5.",
         ),
         (
             {"harderModel": "gpt-5"},
-            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5.",
+            "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-6 or claude-opus-5-5.",
         ),
     ],
 )
@@ -146,7 +146,7 @@ def test_a_wrong_claude_setting_is_refused_in_words(
     assert (model["taskBudgetUsd"], model["monthlyLimitUsd"]) == (1, 10)
     assert (model["routineModel"], model["harderModel"]) == (
         "claude-haiku-5-5",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
     )
 
 
@@ -165,7 +165,7 @@ def test_saving_ollama_keeps_its_address_and_model(model_owner: TestClient) -> N
     assert model["ollamaModel"] == "qwen3:8b"
     # Claude's settings stay as they were, for switching back.
     assert model["routineModel"] == "claude-haiku-5-5"
-    assert model["harderModel"] == "claude-sonnet-5-5"
+    assert model["harderModel"] == "claude-sonnet-5-6"
 
 
 @pytest.mark.parametrize(
@@ -444,18 +444,24 @@ def test_saving_works_while_tasks_keep_writing(model_owner: TestClient) -> None:
 
 
 ROUTING_MIGRATION = "0011_model_routing_and_monthly_limit.sql"
+SONNET_MIGRATION = "0025_model_sonnet_5_6.sql"
 
 
-def _migrated_before_routing(tmp_path: Path) -> tuple[Database, Path]:
+def _migrated_without(tmp_path: Path, *left_out: str) -> tuple[Database, Path]:
+    """A database migrated without `left_out`, and the first of them, to add later."""
     bundled = Path(str(files("qbot.migrations")))
     folder = tmp_path / "migrations"
     folder.mkdir()
     for sql in bundled.glob("*.sql"):
-        if sql.name != ROUTING_MIGRATION:
+        if sql.name not in left_out:
             shutil.copy(sql, folder / sql.name)
     database = Database(tmp_path / "qbot.db", folder)
     database.migrate()
-    return database, bundled / ROUTING_MIGRATION
+    return database, bundled / left_out[0]
+
+
+def _migrated_before_routing(tmp_path: Path) -> tuple[Database, Path]:
+    return _migrated_without(tmp_path, ROUTING_MIGRATION, SONNET_MIGRATION)
 
 
 def test_an_existing_claude_model_becomes_the_routine_model_with_the_new_defaults_for_the_rest(
@@ -490,6 +496,42 @@ def test_with_no_saved_settings_the_new_defaults_hold(tmp_path: Path) -> None:
         current = model_settings.load(db)
     assert (current.routine_model, current.harder_model) == (
         "claude-haiku-5-5",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
     )
     assert current.monthly_limit_cents == 1000
+
+
+def test_sonnet_5_5_becomes_5_6_everywhere_but_in_a_task_that_started(tmp_path: Path) -> None:
+    database, sonnet = _migrated_without(tmp_path, SONNET_MIGRATION)
+    old, new = "claude-sonnet-5-5", "claude-sonnet-5-6"
+    with database.connect() as db:
+        db.execute(
+            "INSERT INTO model_settings (id, provider, routine_model, harder_model, "
+            "task_budget_cents, ollama_url) VALUES (1, 'anthropic', ?, ?, 300, "
+            "'http://127.0.0.1:11434')",
+            (old, old),
+        )
+        for conversation, choice in (("sonnet", old), ("opus", "claude-opus-5-5"), ("auto", None)):
+            db.execute(
+                "INSERT INTO conversations (id, title, started_at, active_at, model_choice) "
+                "VALUES (?, 't', 'x', 'x', ?)",
+                (conversation, choice),
+            )
+        db.execute(
+            "INSERT INTO tasks (id, text, status, started_at, run_on) "
+            "VALUES ('started', 'Hi', 'done', 'x', '{}')"
+        )
+        for task in ("started", "waiting"):
+            db.execute("INSERT INTO task_origins VALUES (?, 'owner', ?)", (task, old))
+    shutil.copy(sonnet, tmp_path / "migrations" / SONNET_MIGRATION)
+
+    database.migrate()
+
+    with database.read() as db:
+        current = model_settings.load(db)
+        choices = dict(db.execute("SELECT id, model_choice FROM conversations").fetchall())
+        named = dict(db.execute("SELECT task_id, model FROM task_origins").fetchall())
+    assert (current.routine_model, current.harder_model) == (new, new)
+    assert current.task_budget_cents == 300
+    assert choices == {"sonnet": new, "opus": "claude-opus-5-5", "auto": None}
+    assert named == {"started": old, "waiting": new}

@@ -76,7 +76,7 @@ question. In Slack and Telegram only what you recorded yourself is heard, not an
 message.
 
 Choose the model in Settings → Model:
-- **Claude** (the default, Sonnet 5.5): paste your Anthropic API key there, and **Check** it with one tiny
+- **Claude** (the default, Sonnet 5.6): paste your Anthropic API key there, and **Check** it with one tiny
   request. It stays in the Keychain (listed in Settings → Secrets as `anthropic-api-key`): the agent never
   sees it, because its model calls go through the gateway (`127.0.0.1:3180`, `QBOT_GATEWAY_PORT`), which adds
   it. Each Task stops at its budget ($1 unless you set another, from $0.05 to $20), estimated from the

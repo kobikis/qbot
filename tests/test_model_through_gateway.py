@@ -117,7 +117,7 @@ def test_a_task_on_claude_reaches_the_model_only_through_the_gateway(
 
 class TestThinkingBinding:
     def test_asks_to_drop_stale_thinking_beside_the_agents_own_betas(self) -> None:
-        body: dict[str, Any] = {"model": "claude-sonnet-5-5", "messages": []}
+        body: dict[str, Any] = {"model": "claude-sonnet-5-6", "messages": []}
         sent, beta = with_thinking_binding(body, "context-1m-2025-08-07")
         assert sent["thinking"] == {
             "type": "adaptive",

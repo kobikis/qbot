@@ -5,7 +5,7 @@ const cost = { usd: 0.058, inputTokens: 24_000, outputTokens: 1_000, cacheWriteT
 
 describe("what a Task ran on and cost, under its answer", () => {
   test("names the model, the estimated cost and the tokens", () => {
-    expect(costLine({ model: "Sonnet 5.5", cost })).toBe("Sonnet 5.5 · $0.06 · 25.0k tokens");
+    expect(costLine({ model: "Sonnet 5.6", cost })).toBe("Sonnet 5.6 · $0.06 · 25.0k tokens");
   });
 
   test("says a local model is free", () => {

@@ -30,15 +30,15 @@ function choice(page: Page, group: "Routine model" | "Model for harder requests"
   return page.getByRole("radiogroup", { name: group }).getByRole("radio", { name });
 }
 
-const DEFAULT_SUMMARY = /^Tasks run on Claude Haiku 5\.5, or Sonnet 5\.5 for harder requests, up to \$1 a Task and \$10 a month\./;
+const DEFAULT_SUMMARY = /^Tasks run on Claude Haiku 5\.5, or Sonnet 5\.6 for harder requests, up to \$1 a Task and \$10 a month\./;
 
 test("the models can be checked and switched, each Task shows its model and cost, and the budget and monthly limit hold", async ({ page }) => {
-  await test.step("Haiku 5.5 for routine requests, Sonnet 5.5 for harder ones, $1 a Task and $10 a month are the defaults", async () => {
+  await test.step("Haiku 5.5 for routine requests, Sonnet 5.6 for harder ones, $1 a Task and $10 a month are the defaults", async () => {
     await openModel(page);
     await expect(page.getByTestId("model-summary")).toHaveText(DEFAULT_SUMMARY);
     await expect(choice(page, "Runs on", /^Claude/)).toHaveAttribute("aria-checked", "true");
     await expect(choice(page, "Routine model", /^Haiku 5\.5/)).toHaveAttribute("aria-checked", "true");
-    await expect(choice(page, "Model for harder requests", /^Sonnet 5\.5/)).toHaveAttribute("aria-checked", "true");
+    await expect(choice(page, "Model for harder requests", /^Sonnet 5\.6/)).toHaveAttribute("aria-checked", "true");
     await expect(page.getByLabel("Task budget ($)")).toHaveValue("1");
     await expect(page.getByLabel("Monthly limit ($)")).toHaveValue("10");
     await expect(page.getByTestId("month-spend")).toHaveText(/^This month: \$\d+\.\d\d of \$10$/);
@@ -63,7 +63,7 @@ test("the models can be checked and switched, each Task shows its model and cost
     await expect(routine.getByTestId("task-answer")).toHaveText("The gateway works: this answer came from the fake model server.");
     await expect(routine.getByTestId("task-cost")).toHaveText("Haiku 5.5 · under $0.01 · 25.0k tokens");
     const harder = await ask(page, "Plan my quarter [harder]");
-    await expect(harder.getByTestId("task-cost")).toHaveText("Sonnet 5.5 · $0.06 · 25.0k tokens");
+    await expect(harder.getByTestId("task-cost")).toHaveText("Sonnet 5.6 · $0.06 · 25.0k tokens");
     await openModel(page);
     await expect(page.getByTestId("month-spend")).toHaveText(/^This month: \$0\.0[6-9] of \$10$/);
   });
@@ -79,16 +79,16 @@ test("the models can be checked and switched, each Task shows its model and cost
     await expect(picker).toHaveValue("claude-opus-5-5");
     await page.getByRole("button", { name: "New chat" }).click();
     await expect(picker).toHaveValue("auto");
-    await expect(picker.getByRole("option")).toHaveText(["Auto", "Haiku 5.5", "Sonnet 5.5", "Opus 5.5"]);
+    await expect(picker.getByRole("option")).toHaveText(["Auto", "Haiku 5.5", "Sonnet 5.6", "Opus 5.5"]);
   });
 
   await test.step("switching the routine model takes effect on the next Task", async () => {
     await openModel(page);
-    await choice(page, "Routine model", /^Sonnet 5\.5/).click();
+    await choice(page, "Routine model", /^Sonnet 5\.6/).click();
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByTestId("model-summary")).toHaveText(/^Tasks run on Claude Sonnet 5\.5, or Sonnet 5\.5 for harder requests,/);
+    await expect(page.getByTestId("model-summary")).toHaveText(/^Tasks run on Claude Sonnet 5\.6, or Sonnet 5\.6 for harder requests,/);
     const task = await ask(page, "And on Sonnet?");
-    await expect(task.getByTestId("task-cost")).toHaveText("Sonnet 5.5 · $0.06 · 25.0k tokens");
+    await expect(task.getByTestId("task-cost")).toHaveText("Sonnet 5.6 · $0.06 · 25.0k tokens");
   });
 
   await test.step("a budget or monthly limit that isn't dollars and cents in bounds is refused", async () => {
@@ -123,7 +123,7 @@ test("the models can be checked and switched, each Task shows its model and cost
         "qbot stopped this Task at its $0.05 budget, after spending about $0.06. Raise the Task budget in Settings → Model, or ask for less at once.",
       ),
     ).toBeVisible();
-    await expect(task.getByTestId("task-cost")).toHaveText("Sonnet 5.5 · $0.06 · 25.0k tokens");
+    await expect(task.getByTestId("task-cost")).toHaveText("Sonnet 5.6 · $0.06 · 25.0k tokens");
   });
 
   await test.step("Ollama: Check lists the models on this Mac, tries one, and a Task runs on it; the picker is hidden", async () => {

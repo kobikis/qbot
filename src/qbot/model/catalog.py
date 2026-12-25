@@ -14,6 +14,7 @@ a refused value.
 import math
 import re
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 
@@ -26,15 +27,18 @@ class ClaudeModel:
 
 CLAUDE_MODELS = (
     ClaudeModel("claude-haiku-5-5", "Haiku 5.5", "Fastest and cheapest, for quick lookups"),
-    ClaudeModel("claude-sonnet-5-5", "Sonnet 5.5", "Balanced: good answers at a moderate cost"),
+    ClaudeModel("claude-sonnet-5-6", "Sonnet 5.6", "Balanced: good answers at a moderate cost"),
     ClaudeModel("claude-opus-5-5", "Opus 5.5", "Most capable, but slower and the most expensive"),
 )
 CLAUDE_MODEL_IDS = tuple(model.id for model in CLAUDE_MODELS)
 # Most work runs on the routine model; harder requests on the other (`qbot.model.routing`).
 DEFAULT_ROUTINE_MODEL = "claude-haiku-5-5"
-DEFAULT_HARDER_MODEL = "claude-sonnet-5-5"
+DEFAULT_HARDER_MODEL = "claude-sonnet-5-6"
 # The key check's model: one token back from it costs a fraction of a cent.
 CHECK_MODEL = "claude-haiku-5-5"
+# The effort of a Task that isn't an everyday one (`qbot.model.routing`), for a model whose own
+# default is lower than such a Task needs: Sonnet 5.6's is medium, where Sonnet 5.5's was high.
+FULL_EFFORT: dict[str, Literal["low", "medium", "high"]] = {"claude-sonnet-5-6": "high"}
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,8 @@ class Price:
 
 
 PRICES = {
+    "claude-sonnet-5-6": Price(input=2.0, output=10.0, cache_read=0.10),
+    # No longer offered: for a Task that started on it and resumes.
     "claude-sonnet-5-5": Price(input=2.0, output=10.0, cache_read=0.10),
     "claude-opus-5-5": Price(input=4.0, output=20.0, cache_read=0.20),
     "claude-haiku-5-5": Price(input=0.10, output=0.50, cache_read=0.01),

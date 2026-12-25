@@ -75,7 +75,7 @@ def _tokens(cost: TaskCost) -> str:
 
 
 def cost_line(task: TaskView) -> str | None:
-    """ "Sonnet 5.5 · $0.06 · 25.0k tokens", "qwen3:8b on Ollama · free · 300 tokens"."""
+    """ "Sonnet 5.6 · $0.06 · 25.0k tokens", "qwen3:8b on Ollama · free · 300 tokens"."""
     if task.model is None:
         return None
     if task.cost is None:

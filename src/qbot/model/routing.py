@@ -10,7 +10,8 @@
 
 An everyday request of the Owner's (routine, or unasked because both models are one) runs at
 `EVERYDAY_EFFORT`, so it is answered sooner. A harder one, one that names its model, a Schedule's
-and a Watch's run at the model's own default.
+and a Watch's run at the model's full effort: high on Sonnet (`catalog.FULL_EFFORT`), the model's
+own default on the others.
 
 The question goes through the app's own Anthropic client, never the agent (`qbot.model.task`).
 """
@@ -22,7 +23,7 @@ from qbot.model.catalog import CLAUDE_MODELS
 
 Origin = Literal["owner", "schedule", "watch"]
 
-# Sonnet 5.5's own default is high; Anthropic suggests medium or low for chat.
+# Anthropic suggests medium or low for chat.
 EVERYDAY_EFFORT = "medium"
 
 # The most of the Owner's message the question carries: enough to judge it, cheap to send.

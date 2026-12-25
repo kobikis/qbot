@@ -24,7 +24,7 @@ def _store() -> MemorySecretStore:
     return store
 
 
-def _message_call(model: str = "claude-sonnet-5-5", **extra: object) -> dict[str, object]:
+def _message_call(model: str = "claude-sonnet-5-6", **extra: object) -> dict[str, object]:
     return {
         "model": model,
         "max_tokens": 10,
@@ -56,7 +56,7 @@ def test_a_streamed_claude_answer_is_counted_and_priced(settings: Settings) -> N
     assert response.content == events
     assert (grant.usage.input_tokens, grant.usage.output_tokens) == (1000, 200)
     assert grant.usage.cache_read_tokens == 10_000
-    # Sonnet 5.5: 1,000 x $2 + 200 x $10 + 10,000 x $0.10, a million each.
+    # Sonnet 5.6: 1,000 x $2 + 200 x $10 + 10,000 x $0.10, a million each.
     assert abs(grant.usage.usd - 0.005) < 1e-9
 
 
@@ -72,7 +72,7 @@ def test_once_the_budget_is_spent_claude_isnt_called_again(settings: Settings) -
     grant = gateway.open(
         "task-1",
         "thread-1",
-        ModelChoice(provider="anthropic", name="claude-sonnet-5-5"),
+        ModelChoice(provider="anthropic", name="claude-sonnet-5-6"),
         budget_usd=0.05,
     )
     with agent_client(gateway, grant) as client:
@@ -97,7 +97,7 @@ def test_a_budget_set_by_the_monthly_limit_says_so_when_it_is_spent(settings: Se
     grant = gateway.open(
         "task-1",
         "thread-1",
-        ModelChoice(provider="anthropic", name="claude-sonnet-5-5"),
+        ModelChoice(provider="anthropic", name="claude-sonnet-5-6"),
         budget_usd=0.05,
         monthly_limit_usd=10,
     )

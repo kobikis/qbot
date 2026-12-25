@@ -22,6 +22,7 @@ from qbot.db import Database
 from qbot.gateway import Gateway
 from qbot.gateway.anthropic import AnthropicUpstream
 from qbot.model import settings as model_settings
+from qbot.model.catalog import CLAUDE_MODEL_IDS
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner, through_gateway
 from support import fake_anthropic, fake_ollama
@@ -37,7 +38,7 @@ OWNER_KEY = "sk-ant-api03-the-owners-key"
 
 @pytest.fixture
 def anthropic_fake() -> FakeAnthropic:
-    # 12,000 tokens in and 500 out on Sonnet 5.5 ($2 and $10 a million): $0.029 a call.
+    # 12,000 tokens in and 500 out on Sonnet 5.6 ($2 and $10 a million): $0.029 a call.
     return FakeAnthropic(OWNER_KEY, usage={"input_tokens": 12_000, "output_tokens": 500})
 
 
@@ -129,11 +130,11 @@ def test_a_harder_request_runs_on_the_model_for_harder_requests(
     view = _run(owner_on_fakes, "Plan a two-week trip to Japan, day by day")
 
     assert view["status"] == "done", view["failure"]
-    assert view["model"] == "Sonnet 5.5"
-    assert [body["model"] for body in anthropic_fake.bodies] == ["claude-sonnet-5-5"] * 2
-    # It thinks as much as the model does by default.
-    assert [_effort(body) for body in anthropic_fake.bodies] == [None] * 2
-    # Two calls on Sonnet 5.5, each 12,000 in and 500 out: 2 x $0.029, and the question.
+    assert view["model"] == "Sonnet 5.6"
+    assert [body["model"] for body in anthropic_fake.bodies] == ["claude-sonnet-5-6"] * 2
+    # At full effort: Sonnet 5.6's own default is medium.
+    assert [_effort(body) for body in anthropic_fake.bodies] == ["high"] * 2
+    # Two calls on Sonnet 5.6, each 12,000 in and 500 out: 2 x $0.029, and the question.
     assert view["cost"]["usd"] == pytest.approx(0.058 + QUESTION_USD, abs=1e-6)
 
 
@@ -145,7 +146,7 @@ def test_when_the_question_fails_the_request_runs_on_the_model_for_harder_reques
     view = _run(owner_on_fakes)
 
     assert view["status"] == "done", view["failure"]
-    assert view["model"] == "Sonnet 5.5"
+    assert view["model"] == "Sonnet 5.6"
     assert len(anthropic_fake.classifications) == 1
     assert view["cost"]["usd"] == pytest.approx(0.058)
 
@@ -158,7 +159,7 @@ def test_each_model_setting_takes_effect_on_the_next_task(
         "/api/model",
         json={
             "provider": "anthropic",
-            "routineModel": "claude-sonnet-5-5",
+            "routineModel": "claude-sonnet-5-6",
             "harderModel": "claude-opus-5-5",
         },
     )
@@ -167,25 +168,30 @@ def test_each_model_setting_takes_effect_on_the_next_task(
     anthropic_fake.verdict = "harder"
     harder = _run(owner_on_fakes)
 
-    assert (routine["model"], harder["model"]) == ("Sonnet 5.5", "Opus 5.5")
+    assert (routine["model"], harder["model"]) == ("Sonnet 5.6", "Opus 5.5")
     # The question goes to the routine model, whichever it is.
     assert [q["model"] for q in anthropic_fake.classifications] == [
         "claude-haiku-5-5",
-        "claude-sonnet-5-5",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-6",
     ]
 
 
 @pytest.mark.parametrize(
-    ("text", "model", "label"),
+    ("text", "model", "label", "effort"),
     [
-        ("opus: what's 2 + 2?", "claude-opus-5-5", "Opus 5.5"),
-        ("Haiku:what's 2 + 2?", "claude-haiku-5-5", "Haiku 5.5"),
-        ("SONNET: what's 2 + 2?", "claude-sonnet-5-5", "Sonnet 5.5"),
+        ("opus: what's 2 + 2?", "claude-opus-5-5", "Opus 5.5", None),
+        ("Haiku:what's 2 + 2?", "claude-haiku-5-5", "Haiku 5.5", None),
+        ("SONNET: what's 2 + 2?", "claude-sonnet-5-6", "Sonnet 5.6", "high"),
     ],
 )
 def test_a_message_naming_a_model_runs_on_it_without_the_question_or_the_prefix(
-    owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic, text: str, model: str, label: str
+    owner_on_fakes: TestClient,
+    anthropic_fake: FakeAnthropic,
+    text: str,
+    model: str,
+    label: str,
+    effort: str | None,
 ) -> None:
     view = _run(owner_on_fakes, text)
 
@@ -194,7 +200,7 @@ def test_a_message_naming_a_model_runs_on_it_without_the_question_or_the_prefix(
     assert view["text"] == "what's 2 + 2?"
     assert anthropic_fake.classifications == []
     assert {body["model"] for body in anthropic_fake.bodies} == {model}
-    assert {_effort(body) for body in anthropic_fake.bodies} == {None}
+    assert {_effort(body) for body in anthropic_fake.bodies} == {effort}
     assert _text(anthropic_fake.bodies[0]["messages"][0]["content"]) == "what's 2 + 2?"
 
 
@@ -205,14 +211,14 @@ def test_with_one_model_for_both_the_question_isnt_asked(
         "/api/model",
         json={
             "provider": "anthropic",
-            "routineModel": "claude-sonnet-5-5",
-            "harderModel": "claude-sonnet-5-5",
+            "routineModel": "claude-sonnet-5-6",
+            "harderModel": "claude-sonnet-5-6",
         },
     )
 
     view = _run(owner_on_fakes)
 
-    assert view["model"] == "Sonnet 5.5"
+    assert view["model"] == "Sonnet 5.6"
     assert anthropic_fake.classifications == []
     assert {_effort(body) for body in anthropic_fake.bodies} == {"medium"}
 
@@ -267,7 +273,7 @@ def test_the_picker_offers_only_claudes_models(owner_on_fakes: TestClient) -> No
 
     assert refused.status_code == 400
     assert refused.json()["detail"] == (
-        "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-5 or claude-opus-5-5."
+        "qbot's Claude model is claude-haiku-5-5, claude-sonnet-5-6 or claude-opus-5-5."
     )
 
 
@@ -540,6 +546,26 @@ def test_a_local_model_summarises_before_it_outgrows_its_context() -> None:
     assert compute_summarization_defaults(model)["trigger"] == ("fraction", 0.85)
 
 
+@pytest.mark.parametrize("name", CLAUDE_MODEL_IDS)
+def test_a_claude_model_summarises_at_its_own_context_size(name: str) -> None:
+    """A model the pinned langchain-anthropic doesn't know needs its profile from qbot
+    (`qbot.agent.model.NEWER_CLAUDE_PROFILES`), or deepagents falls back to a far smaller one."""
+    model = gateway_model(
+        TaskRequest(
+            task_id="t",
+            thread_id="t",
+            text="Hi",
+            system_prompt="You are qbot.",
+            model=ModelChoice(provider="anthropic", name=name),
+            key="task-key",
+        )
+    )
+
+    assert model.profile is not None
+    assert model.profile.get("max_input_tokens") == 1_000_000
+    assert compute_summarization_defaults(model)["trigger"] == ("fraction", 0.85)
+
+
 def test_a_resumed_task_runs_on_the_model_it_started_on(
     settings: Settings, authenticator: SoftAuthenticator
 ) -> None:
@@ -574,7 +600,7 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
     first, resumed, next_task = agents[0].requests
     assert resumed.resume
     # No API key saved: the routing question fails, so each runs on the harder model.
-    assert first.model.name == resumed.model.name == "claude-sonnet-5-5"
-    assert view["model"] == "Sonnet 5.5"
+    assert first.model.name == resumed.model.name == "claude-sonnet-5-6"
+    assert view["model"] == "Sonnet 5.6"
     assert next_task.model.name == "claude-opus-5-5"
     assert later["model"] == "Opus 5.5"

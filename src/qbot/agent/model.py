@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 from langchain_anthropic import ChatAnthropic
-from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models import BaseChatModel, ModelProfile
 from langchain_ollama import ChatOllama
 
 from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_URL, OLLAMA_PATH, TaskRequest
@@ -22,6 +22,39 @@ from qbot.agent.protocol import ANTHROPIC_PATH, GATEWAY_URL, OLLAMA_PATH, TaskRe
 MAX_TOKENS = 8192
 # When the app sent no context size for a local model.
 DEFAULT_OLLAMA_CONTEXT = 8192
+# What Claude models newer than the pinned langchain-anthropic can do. Without a profile,
+# deepagents would summarise a Conversation long before it fills the model's context. Remove one
+# when the pin knows the model.
+NEWER_CLAUDE_PROFILES: dict[str, ModelProfile] = {
+    "claude-sonnet-5-6": {
+        "name": "Claude Sonnet 5.6",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 128_000,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": False,
+        "pdf_inputs": True,
+        "video_inputs": False,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "attachment": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "pdf_tool_message": True,
+        "image_tool_message": True,
+        "tool_call_streaming": True,
+        "tool_choice": False,
+        "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
+        "reasoning_effort_default": "medium",
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
+    }
+}
 
 
 def ollama_limits(context_tokens: int | None) -> tuple[int, int, int]:
@@ -67,4 +100,5 @@ def gateway_model(
         timeout=None,
         stop=None,
         http_async_client=anthropic_client,
+        profile=NEWER_CLAUDE_PROFILES.get(request.model.name),
     )
