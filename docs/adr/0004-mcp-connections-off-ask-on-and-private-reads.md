@@ -72,7 +72,7 @@ any other. There is no MCP client on the agent's side (no LangChain MCP adapter)
   the pinned one is not called, the model is told so, and the card shows it changed until the
   Owner reviews it. A changed action that was On goes back to Ask on review.
 - **Ask calls** are Proposals (ADR-0003 amendment) of the kind "MCP call" (mail is shown as mail:
-  the last amendment below), showing the connection,
+  the amendment on approving in Slack), showing the connection,
   its host, the tool and the arguments exactly as they will be sent. An approval is bound to the
   connection and to the definition the Owner reviewed, so it doesn't carry to a connection added
   again under the same name, or to a tool the server changed since.
@@ -215,3 +215,30 @@ worth less than being asked rarely and clearly.
 - **A Reply** (amendment qbot#58) has no JSON to fall back on: one with an invisible character in
   its To, subject or body is refused, and the agent told to write it again. The Owner's own edit is
   sent as they left it.
+
+## Amendment (qbot#98): a sign-in asks for no more than the Owner chose
+
+Off, Ask and On limit what qbot does, but Connect asked for every scope in the server's
+`scopes_supported`, so the refresh token could do far more: Gmail's could delete all mail. The
+Owner now chooses before going to the consent page, with the exact scopes shown: **read-only** or
+**full access** (`qbot.mcp.scopes`). A new connection starts out at read-only.
+
+- **Which scopes only read.** Neither OAuth nor MCP says, and servers name them their own way. A
+  scope is read-only only when its name says so plainly (`read` or `readonly` first or last, and
+  nothing that changes things) or it is in a short list checked against its vendor's docs. Everything else
+  counts as more: guessing wrong that way costs a sign-in, the other way hands over more than the
+  Owner chose. Where nothing reads only, or there is nothing more than reading, there is no choice
+  and Connect asks for everything as before (Notion offers one scope, `default`).
+- **A read-only sign-in turns off what needs more.** A tool that both the server and the Owner call
+  an action is Off, whatever its switch said; the Owner's switch is back once they sign in with full
+  access. Turning one on asks for that sign-in. A tool the Owner relabelled a read stays usable,
+  since many servers mark none, and the server has the last word: when it says a call needs a
+  scope the sign-in lacks, the card asks for a new sign-in.
+- **What was granted is shown**, as the server said it, not as qbot asked. The two can differ: the
+  Owner may untick some at the consent page (a full sign-in cut down to reads counts as
+  read-only), and Slack adds each sign-in's scopes to the earlier
+  ones. If a server grants more than a read-only choice, the card says so, and those tools stay Off.
+- **Dynamic registration** still names every scope, as the most this client may ever ask for;
+  the token holds only what the Owner's sign-in asked.
+- **Earlier sign-ins** keep working as they did. The card says their access isn't known until the
+  Owner signs in again.

@@ -109,7 +109,7 @@ Whoever runs the server an app's tools talk to, such as Google for both Gmail an
 _Avoid_: Provider, vendor, host
 
 **Connection**:
-An app the Owner lets qbot use through its MCP server, added in Settings → Connections with its own sign-in. Removing one forgets its sign-in.
+An app the Owner lets qbot use through its MCP server, added in Settings → Connections with its own sign-in. Where the app offers it, the Owner may sign qbot in read-only: the tools that change things stay Off until they sign in with more. Removing one forgets its sign-in.
 _Avoid_: Integration, plugin, hub
 
 **Off / Ask / On**:

@@ -115,6 +115,13 @@ def _content_text(content: list[Any]) -> str:
     return "\n\n".join(parts)
 
 
+# The server says the sign-in is good but doesn't cover this call (RFC 6750, section 3.1).
+NEEDS_MORE_ACCESS = (
+    "The MCP server says this needs more access than qbot's sign-in gives. To allow it, sign in "
+    "again with full access in Settings → Connections, or give qbot a token that may do it."
+)
+
+
 class Session:
     def __init__(self, http: httpx.AsyncClient, url: str, headers: Mapping[str, str]) -> None:
         self._http = http
@@ -401,6 +408,8 @@ def _check_status(
     status: int, challenge: str = "", reason: str = "", code: int | None = None
 ) -> None:
     said = f" It said: {reason}" if reason else ""
+    if status == 403 and "insufficient_scope" in challenge.lower():
+        raise McpFailure("server-refused", NEEDS_MORE_ACCESS + said, said=reason)
     if status in (401, 403):
         raise McpFailure(
             "server-refused",

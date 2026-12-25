@@ -14,6 +14,8 @@ segment under `/fake-mcp/` when a browser comes to its consent page in e2e):
   `POST /register` (dynamic registration, unless `registration=False`), `GET /authorize` (consents
   at once: a redirect back with a code, or `error=access_denied` when `deny`), `POST /token`
   (the code with its PKCE verifier, or a refresh token; `rotate` hands out a new refresh token).
+  It offers `scopes` (or a host's own in `host_scopes`), grants what was asked (or `grants`) and
+  says so unless `says_scope=False`; a tool in `needs` is refused to a token without its scope.
 """
 
 import base64
@@ -121,6 +123,17 @@ class FakeMcp:
     registration: bool = True
     deny: bool = False
     rotate: bool = False
+    scopes: list[str] = field(default_factory=lambda: ["tasks"])
+    host_scopes: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    # The scopes granted whatever was asked, as the Owner unticking some, or a server that adds
+    # to what it granted before; None: what was asked.
+    grants: list[str] | None = None
+    says_scope: bool = True
+    # The scope a tool's call needs, by tool.
+    needs: dict[str, str] = field(default_factory=dict[str, str])
+    # What each sign-in asked for, and what each token may do.
+    asked_scopes: list[list[str]] = field(default_factory=list[list[str]])
+    scope_of: dict[str, str] = field(default_factory=dict[str, str])
     calls: list[Call] = field(default_factory=list[Call])
     # Tools a person must confirm (MCP 2026-07-28 form elicitation, as Gmail does): the message
     # asked, by tool. `asked` holds what each open question is about, by its request state.
@@ -214,6 +227,10 @@ class FakeMcp:
                 stopped = self._confirmed(request, message["id"], params)
                 if stopped is not None:
                     return stopped
+            _, _, access = request.headers.get("authorization", "").partition(" ")
+            if name in self.needs and self.needs[name] not in self.scope_of[access].split():
+                challenge = f'Bearer error="insufficient_scope", scope="{self.needs[name]}"'
+                return Response(status_code=403, headers={"www-authenticate": challenge})
             self.calls.append(Call(request.headers.get("host", ""), name, arguments))
             if self.http_error is not None:
                 status, kind, words = self.http_error
@@ -299,6 +316,9 @@ class FakeMcp:
     def _base(self, request: Request) -> str:
         return f"https://{request.headers.get('host', '')}"
 
+    def _offered(self, request: Request) -> list[str]:
+        return self.host_scopes.get(request.headers.get("host", ""), self.scopes)
+
     async def _resource(self, request: Request) -> Response:
         if self.auth != "oauth":
             return Response(status_code=404)
@@ -307,7 +327,7 @@ class FakeMcp:
             {
                 "resource": f"{base}/mcp",
                 "authorization_servers": [base],
-                "scopes_supported": ["tasks"],
+                "scopes_supported": self._offered(request),
             }
         )
 
@@ -318,7 +338,7 @@ class FakeMcp:
             "authorization_endpoint": f"{base}/authorize",
             "token_endpoint": f"{base}/token",
             "code_challenge_methods_supported": ["S256"],
-            "scopes_supported": ["tasks", "offline_access"],
+            "scopes_supported": [*self._offered(request), "offline_access"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
         }
         if self.registration:
@@ -338,25 +358,32 @@ class FakeMcp:
             back = {"error": "access_denied", "state": query["state"]}
             return RedirectResponse(f"{redirect}?{urlencode(back)}", status_code=302)
         code = "code-" + secrets.token_hex(8)
+        asked = query.get("scope", "").split()
+        self.asked_scopes.append(asked)
         self.codes[code] = {
             "client_id": query["client_id"],
             "challenge": query["code_challenge"],
             "redirect_uri": redirect,
             "resource": query["resource"],
+            "scope": " ".join(asked if self.grants is None else self.grants),
         }
         back = {"code": code, "state": query["state"], "iss": self._base(request)}
         return RedirectResponse(f"{redirect}?{urlencode(back)}", status_code=302)
 
-    def _tokens(self, refresh: str | None = None) -> dict[str, Any]:
+    def _tokens(self, scope: str, refresh: str | None = None) -> dict[str, Any]:
         access = "access-" + secrets.token_hex(8)
         self.access_tokens.add(access)
+        self.scope_of[access] = scope
         answer: dict[str, Any] = {
             "access_token": access,
             "token_type": "Bearer",
             "expires_in": 3600,
         }
+        if self.says_scope:
+            answer["scope"] = scope
         if refresh is not None:
             answer["refresh_token"] = refresh
+            self.scope_of[refresh] = scope
         return answer
 
     async def _token(self, request: Request) -> Response:
@@ -378,7 +405,7 @@ class FakeMcp:
                 return JSONResponse({"error": "invalid_grant"}, status_code=400)
             refresh = "refresh-" + secrets.token_hex(8)
             self.refresh_tokens.add(refresh)
-            return JSONResponse(self._tokens(refresh))
+            return JSONResponse(self._tokens(issued["scope"], refresh))
         if form.get("grant_type") == "refresh_token":
             given = form.get("refresh_token", "")
             if given not in self.refresh_tokens:
@@ -388,6 +415,6 @@ class FakeMcp:
                 self.refresh_tokens.discard(given)
                 rotated = "refresh-" + secrets.token_hex(8)
                 self.refresh_tokens.add(rotated)
-                return JSONResponse(self._tokens(rotated))
-            return JSONResponse(self._tokens())
+                return JSONResponse(self._tokens(self.scope_of[given], rotated))
+            return JSONResponse(self._tokens(self.scope_of[given]))
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
