@@ -2,7 +2,7 @@
 it goes to, the subject and the body, exactly as they will be sent.
 
 Only for Gmail's own `send_message`, `reply` and `create_draft`, and only when every argument is
-one shown here: anything else (an attachment, HTML, a sent draft, an odd character in an address)
+one shown here: anything else (an attachment, HTML, a sent draft, an invisible character)
 gives None, and the Owner sees the exact JSON instead. So nothing is ever sent that wasn't shown.
 The body comes last: whatever it says can't pass for a header.
 """
@@ -10,6 +10,7 @@ The body comes last: whatever it says can't pass for a header.
 from typing import Any, cast
 
 from qbot.mcp.definitions import one_line
+from qbot.mcp.visible import hides
 
 GMAIL_HOST = "gmailmcp.googleapis.com"
 
@@ -39,7 +40,9 @@ def approve_word(tool: str) -> str:
 
 def _line(value: Any) -> str | None:
     """A value that shows as one honest line: no line break, and nothing invisible."""
-    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+    if not isinstance(value, str) or not value.strip():
+        return None
+    if not value.isprintable() or hides(value):
         return None
     return value
 
@@ -54,7 +57,7 @@ def as_mail(
     if not arguments.keys() <= {"to", "cc", "bcc", "subject", "body", answers}:
         return None
     body = arguments.get("body")
-    if not isinstance(body, str) or not body.strip() or "\x00" in body:
+    if not isinstance(body, str) or not body.strip() or hides(body):
         return None
     lines: list[str] = []
     everyone: list[str] = []

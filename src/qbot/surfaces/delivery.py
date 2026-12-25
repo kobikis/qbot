@@ -100,6 +100,25 @@ class Delivery:
                         message = ""
                     await asyncio.to_thread(self._sent, item, message, self._clock())
 
+    def reached(self, task_id: str) -> bool:
+        """Whether what the Task has to show now got to the Surface: its answer once it was sent,
+        else every Proposal it waits on. A send that failed isn't tried again, so a Surface says
+        so instead."""
+        with self._database.read() as db:
+            row = db.execute(
+                "SELECT answered, answer FROM surface_tasks WHERE surface = ? AND task_id = ?",
+                (self._surface, task_id),
+            ).fetchone()
+            if row is None or row["answered"]:
+                return row is not None and row["answer"] is not None
+            lost = db.execute(
+                "SELECT 1 FROM proposals p JOIN surface_messages m ON m.ref = p.id "
+                "WHERE p.task_id = ? AND p.status = 'waiting' AND m.surface = ? "
+                "AND m.kind = 'proposal' AND m.message = ''",
+                (task_id, self._surface),
+            ).fetchone()
+        return lost is None
+
     def _watch(self, task_id: str) -> None:
         if task_id in self._watchers:
             return

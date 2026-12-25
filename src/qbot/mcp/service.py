@@ -733,10 +733,11 @@ class McpConnections:
         await self._write(allow)
         return await self.view_of(name)
 
-    async def always_allow(self, tool_name: str, binding: str) -> None:
+    async def always_allow[T](self, tool_name: str, binding: str, approve: Callable[[Any], T]) -> T:
         """ "Always allow" on a Proposal: the tool it calls (its gateway name) goes On. Only a
         read, and only as the Owner reviewed it when it was proposed (`binding`, which names the
-        server and the definition). Raises `McpRefused` otherwise; nothing changes then."""
+        server and the definition). Raises `McpRefused` otherwise. `approve` decides the Proposal
+        in the same transaction: if it can't, the tool stays as it was."""
         server_id, _, pinned = binding.partition(":")
         for connection in self.connections():
             if connection.server_id != server_id:
@@ -746,8 +747,20 @@ class McpConnections:
                     continue
                 if self._unusable_now(connection.name, tool.name, pinned) is not None:
                     continue
-                await self.set_switch(connection.name, tool.name, "on", seen=pinned)
-                return
+                definition = self._seen(tool, pinned)
+                if (problem := _unusable(connection, tool)) is not None:
+                    raise McpRefused(problem)
+
+                def allow(
+                    db: Any,
+                    name: str = connection.name,
+                    tool: str = tool.name,
+                    pin: Definition = definition,
+                ) -> T:
+                    store.set_tool(db, name, tool, switch="on", pin=pin)
+                    return approve(db)
+
+                return await self._write(allow)
         raise McpRefused(NOT_ALWAYS, 409)
 
     async def set_kind(self, name: str, tool: str, kind: Kind | None) -> ConnectionView:

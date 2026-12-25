@@ -23,14 +23,15 @@ to confirm, qbot#121) takes only one of its choices, and no message in the chat 
 doesn't count towards `MAX_PROPOSALS_PER_TASK`: the Owner already approved its call, or let it run.
 
 **Always allow** (ADR-0004 amendment): a kind with `may_always=` (a connection's read) may be
-approved so that its tool goes On (`always`). A Task under way still pauses before that tool, as it
-was told to when its run began, so `open_pause` lets such a call through as the app's own decision
-(`decided_by` 'app', shown nowhere). That is no approval of the Owner's: the gateway holds the call
-to the rules of any On tool.
+approved so that its tool goes On (`always`). Every Task under way still pauses before that tool, as
+it was told to when its run began, so `open_pause` lets such a call through as the app's own
+decision (`decided_by` 'app', shown nowhere). That is no approval of the Owner's: the gateway
+holds the call to the rules of any On tool.
 
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
-before the Owner sees it, and the model is told why when the thread resumes.
+before the Owner sees it, and the model is told why when the thread resumes; a call to a tool that
+needs no approval goes on to the gateway, which decides as for any call.
 """
 
 import importlib
@@ -323,7 +324,6 @@ def open_pause(
         add_answer_line=lambda _: None,
         state=state if state is not None else State(),
     )
-    asked_before = paused_tools(db, task_id)
     now = timestamp(clock())
     pause_id = uuid.uuid4().hex
     waiting = 0
@@ -351,8 +351,9 @@ def open_pause(
                 "refusal": None,
             }
             tool = tools.get(action.tool)
-            if tool is not None and tool.proposal is None and tool.name in asked_before:
-                # On since this run began: the call goes through, held to an On tool's rules.
+            if tool is not None and tool.proposal is None:
+                # On since this run began (allowed here, or in another Task): the call goes
+                # through, held to an On tool's rules.
                 row |= {"status": "approved", "decided_at": now, "decided_by": "app"}
                 _insert(db, row, task_id, thread_id, pause_id, interrupt.id, position, now)
                 continue

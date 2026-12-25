@@ -199,13 +199,15 @@ worth less than being asked rarely and clearly.
   those still go On only in Settings, with its confirmation. It is refused, and the Proposal goes
   on waiting, unless the connection is the same, the server's definition is still the one the
   Owner reviewed, and it is still a read. Slack asks once more before it takes the tap. The switch
-  is the Owner's alone: the agent can't ask for it or see the button.
-- **The Task under way.** A run can be paused on several calls to a tool that has just gone On.
-  Each keeps the Owner's own decision: one they rejected doesn't run. A later call in that Task
+  is the Owner's alone: the agent can't ask for it or see the button. The switch and the approval
+  are one write: both happen, or neither.
+- **Tasks under way**, that one or another, still pause before a tool that has just gone On, and
+  a run can be paused on several calls to it.
+  Each keeps the Owner's own decision: one they rejected doesn't run. A later call
   goes through as an On tool's does, so it closes after a private read; the call the Owner saw and
   approved still runs, as every approved Ask call does.
 - **Mail is shown as mail**: To, Cc, Bcc, Subject, what it answers, the connection, and the body
   last, with Send (or Save draft) and Reject. Only Gmail's own server's `send_message`, `reply`
   and `create_draft`, and only when every argument is one of those: an attachment, an HTML body,
-  an argument qbot doesn't know, a line break in an address or an invisible character, and the
-  exact JSON shows instead. So nothing that would be sent is ever left out of what is approved.
+  an argument qbot doesn't know, a line break in an address or an invisible character anywhere,
+  and the exact JSON shows instead, which writes such a character out as `\uXXXX`. So nothing that would be sent is ever left out of what is approved.

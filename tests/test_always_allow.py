@@ -2,15 +2,18 @@
 approved so that its tool goes On, with the Task under way held to the same rules. Driven through
 `create_app()` with a fake MCP server, a fake Slack and scripted models."""
 
+import threading
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models import BaseChatModel
+from langchain_core.outputs import ChatResult
 
 from qbot.agent.protocol import TaskRequest
+from qbot.inbox import store
 from qbot.mcp.service import McpNetwork
 from qbot.settings import Settings
 from qbot.slack.render import PROPOSAL_ALWAYS
@@ -20,7 +23,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.confirming_model import ConfirmingChatModel
 from support.fake_mcp import FakeMcp, tool
 from support.fake_slack import Sent, click, dm
-from support.proposing_model import proposing, searching
+from support.proposing_model import ProposingChatModel, proposing, searching
 from test_slack import SlackApp, click_value
 
 TOKEN = "fake-header-token"  # noqa: S105 - the fake MCP server's
@@ -171,6 +174,58 @@ def test_a_second_tap_changes_nothing(make: Make) -> None:
 
     app.message("Couldn't do that: That Proposal was already rejected.")
     assert (app.switch_of(), app.looked()) == ("ask", [])
+
+
+def test_both_happen_or_neither(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rejected on the web in the moment between the tap and the write."""
+    app = make(proposing(look("rent"), before=[searching(READ)]))
+    app.send(dm("look up rent", "5.0"))
+    [proposal] = app.waiting()
+
+    def too_late(*_: Any, **__: Any) -> Any:
+        raise store.AlreadyDecided("rejected")
+
+    monkeypatch.setattr(store, "decide", too_late)
+    app.press(click(proposal, "Always allow"))
+
+    app.message("Couldn't do that: That Proposal was already rejected.")
+    assert (app.switch_of(), app.looked()) == ("ask", [])
+
+
+def test_another_task_under_way_isnt_asked_either(make: Make) -> None:
+    """Both Tasks began while the tool was at Ask; the second first calls it after it went On."""
+    began, held = threading.Event(), threading.Event()
+
+    class Held(ProposingChatModel):
+        @override
+        def _generate(self, *args: Any, **kwargs: Any) -> ChatResult:
+            began.set()
+            assert held.wait(10)
+            return super()._generate(*args, **kwargs)
+
+    def model(request: TaskRequest) -> BaseChatModel:
+        kind = Held if request.text == "second" else ProposingChatModel
+        return kind(calls=[look(request.text)], before=[searching(READ)])
+
+    app = make(model)
+    app.send(dm("second", "6.0"))
+    assert began.wait(10)
+    app.send(dm("first", "5.0"))
+    [proposal] = app.waiting()
+    app.press(click(proposal, "Always allow"))
+    app.until(lambda: app.looked() == ["first"], "the first look")
+    held.set()
+
+    app.until(lambda: app.looked() == ["first", "second"], "the second look")
+    assert not any(m.buttons() for m in app.slack.messages)
+
+
+def test_a_proposal_slack_wont_take_is_said_to_be_in_the_inbox(make: Make) -> None:
+    app = make(proposing(look("rent"), before=[searching(READ)]))
+    app.slack.refuse_words = "Waiting for your approval: "
+    app.send(dm("look up rent", "5.0"))
+    said = app.message("Waiting for your approval in qbot's Inbox: Slack didn't take its message")
+    assert said.thread_ts == "5.0"
 
 
 def test_a_call_rejected_beside_it_still_doesnt_run(make: Make) -> None:

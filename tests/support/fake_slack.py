@@ -78,6 +78,8 @@ class FakeSlack:
         self._ts = itertools.count(1)
         self.refuse: str | None = None
         self.refused: list[str] = []
+        # Words no message may hold: one that does is refused, the rest go through.
+        self.refuse_words: str | None = None
         self.refuse_tables = False
         # Messages the bot deleted, and Slack's error for deleting one.
         self.deleted: list[Sent] = []
@@ -142,6 +144,9 @@ class FakeSlack:
         if self.refuse is not None:
             self.refused.append(message.text)
             raise SlackApiError(self.refuse)
+        if self.refuse_words is not None and self.refuse_words in message.text:
+            self.refused.append(message.text)
+            raise SlackApiError("invalid_blocks")
         if self.refuse_tables and any(b["type"] == "table" for b in message.blocks or []):
             raise SlackApiError("invalid_blocks")
         channel = f"D{message.channel}" if message.channel.startswith("U") else message.channel

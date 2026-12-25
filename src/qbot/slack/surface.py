@@ -518,14 +518,17 @@ class SlackSurface:
         posted = None
         if status is None:
             posted = await self._post(where, render.words(view.notice or WORKING))
-        follower = asyncio.create_task(self._progress(view.id, posted, status))
+        follower = asyncio.create_task(self._progress(view.id, where, posted, status))
         self._followers.add(follower)
         follower.add_done_callback(self._followers.discard)
 
-    async def _progress(self, task_id: str, posted: Posted | None, status: _Status | None) -> None:
+    async def _progress(
+        self, task_id: str, where: Where, posted: Posted | None, status: _Status | None
+    ) -> None:
         """Says how the Task is getting on (at most every 10 seconds), and sends what is due
         (Proposals it waits on, then its answer). The progress message goes once the answer is
-        there; if that couldn't be posted, it stays and says how the Task ended."""
+        there. What Slack wouldn't take (the answer, or a Proposal) is said to be in qbot's own
+        chat or Inbox, so the thread never just goes quiet."""
         edited_at: datetime | None = None
         last: TaskView | None = None
         try:
@@ -537,6 +540,9 @@ class SlackSurface:
                     if status is not None:
                         await status.clear()
                     await self.deliver()
+                    lost = not self.delivery.reached(task_id)
+                else:
+                    lost = False
                 last = view
                 if view.status in ("done", "failed"):
                     break
@@ -545,18 +551,24 @@ class SlackSurface:
                     edited_at = datetime.fromisoformat(view.startedAt)
                 if turned or now - edited_at >= STATUS_EDIT_EVERY:
                     edited_at = now
-                    if posted is not None:
-                        await self._edit(posted, status_line(view, now))
+                    line = status_line(view, now)
+                    if lost:
+                        posted = await self._say(where, posted, f"{line} {IN_INBOX}")
+                    elif posted is not None:
+                        await self._edit(posted, line)
                     if status is not None and view.status != "waiting":
                         await status.show(working_on(view))
             if status is not None:
                 await status.clear()
             await self.deliver()
             final = self._tasks.get(task_id)
-            if posted is None or final is None or final.status not in ("done", "failed"):
+            if final is None or final.status not in ("done", "failed"):
                 return
-            if not (self._answered(task_id) and await self._delete(posted)):
-                await self._edit(posted, status_line(final, self._clock()))
+            line = status_line(final, self._clock())
+            if not self.delivery.reached(task_id):
+                await self._say(where, posted, f"{line}. {IN_CHAT}")
+            elif posted is not None and not await self._delete(posted):
+                await self._edit(posted, line)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -565,14 +577,12 @@ class SlackSurface:
             if status is not None:
                 status.stop()
 
-    def _answered(self, task_id: str) -> bool:
-        """Whether the Task's answer was posted (`qbot.surfaces.delivery` keeps which message)."""
-        with self._database.read() as db:
-            row = db.execute(
-                "SELECT answer FROM surface_tasks WHERE surface = 'slack' AND task_id = ?",
-                (task_id,),
-            ).fetchone()
-        return row is not None and row["answer"] is not None
+    async def _say(self, where: Where, posted: Posted | None, line: str) -> Posted | None:
+        """Says `line` in the progress message, or in one of its own when there's none."""
+        if posted is None:
+            return await self._post(where, render.words(line))
+        await self._edit(posted, line)
+        return posted
 
     async def _delete(self, posted: Posted) -> bool:
         try:
@@ -812,6 +822,10 @@ class SlackSurface:
             SlackMessage(channel=clicked.channel, ts=clicked.ts, text=text, blocks=blocks)
         )
 
+
+# After a status line, when Slack wouldn't take a Proposal's message, or the answer.
+IN_INBOX = "in qbot's Inbox: Slack didn't take its message here."
+IN_CHAT = "Slack didn't take the answer: it's in qbot's own chat."
 
 # Slack drops a status after 2 minutes: it is said again well before.
 STATUS_AGAIN_SECONDS = 60.0

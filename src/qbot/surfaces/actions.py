@@ -8,10 +8,10 @@ does.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
@@ -46,7 +46,6 @@ async def decide_proposal(
     approve: bool,
     choice: Choice = "approve",
     answer: int | None = None,
-    always: bool = False,
 ) -> ProposalView:
     """Approve (with the kind's `approve` or `second` button) or Reject. A chat can't edit a
     Proposal's text (that's the web Inbox's), so it runs as the agent wrote it. `answer` answers a
@@ -62,7 +61,6 @@ async def decide_proposal(
                 now=timestamp(clock()),
                 choice=choice,
                 text=text,
-                always=always,
             )
 
     try:
@@ -79,26 +77,34 @@ async def decide_proposal(
 class Switches(Protocol):
     """What "Always allow" needs of `qbot.mcp.service.McpConnections` (`app.state.mcp`)."""
 
-    async def always_allow(self, tool_name: str, binding: str) -> None: ...
+    async def always_allow[T](
+        self, tool_name: str, binding: str, approve: Callable[[Any], T]
+    ) -> T: ...
 
 
 async def always_allow(
     database: Database, tasks: TaskService, clock: Clock, mcp: Switches, proposal_id: str
 ) -> ProposalView:
-    """Approves a call to a connection's read, and sets that tool On from now on. The switch goes
-    first: if it can't, nothing is decided and the Proposal still waits."""
+    """Approves a call to a connection's read, and sets that tool On from now on: both, or
+    neither."""
 
     def call() -> tuple[str, str]:
         with database.connect() as db:
             return inbox.always_call(db, proposal_id)
 
+    def approve(db: Any) -> ProposalView:
+        return inbox.decide(db, proposal_id, approve=True, now=timestamp(clock()), always=True)
+
     try:
-        await mcp.always_allow(*await asyncio.to_thread(call))
+        tool, binding = await asyncio.to_thread(call)
+        view = await mcp.always_allow(tool, binding, approve)
     except LookupError:
         raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
     except (inbox.AlreadyDecided, inbox.DecisionRefused, McpRefused) as refused:
         raise ActionRefused(str(refused)) from None
-    return await decide_proposal(database, tasks, clock, proposal_id, approve=True, always=True)
+    if view.taskId is not None:
+        await tasks.after_decision(view.taskId)
+    return view
 
 
 @dataclass(frozen=True)

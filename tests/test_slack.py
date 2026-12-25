@@ -194,6 +194,20 @@ class TestTasks:
         slack_app.message("Answer to second")
         slack_app.until(lambda: slack_app.slack.statuses[-1] == (thread, ""), "it to be cleared")
 
+    @pytest.mark.parametrize("in_thread", [True, False])
+    def test_an_answer_slack_wont_take_is_said_to_be_in_qbots_chat(
+        self, slack_app: SlackApp, in_thread: bool
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("first", "5.0"))
+        slack_app.message("Answer to first")
+        slack_app.slack.refuse_words = "Answer to second"
+        slack_app.send(dm("second", "6.0", thread_ts="5.0" if in_thread else None))
+        said = slack_app.message(
+            "Done in 0s. Slack didn't take the answer: it's in qbot's own chat."
+        )
+        assert said.thread_ts == ("5.0" if in_thread else "6.0")
+
     def test_a_status_slack_refuses_is_said_in_a_message(
         self, slack_app: SlackApp, models: TalkingModels
     ) -> None:

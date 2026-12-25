@@ -10,7 +10,6 @@ with it, the run pauses (`interrupt_on`), and the Owner sees the server's own wo
 - **Each question is put to the Owner once**, and their answer is sent once.
 """
 
-import json
 from typing import Annotated, Protocol, cast
 
 from pydantic import Field
@@ -28,6 +27,7 @@ from qbot.gateway.tools import (
 )
 from qbot.mcp import confirmations, mail
 from qbot.mcp.confirming import LABEL_LIMIT
+from qbot.mcp.visible import exact_json
 
 TOOL = "confirm_action"
 DESCRIPTION = (
@@ -82,7 +82,7 @@ def _describe(ctx: ToolContext, args: ConfirmAction) -> ProposalText:
         asked.tool,
         asked.arguments,
     )
-    shown = json.dumps(asked.arguments, indent=2, ensure_ascii=False) if call is None else call[1]
+    shown = exact_json(asked.arguments) if call is None else call[1]
     return ProposalText(
         title=f"{asked.connection} asks you to confirm {asked.tool}",
         detail=(

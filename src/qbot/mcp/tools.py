@@ -26,7 +26,6 @@ The server's description reaches the model marked as the server's words, and its
 external content.
 """
 
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, cast
 
@@ -44,6 +43,7 @@ from qbot.gateway.tools import (
 )
 from qbot.mcp import mail
 from qbot.mcp.definitions import Definition, canonical, model_name, one_line
+from qbot.mcp.visible import exact_json
 
 # The longest an Ask call's arguments may be, as JSON: shown whole in the Inbox, never cut.
 ASK_ARGUMENTS_LIMIT = 3000
@@ -174,8 +174,7 @@ def _describe_for(connection: str, host: str, tool: str, usable: Callable[[], st
             title=f"Call {tool} on {connection}",
             detail=(
                 f"Connection: {connection} ({host})\nTool: {tool}\n"
-                "Arguments, exactly as they will be sent:\n"
-                + json.dumps(args.arguments, indent=2, ensure_ascii=False)
+                "Arguments, exactly as they will be sent:\n" + exact_json(args.arguments)
             ),
         )
 
