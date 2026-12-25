@@ -258,7 +258,8 @@ class ProposalKind[I: ToolInput]:
     the Inbox's Approve button's word for it ("Remember"). `second` is a second approve button's
     word ("Save as draft"), and `editable` the field the Owner may edit first (see the module's
     docstring). `answer_max` makes it a Question: the most characters the Owner's answer may be.
-    `choices_only`: it is one of `describe`'s choices, and nothing else."""
+    `choices_only`: it is one of `describe`'s choices, and nothing else. `may_always`: a Surface
+    may offer "Always allow" too, which sets the tool On (a connection's read only, ADR-0004)."""
 
     id: str
     label: str
@@ -268,6 +269,7 @@ class ProposalKind[I: ToolInput]:
     editable: Editable | None = None
     answer_max: int | None = None
     choices_only: bool = False
+    may_always: bool = False
 
 
 @dataclass(frozen=True)

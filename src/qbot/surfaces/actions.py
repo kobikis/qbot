@@ -8,9 +8,10 @@ does.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Protocol
 
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
@@ -20,6 +21,7 @@ from qbot.inbox.store import ProposalView
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
 from qbot.lists.items import ListRefused, Toggle
+from qbot.mcp.service import McpRefused
 from qbot.notes.store import Note, NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import SaveAsSkill
@@ -53,7 +55,12 @@ async def decide_proposal(
         with database.connect() as db:
             text = None if answer is None else inbox.suggested(db, proposal_id, answer)
             return inbox.decide(
-                db, proposal_id, approve=approve, now=timestamp(clock()), choice=choice, text=text
+                db,
+                proposal_id,
+                approve=approve,
+                now=timestamp(clock()),
+                choice=choice,
+                text=text,
             )
 
     try:
@@ -61,6 +68,39 @@ async def decide_proposal(
     except LookupError:
         raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
     except (inbox.AlreadyDecided, inbox.DecisionRefused) as refused:
+        raise ActionRefused(str(refused)) from None
+    if view.taskId is not None:
+        await tasks.after_decision(view.taskId)
+    return view
+
+
+class Switches(Protocol):
+    """What "Always allow" needs of `qbot.mcp.service.McpConnections` (`app.state.mcp`)."""
+
+    async def always_allow[T](
+        self, tool_name: str, binding: str, approve: Callable[[Any], T]
+    ) -> T: ...
+
+
+async def always_allow(
+    database: Database, tasks: TaskService, clock: Clock, mcp: Switches, proposal_id: str
+) -> ProposalView:
+    """Approves a call to a connection's read, and sets that tool On from now on: both, or
+    neither."""
+
+    def call() -> tuple[str, str]:
+        with database.connect() as db:
+            return inbox.always_call(db, proposal_id)
+
+    def approve(db: Any) -> ProposalView:
+        return inbox.decide(db, proposal_id, approve=True, now=timestamp(clock()), always=True)
+
+    try:
+        tool, binding = await asyncio.to_thread(call)
+        view = await mcp.always_allow(tool, binding, approve)
+    except LookupError:
+        raise ActionRefused(inbox.NO_SUCH_PROPOSAL) from None
+    except (inbox.AlreadyDecided, inbox.DecisionRefused, McpRefused) as refused:
         raise ActionRefused(str(refused)) from None
     if view.taskId is not None:
         await tasks.after_decision(view.taskId)

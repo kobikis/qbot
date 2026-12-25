@@ -71,7 +71,8 @@ any other. There is no MCP client on the agent's side (no LangChain MCP adapter)
   schema, hints). Before each call the app lists the tools again; a definition that differs from
   the pinned one is not called, the model is told so, and the card shows it changed until the
   Owner reviews it. A changed action that was On goes back to Ask on review.
-- **Ask calls** are Proposals (ADR-0003 amendment) of the kind "MCP call", showing the connection,
+- **Ask calls** are Proposals (ADR-0003 amendment) of the kind "MCP call" (mail is shown as mail:
+  the last amendment below), showing the connection,
   its host, the tool and the arguments exactly as they will be sent. An approval is bound to the
   connection and to the definition the Owner reviewed, so it doesn't carry to a connection added
   again under the same name, or to a tool the server changed since.
@@ -186,3 +187,27 @@ rest of qbot's own rules stay: an Ask call is still approved in qbot first.
   10 a Task; they don't count towards its 5 Proposals.
 - **A Reply** (amendment qbot#58) comes to the same question on Send. The model hears only whether
   it was sent; Gmail's words go to the Owner.
+
+## Amendment: approving in Slack with fewer words
+
+Most of what the Owner was asked in Slack was to approve a lookup, shown as JSON, that they then
+approved within seconds. Being asked that often teaches a person to tap without reading, which is
+worth less than being asked rarely and clearly.
+
+- **"Always allow"** beside Approve on an Ask call, in Slack, puts that tool On, as its switch in
+  Settings → Connections would. Only for a tool the app lists as a read, never an action or mail:
+  those still go On only in Settings, with its confirmation. It is refused, and the Proposal goes
+  on waiting, unless the connection is the same, the server's definition is still the one the
+  Owner reviewed, and it is still a read. Slack asks once more before it takes the tap. The switch
+  is the Owner's alone: the agent can't ask for it or see the button. The switch and the approval
+  are one write: both happen, or neither.
+- **Tasks under way**, that one or another, still pause before a tool that has just gone On, and
+  a run can be paused on several calls to it.
+  Each keeps the Owner's own decision: one they rejected doesn't run. A later call
+  goes through as an On tool's does, so it closes after a private read; the call the Owner saw and
+  approved still runs, as every approved Ask call does.
+- **Mail is shown as mail**: To, Cc, Bcc, Subject, what it answers, the connection, and the body
+  last, with Send (or Save draft) and Reject. Only Gmail's own server's `send_message`, `reply`
+  and `create_draft`, and only when every argument is one of those: an attachment, an HTML body,
+  an argument qbot doesn't know, a line break in an address or an invisible character anywhere,
+  and the exact JSON shows instead, which writes such a character out as `\uXXXX`. So nothing that would be sent is ever left out of what is approved.

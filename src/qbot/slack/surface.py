@@ -9,9 +9,11 @@ software-factory's slack-surface.ts).
 - **A thread is a Conversation.** A message starts a Task, answered in its thread; a reply in
   that thread continues the Conversation. An answer posted at a DM's top level (a Schedule's run)
   starts a thread of its own: a reply under it continues that run's Conversation.
-- **Progress:** "Asked qbot. It's working on it." is posted at once and edited as the Task works,
-  at most every 10 seconds (by the app's clock), ending "Done in 2m 05s".
-- **Commands** answer with no model: `todo`/`todos` (with Done, Tomorrow and Next week),
+- **Progress:** for a new message, "Asked qbot. It's working on it." is posted at once and edited
+  as the Task works, at most every 10 seconds (by the app's clock), then deleted once the answer
+  is there. In a thread that is open already, Slack's own status says it instead ("qbot is
+  working: Searching your Notes"), or that message if Slack won't show one.
+- **Commands** answer with no model: `todo`/`todos` (a menu of Done, Tomorrow and Next week),
   `list`/`lists` (with tick buttons, and Delete/Keep), `remember`/`facts`, `schedule`/
   `schedules`, `watch`/`watches` (once #19 adds them) and `save as skill`. Asked in a channel,
   their replies go to the Owner's DM, since what qbot keeps is theirs.
@@ -23,7 +25,8 @@ software-factory's slack-surface.ts).
   mustn't change anything by itself.
 - **A Question** a Task waits on (`qbot.questions`, qbot#116) is posted in its thread: a reply
   there is the answer.
-- **Buttons:** Approve/Reject on each Proposal a Task waits on, and on Skill offers; the message
+- **Buttons:** Approve/Reject on each Proposal a Task waits on (and Always allow on a call to a
+  connection's read, ADR-0004), and on Skill offers; the message
   changes once it is decided, wherever (`qbot.surfaces.delivery`).
 """
 
@@ -81,6 +84,7 @@ from qbot.surfaces.words import (
     parse_chat_note,
     spoken_message,
     status_line,
+    working_on,
 )
 from qbot.tasks.files import SentFile, message_files
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
@@ -168,11 +172,13 @@ class SlackSurface:
         data_dir: Path,
         origin: str,
         hearing: Ears,
+        mcp: actions.Switches,
     ) -> None:
         self._database = database
         # Where the web UI is (`Settings.origin`), for Edit…'s link to a Proposal's page.
         self._origin = origin
         self._hearing = hearing
+        self._mcp = mcp
         self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
@@ -309,7 +315,7 @@ class SlackSurface:
             if files:
                 await self._post(where, render.mrkdwn(render.FILES_UNUSED))
             return
-        await self._ask(text, files, where)
+        await self._ask(text, files, where, in_thread=in_thread)
 
     async def _read(self, files: list[SlackFile]) -> list[tuple[SlackFile, bytes]]:
         read = await slack_files.download(self._slack, files)
@@ -377,7 +383,9 @@ class SlackSurface:
 
     # --- Tasks ---
 
-    async def _ask(self, text: str, files: list[dict[str, Any]], where: Where) -> None:
+    async def _ask(
+        self, text: str, files: list[dict[str, Any]], where: Where, *, in_thread: bool
+    ) -> None:
         """A Task for the Owner's message and its files; `where` is always in a thread (the
         message's own). With no files, in a thread whose Task waits on a Question, it is the
         answer instead."""
@@ -413,7 +421,7 @@ class SlackSurface:
             view = await self._tasks.start(text, sent, conversation_id=conversation, then=record)
         except UnknownConversation:
             view = await self._tasks.start(text, sent, then=record)
-        await self._follow(view, where)
+        await self._follow(view, where, in_thread=in_thread)
 
     async def _listen(self, clips: list[SlackFile], where: Where) -> list[str] | None:
         """What the Owner's recordings say, shown in the thread; None when one can't be heard,
@@ -498,16 +506,29 @@ class SlackSurface:
         async with self._database.transaction() as db:
             places.record_task(db, "slack", view.id, where.place, self._clock())
 
-    async def _follow(self, view: TaskView, where: Where) -> None:
-        """Posts the Task's progress message, and follows it in the background."""
-        posted = await self._post(where, render.words(view.notice or WORKING))
-        follower = asyncio.create_task(self._progress(view.id, posted))
+    async def _follow(self, view: TaskView, where: Where, *, in_thread: bool) -> None:
+        """Says that the Task is under way, and follows it in the background. `in_thread`: the
+        Owner asked in a thread they have open, where Slack's own status shows. A new message's
+        thread is closed until something is posted in it."""
+        status: _Status | None = None
+        if in_thread and view.notice is None and where.thread_ts is not None:
+            status = _Status(self._slack, where.channel, where.thread_ts)
+            if not await status.show(working_on(view)):
+                status = None
+        posted = None
+        if status is None:
+            posted = await self._post(where, render.words(view.notice or WORKING))
+        follower = asyncio.create_task(self._progress(view.id, where, posted, status))
         self._followers.add(follower)
         follower.add_done_callback(self._followers.discard)
 
-    async def _progress(self, task_id: str, posted: Posted | None) -> None:
-        """Edits the progress message as the Task works (at most every 10 seconds), sends what
-        is due (Proposals it waits on, then its answer), and ends the message "Done in …"."""
+    async def _progress(
+        self, task_id: str, where: Where, posted: Posted | None, status: _Status | None
+    ) -> None:
+        """Says how the Task is getting on (at most every 10 seconds), and sends what is due
+        (Proposals it waits on, then its answer). The progress message goes once the answer is
+        there. What Slack wouldn't take (the answer, or a Proposal) is said to be in qbot's own
+        chat or Inbox, so the thread never just goes quiet."""
         edited_at: datetime | None = None
         last: TaskView | None = None
         try:
@@ -516,24 +537,60 @@ class SlackSurface:
                 before = "working" if last is None else last.status
                 turned = view.status != before and "waiting" in (view.status, before)
                 if turned and view.status == "waiting":
+                    if status is not None:
+                        await status.clear()
                     await self.deliver()
+                    lost = not self.delivery.reached(task_id)
+                else:
+                    lost = False
                 last = view
                 if view.status in ("done", "failed"):
                     break
                 now = self._clock()
                 if edited_at is None:
                     edited_at = datetime.fromisoformat(view.startedAt)
-                if posted is not None and (turned or now - edited_at >= STATUS_EDIT_EVERY):
+                if turned or now - edited_at >= STATUS_EDIT_EVERY:
                     edited_at = now
-                    await self._edit(posted, status_line(view, now))
+                    line = status_line(view, now)
+                    if lost:
+                        posted = await self._say(where, posted, f"{line} {IN_INBOX}")
+                    elif posted is not None:
+                        await self._edit(posted, line)
+                    if status is not None and view.status != "waiting":
+                        await status.show(working_on(view))
+            if status is not None:
+                await status.clear()
             await self.deliver()
             final = self._tasks.get(task_id)
-            if posted is not None and final is not None and final.status in ("done", "failed"):
-                await self._edit(posted, status_line(final, self._clock()))
+            if final is None or final.status not in ("done", "failed"):
+                return
+            line = status_line(final, self._clock())
+            if not self.delivery.reached(task_id):
+                await self._say(where, posted, f"{line}. {IN_CHAT}")
+            elif posted is not None and not await self._delete(posted):
+                await self._edit(posted, line)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("Slack couldn't follow Task %s", task_id)
+        finally:
+            if status is not None:
+                status.stop()
+
+    async def _say(self, where: Where, posted: Posted | None, line: str) -> Posted | None:
+        """Says `line` in the progress message, or in one of its own when there's none."""
+        if posted is None:
+            return await self._post(where, render.words(line))
+        await self._edit(posted, line)
+        return posted
+
+    async def _delete(self, posted: Posted) -> bool:
+        try:
+            await self._slack.delete_message(posted)
+        except Exception:
+            log.exception("Slack couldn't delete a Task's progress message")
+            return False
+        return True
 
     async def _edit(self, posted: Posted, line: str) -> None:
         try:
@@ -641,7 +698,7 @@ class SlackSurface:
             await self._post(where, render.mrkdwn(render.NO_ANSWER_TO_SAVE))
             return
         await self._record(draft, where)
-        await self._follow(draft, where)
+        await self._follow(draft, where, in_thread=in_thread)
 
     def _latest_conversation(self, where: Where, in_thread: bool) -> str | None:
         """The Conversation `save as skill` is about: the thread's, or at a DM's top level, that
@@ -680,6 +737,8 @@ class SlackSurface:
                 continue
             clicked_action = cast(dict[str, Any], action)
             action_id, value = clicked_action.get("action_id"), clicked_action.get("value")
+            if value is None:  # A menu's click says what was picked instead.
+                value = _text(clicked_action, "selected_option", "value")
             if not isinstance(action_id, str) or action_id not in render.ACTIONS:
                 continue
             if not isinstance(value, str):
@@ -714,6 +773,10 @@ class SlackSurface:
             )
             await self.deliver()
             return
+        if action_id == render.PROPOSAL_ALWAYS:
+            await actions.always_allow(self._database, self._tasks, self._clock, self._mcp, value)
+            await self.deliver()
+            return
         if action_id in (render.OFFER_YES, render.OFFER_NO):
             decided = await actions.decide_offer(
                 self._database,
@@ -725,10 +788,18 @@ class SlackSurface:
             await self.deliver()
             if decided.draft is not None:
                 await self._record(decided.draft, where)
-                await self._follow(decided.draft, where)
+                await self._follow(decided.draft, where, in_thread=True)
             return
-        if (change := render.TODO_ACTIONS.get(action_id)) is not None:
-            todo = await actions.change_todo(self._database, self._clock, value, change)
+        if action_id == render.TODO_MENU or action_id in render.TODO_ACTIONS:
+            picked = (
+                render.parse_todo_value(value)
+                if action_id == render.TODO_MENU
+                else (render.TODO_ACTIONS[action_id], value)
+            )
+            if picked is None:
+                raise ActionRefused(actions.NOT_OURS)
+            change, todo_id = picked
+            todo = await actions.change_todo(self._database, self._clock, todo_id, change)
             await self._post(where, render.words(actions.todo_changed_words(todo)))
             return
         if action_id == render.LIST_TICK:
@@ -750,6 +821,56 @@ class SlackSurface:
         await self._slack.update_message(
             SlackMessage(channel=clicked.channel, ts=clicked.ts, text=text, blocks=blocks)
         )
+
+
+# After a status line, when Slack wouldn't take a Proposal's message, or the answer.
+IN_INBOX = "in qbot's Inbox: Slack didn't take its message here."
+IN_CHAT = "Slack didn't take the answer: it's in qbot's own chat."
+
+# Slack drops a status after 2 minutes: it is said again well before.
+STATUS_AGAIN_SECONDS = 60.0
+
+
+class _Status:
+    """Slack's own line in one thread while a Task works there."""
+
+    def __init__(self, slack: SlackApi, channel: str, thread_ts: str) -> None:
+        self._slack = slack
+        self._channel = channel
+        self._thread_ts = thread_ts
+        self._shown = ""
+        self._again: asyncio.Task[None] | None = None
+
+    async def _set(self, status: str) -> bool:
+        try:
+            await self._slack.set_status(self._channel, self._thread_ts, render.escape(status))
+        except Exception as error:
+            # Never what the answer hangs on: only the first one's failure posts a message instead.
+            log.warning("Slack didn't take a thread's status: %s", error)
+            return False
+        return True
+
+    async def show(self, status: str) -> bool:
+        self._shown = status
+        if not await self._set(status):
+            return False
+        if self._again is None:
+            self._again = asyncio.create_task(self._keep())
+        return True
+
+    async def _keep(self) -> None:
+        while True:
+            await asyncio.sleep(STATUS_AGAIN_SECONDS)
+            if self._shown:
+                await self._set(self._shown)
+
+    async def clear(self) -> None:
+        self._shown = ""
+        await self._set("")
+
+    def stop(self) -> None:
+        if self._again is not None:
+            self._again.cancel()
 
 
 def _text(payload: dict[str, Any], key: str, field: str) -> str | None:
