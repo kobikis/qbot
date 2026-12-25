@@ -33,7 +33,7 @@ from qbot.container.spec import (
     docker_run_args,
 )
 from qbot.settings import Settings
-from qbot.tasks.runner import InProcessAgentRunner, runner_from_env
+from qbot.tasks.runner import AgentUnavailable, InProcessAgentRunner, runner_from_env
 from qbot.tasks.service import WAITING
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -399,3 +399,130 @@ def test_an_agent_that_writes_an_over_long_line_is_stopped_and_its_container_rem
     assert lines == []
     name = agent_container_spec("tlong", container_names(), runner.image).name
     assert ["rm", "-f", name] in docker.calls
+
+
+# --- The container started ahead of the next Task ---
+
+
+def _request(task_id: str) -> TaskRequest:
+    return TaskRequest(
+        task_id=task_id,
+        thread_id=task_id,
+        text="hi",
+        system_prompt="",
+        model=ModelChoice(provider="anthropic", name="claude"),
+        key=f"key-of-{task_id}",
+    )
+
+
+class Spares:
+    """A runner that keeps a spare, on fakes."""
+
+    def __init__(self) -> None:
+        self.docker = FakeDocker()
+        self.containers = Containers(self.docker)
+        self.code = CODE
+        self.runner = DockerAgentRunner(
+            gateway_port=3180,
+            docker=self.docker,
+            spawn=self.containers.spawn,
+            code_hash=lambda: self.code,
+            keep_spare=True,
+        )
+
+    @property
+    def started(self) -> list[FakeProcess]:
+        return self.containers.processes
+
+    async def until(self, count: int) -> None:
+        async with asyncio.timeout(5):
+            while len(self.started) < count:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+
+    async def run(self, task_id: str) -> list[str]:
+        return [line async for line in self.runner.run(_request(task_id))]
+
+
+@pytest.mark.anyio
+class TestSpareContainer:
+    async def test_one_waits_with_nothing_in_it_and_each_task_gets_its_own(self) -> None:
+        spares = Spares()
+        spares.runner.start()
+        await spares.until(1)
+        [waiting] = spares.started
+        assert waiting.stdin == b""
+        # Locked down as any Task's is.
+        name = waiting.args[waiting.args.index("--name") + 1]
+        assert waiting.args == docker_run_args(
+            AgentContainerSpec(name=name, image="qbot-agent", network="qbot-agent")
+        )
+
+        assert await spares.run("t1") == ['{"type": "answer", "text": "Done."}\n']
+        assert TaskRequest.model_validate_json(waiting.stdin).task_id == "t1"
+
+        await spares.until(2)
+        await spares.run("t2")
+        assert TaskRequest.model_validate_json(waiting.stdin).task_id == "t1"
+        assert TaskRequest.model_validate_json(spares.started[1].stdin).task_id == "t2"
+        await spares.runner.aclose()
+
+    async def test_two_tasks_at_once_never_share_one(self) -> None:
+        spares = Spares()
+        spares.runner.start()
+        await spares.until(1)
+        await asyncio.gather(spares.run("t1"), spares.run("t2"))
+
+        used = [TaskRequest.model_validate_json(p.stdin) for p in spares.started if p.stdin]
+        assert sorted(r.task_id for r in used) == ["t1", "t2"]
+        await spares.runner.aclose()
+
+    @pytest.mark.parametrize("fault", ["exited", "older code", "too old", "dies as it is taken"])
+    async def test_one_that_cant_be_trusted_is_replaced_by_the_tasks_own(
+        self, fault: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spares = Spares()
+        spares.runner.start()
+        await spares.until(1)
+        [waiting] = spares.started
+        match fault:
+            case "exited":
+                waiting.returncode = 137
+            case "older code":
+                spares.code = spares.docker.label = "beef" * 16
+            case "too old":
+                now = time.time()
+                monkeypatch.setattr("qbot.container.spare.time.time", lambda: now + 3600)
+            case _:
+
+                async def gone(data: bytes) -> None:
+                    raise BrokenPipeError
+
+                monkeypatch.setattr(waiting, "send", gone)
+
+        assert await spares.run("t1") == ['{"type": "answer", "text": "Done."}\n']
+        assert waiting.stdin == b""
+        assert any(p.stdin for p in spares.started[1:])
+        await spares.runner.aclose()
+
+    async def test_the_app_stopping_removes_it(self) -> None:
+        spares = Spares()
+        spares.runner.start()
+        await spares.until(1)
+        [waiting] = spares.started
+
+        await spares.runner.aclose()
+
+        assert waiting.returncode == -9
+        name = waiting.args[waiting.args.index("--name") + 1]
+        assert ["rm", "-f", name] in spares.docker.calls
+
+    async def test_without_docker_there_is_none_and_the_task_says_why(self) -> None:
+        spares = Spares()
+        spares.docker.running = False
+        spares.runner.start()
+        with pytest.raises(AgentUnavailable) as down:
+            await spares.run("t1")
+        assert str(down.value) == DOCKER_NOT_RUNNING
+        assert spares.started == []
+        await spares.runner.aclose()

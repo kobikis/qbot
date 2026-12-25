@@ -2,7 +2,8 @@
 
 Before each Task it checks Docker is running, the image is there and holds today's agent code
 (its label against `agent_code_hash()`), makes the internal network and the relay to the
-gateway, then runs `docker run -i` with the Task's request on stdin and reads its stdout.
+gateway, then runs `docker run -i` with the Task's request on stdin and reads its stdout. The
+container is usually started already (`qbot.container.spare`), waiting for that request.
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from typing import Protocol
 
 from qbot.agent.protocol import TaskRequest
 from qbot.container.code_hash import CODE_LABEL, agent_code_hash
+from qbot.container.spare import Spare, SpareContainers
 from qbot.container.spec import (
     AGENT_IMAGE,
     ContainerNames,
@@ -182,6 +184,7 @@ class DockerAgentRunner:
         names: ContainerNames | None = None,
         image: str = AGENT_IMAGE,
         code_hash: Callable[[], str] = agent_code_hash,
+        keep_spare: bool = False,
     ) -> None:
         self.gateway_port = gateway_port
         self.names = names or container_names()
@@ -190,10 +193,35 @@ class DockerAgentRunner:
         self._spawn = spawn
         self._code_hash = code_hash
         self._relay_started = False
+        self._preparing = asyncio.Lock()
+        self._spares = (
+            SpareContainers(make=self._make_spare, docker=docker, code_hash=code_hash)
+            if keep_spare
+            else None
+        )
+
+    def start(self) -> None:
+        """As the app starts serving: from now on a container waits for the next Task."""
+        if self._spares is not None:
+            self._spares.start()
+
+    async def aclose(self) -> None:
+        if self._spares is not None:
+            await self._spares.aclose()
+
+    async def _make_spare(self, spare_id: str) -> Spare:
+        await self.prepare()
+        code = self._code_hash()
+        spec = agent_container_spec(spare_id, self.names, self.image)
+        return Spare(spec.name, await self._spawn(docker_run_args(spec)), code)
 
     async def prepare(self) -> None:
         """Docker running, today's image, the internal network and the relay; or
-        `AgentUnavailable` saying what to do."""
+        `AgentUnavailable` saying what to do. One at a time: two would both make the relay."""
+        async with self._preparing:
+            await self._prepare()
+
+    async def _prepare(self) -> None:
         docker = self._docker
         try:
             await docker(["version", "--format", "{{.Server.Version}}"])
@@ -250,16 +278,45 @@ class DockerAgentRunner:
 
     async def run(self, request: TaskRequest) -> AsyncIterator[str]:
         await self.prepare()
-        spec = agent_container_spec(request.task_id, self.names, self.image)
-        process = await self._spawn(docker_run_args(spec))
+        # The key crosses here, on stdin, and nowhere else.
+        name, process = await self._handed(request, request.model_dump_json().encode() + b"\n")
         try:
-            # The key crosses here, on stdin, and nowhere else.
-            await process.send(request.model_dump_json().encode() + b"\n")
             async for line in process.stdout_lines():
+                if self._spares is not None:
+                    # Under way: the next container's start no longer slows this Task's.
+                    self._spares.refill()
                 yield line.decode(errors="replace")
             await process.wait()
         finally:
-            if process.returncode is None:
-                process.kill()
-                with contextlib.suppress(DockerError):
-                    await self._docker(["rm", "-f", spec.name])
+            await self._stop(name, process)
+            if self._spares is not None:
+                self._spares.refill()
+
+    async def _handed(self, request: TaskRequest, line: bytes) -> tuple[str, AgentProcess]:
+        """The container that has the request: the spare, or one started for it now."""
+        spare = await self._spares.take() if self._spares is not None else None
+        if spare is not None:
+            try:
+                await spare.process.send(line)
+                log.info("Task %s runs in %s", request.task_id, spare.name)
+                return spare.name, spare.process
+            except OSError:
+                # It died as it was taken: nothing ran.
+                await self._stop(spare.name, spare.process)
+            except BaseException:
+                await self._stop(spare.name, spare.process)
+                raise
+        spec = agent_container_spec(request.task_id, self.names, self.image)
+        process = await self._spawn(docker_run_args(spec))
+        try:
+            await process.send(line)
+        except BaseException:
+            await self._stop(spec.name, process)
+            raise
+        return spec.name, process
+
+    async def _stop(self, name: str, process: AgentProcess) -> None:
+        if process.returncode is None:
+            process.kill()
+            with contextlib.suppress(DockerError):
+                await self._docker(["rm", "-f", name])

@@ -5,7 +5,12 @@
   starting `haiku:`, `sonnet:` or `opus:`, or the Chat page's picker). Otherwise the app asks the
   routine model one short question about the message (`CLASSIFY_SYSTEM`): an answer of "harder"
   runs it on the model for harder requests, anything else on the routine model, and a question
-  that fails runs it on the model for harder requests.
+  that fails runs it on the model for harder requests. With one model set for both, there is
+  nothing to ask.
+
+An everyday request of the Owner's (routine, or unasked because both models are one) runs at
+`EVERYDAY_EFFORT`, so it is answered sooner. A harder one, one that names its model, a Schedule's
+and a Watch's run at the model's own default.
 
 The question goes through the app's own Anthropic client, never the agent (`qbot.model.task`).
 """
@@ -16,6 +21,9 @@ from typing import Literal
 from qbot.model.catalog import CLAUDE_MODELS
 
 Origin = Literal["owner", "schedule", "watch"]
+
+# Sonnet 5.5's own default is high; Anthropic suggests medium or low for chat.
+EVERYDAY_EFFORT = "medium"
 
 # The most of the Owner's message the question carries: enough to judge it, cheap to send.
 MAX_CLASSIFIED_CHARS = 4_000

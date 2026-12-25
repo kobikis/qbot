@@ -76,6 +76,15 @@ class PreparedRunner(Protocol):
         ...
 
 
+@runtime_checkable
+class StartedRunner(Protocol):
+    """A runner that keeps something ready while the app serves (a container for the next Task)."""
+
+    def start(self) -> None: ...
+
+    async def aclose(self) -> None: ...
+
+
 class InProcessAgentRunner:
     def __init__(self, gateway: Gateway, model: ModelFactory) -> None:
         self._gateway = gateway
@@ -115,4 +124,4 @@ def runner_from_env(gateway: Gateway, gateway_port: int) -> AgentRunner:
         return InProcessAgentRunner(gateway, demo_model(delay=0.6))
     from qbot.container.docker import DockerAgentRunner
 
-    return DockerAgentRunner(gateway_port=gateway_port)
+    return DockerAgentRunner(gateway_port=gateway_port, keep_spare=True)

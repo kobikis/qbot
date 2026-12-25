@@ -125,3 +125,17 @@ its models are pinned by revision and SHA-256. No transcription service hears th
 - **Two models, chosen by language**, since no one model writes both well: ivrit.ai's got 8% of Hebrew words
   wrong where OpenAI's got 20%, but writes English in Hebrew letters (34% wrong against 2.4%). A small model
   picks the language first.
+
+## Amendment: a container waits for the next Task
+
+Starting a container and importing the agent's code took about 2 of the first seconds of every Task, so the
+app starts one ahead (`qbot.container.spare`). It changes nothing a Task may reach:
+
+- **It is the same container**, locked down the same way, started from the same image and stopped where the
+  agent reads its Task on stdin. While it waits it holds no key and none of the Owner's words.
+- **Tasks still never share one.** A spare is taken once and runs that Task alone; the next one is started
+  after it.
+- **It is used only if it can be trusted**: still running, holding today's agent code, and at most 30 minutes
+  old. Otherwise it is removed and the Task starts its own, as before.
+
+It costs about 150 MB of memory in Docker while it waits.
