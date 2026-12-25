@@ -146,3 +146,31 @@ test("Hebrew text sits on the right: its lists, tables and figures too; English 
   await newNote(page, english, "Pack light. The word שלום means hello.");
   await expect(page.getByRole("article", { name: english }).getByTestId("note-text")).toHaveCSS("direction", "ltr");
 });
+
+test("qbot proposes several Notes at once; Save in the Inbox keeps them", async ({ page }) => {
+  const word = unique("dump");
+  const question = `Propose notes: Cabin ${word} = A hammock between the pines | Book ${word} = A detective who can't lie`;
+  await page.goto("/chat");
+  await page.getByRole("textbox", { name: "Ask qbot" }).fill(question);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const task = page.getByRole("listitem", { name: question });
+  await expect(task.getByTestId("task-status")).toHaveText("Waiting for your approval in the Inbox", { timeout: 15_000 });
+
+  // Nothing is kept before the Owner says so.
+  await page.goto("/notes");
+  await expect(page.getByRole("button", { name: "New Note" })).toBeVisible();
+  await expect(page.getByRole("article", { name: `Cabin ${word}` })).toHaveCount(0);
+
+  await page.goto("/inbox");
+  const waiting = page.getByRole("list", { name: "Waiting proposals" }).getByRole("listitem").filter({ hasText: word });
+  await expect(waiting).toHaveCount(1);
+  await expect(waiting.getByText(`Save 2 Notes: Cabin ${word}; Book ${word}`)).toBeVisible();
+  await expect(waiting.getByTestId("proposal-detail")).toContainText("A detective who can't lie");
+  await waiting.getByRole("button", { name: "Save", exact: true }).click();
+  const decided = page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: word });
+  await expect(decided.getByRole("status")).toHaveText(/^Approved /);
+
+  await page.goto("/notes");
+  await expect(page.getByRole("article", { name: `Cabin ${word}` }).getByTestId("note-text")).toHaveText("A hammock between the pines");
+  await expect(page.getByRole("article", { name: `Book ${word}` })).toBeVisible();
+});

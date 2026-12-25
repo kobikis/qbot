@@ -21,7 +21,7 @@ Tasks that follow on from each other. Each Task sees the earlier turns. The Owne
 _Avoid_: Thread, session, chat history
 
 **Note**:
-Something the Owner saves for qbot to recall in later Tasks: a title, text and any Attachments. It counts as the Owner's own words.
+Something the Owner saves for qbot to recall in later Tasks: a title, text and any Attachments. It counts as the Owner's own words. qbot may propose new ones, kept only if the Owner taps Save in the Inbox.
 _Avoid_: Memory, document
 
 **List**:
