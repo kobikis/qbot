@@ -30,8 +30,9 @@ PROPOSED_AFTER = (
     "Proposed after reading external content: words from mail, a web page or another outside "
     "source may be behind it, so check it is what you want."
 )
-"""The line a Proposal of a Schedule or Watch carries on every Surface when its Task read external
-content (qbot#52): it starts the Proposal's detail, so Telegram and Slack show it too."""
+"""The line a Proposal of a Schedule, Watch or Notes carries on every Surface when its Task
+read external content (qbot#52): it starts the Proposal's detail, so Telegram and Slack
+show it too."""
 
 
 def conversation_has_read(db: sqlite3.Connection, task_id: str) -> bool:
