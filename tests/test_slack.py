@@ -282,6 +282,23 @@ class TestTasks:
         slack_app.until(lambda: len(models.seen) == 2, "both")
         assert [text for text, _ in models.seen] == ["who is <@UDANA>?"] * 2
 
+    def test_a_reply_in_the_thread_of_a_deleted_conversation_starts_a_new_one(
+        self, slack_app: SlackApp, models: TalkingModels
+    ) -> None:
+        slack_app.claim()
+        slack_app.send(dm("what's on today?", "5.0"))
+        slack_app.message("qbot: Answer to what's on today?")
+        [conversation] = slack_app.client.get("/api/conversations").json()["conversations"]
+        deleted = slack_app.until(
+            lambda: slack_app.client.delete(f"/api/conversations/{conversation['id']}")
+        )
+        assert deleted.status_code == 204
+
+        slack_app.send(dm("and tomorrow?", "6.0", thread_ts="5.0"))
+
+        slack_app.message("qbot: Answer to and tomorrow?")
+        assert not any("what's on today?" in words for words in models.sent("and tomorrow?"))
+
     def test_a_mention_in_a_channel_is_answered_in_its_thread(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(mention("what's on today?", "8.0"))

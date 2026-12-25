@@ -1,8 +1,8 @@
 """The monthly limit for Claude (qbot#37), on top of each Task's budget.
 
 - **Spend** is the sum of every Task's estimated cost (`tasks.cost`, which includes the routing
-  question) for the Tasks started this month, from the 1st in the Owner's time zone. Tasks on
-  Ollama cost $0, so they don't count.
+  question) for the Tasks started this month, from the 1st in the Owner's time zone, those the
+  Owner has deleted since too (`deleted_task_costs`). Tasks on Ollama cost $0, so they don't count.
 - **A new Task on Claude** doesn't start once spend reaches the limit (`limit_reached`).
 - **A running Task's budget** is the smaller of its own budget and what is left this month
   (`task_budget`).
@@ -70,10 +70,12 @@ def spent_usd(
     db: sqlite3.Connection, now: datetime, zone: tzinfo, *, excluding: str | None = None
 ) -> float:
     """What the Tasks started this month cost, but for Task `excluding`."""
+    since = timestamp(month_start(now, zone))
     row = db.execute(
-        "SELECT COALESCE(SUM(json_extract(cost, '$.usd')), 0) FROM tasks "
-        "WHERE started_at >= ? AND cost IS NOT NULL AND id IS NOT ?",
-        (timestamp(month_start(now, zone)), excluding),
+        "SELECT (SELECT COALESCE(SUM(json_extract(cost, '$.usd')), 0) FROM tasks "
+        "WHERE started_at >= ? AND cost IS NOT NULL AND id IS NOT ?) + "
+        "(SELECT COALESCE(SUM(usd), 0) FROM deleted_task_costs WHERE started_at >= ?)",
+        (since, excluding, since),
     ).fetchone()
     return float(row[0])
 

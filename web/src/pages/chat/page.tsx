@@ -1,4 +1,4 @@
-import { CircleAlert, MessageSquarePlus } from "lucide-react";
+import { CircleAlert, MessageSquarePlus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Page } from "@/components/shell/page";
@@ -12,7 +12,7 @@ import type { Proposal } from "@/pages/inbox/proposals";
 import { QuestionButtons } from "@/pages/inbox/question-buttons";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { conversationDetail, tasksPath, withSentSince, type Conversations } from "./conversations";
+import { conversationDetail, tasksPath, withSentSince, type Conversations, type ConversationSummary } from "./conversations";
 import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
 import { AUTO, conversationPath, pickerChoices, type PickerSource } from "./model-picker";
@@ -135,6 +135,19 @@ export default function ChatPage() {
   function openChat(id: string | undefined) {
     setParams(id === undefined ? {} : { chat: id });
   }
+
+  /** Deletes a Conversation for good; the open one leaves a new chat behind. */
+  async function deleteChat(id: string): Promise<void> {
+    try {
+      await api(conversationPath(id), { method: "DELETE" });
+      showToast({ kind: "success", title: "Deleted the chat." });
+      if (id === open) openChat(undefined);
+    } catch (caught) {
+      showToast({ kind: "error", title: "Couldn't delete the chat", description: problem(caught) });
+    }
+    loadPast();
+  }
+
   // Save as skill and the Skill offers under answers: read again whenever another Task ends.
   const [skillChat, setSkillChat] = useState<SkillChat>();
   const loaded = tasks !== undefined;
@@ -222,7 +235,7 @@ export default function ChatPage() {
       }
     >
       <section aria-label="Chat" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
-        {past !== undefined && past.count > 0 && <PastConversations past={past} open={open} onOpen={openChat} />}
+        {past !== undefined && past.count > 0 && <PastConversations past={past} open={open} onOpen={openChat} onDelete={deleteChat} />}
         <div className="flex-1">
           {loadError !== undefined && (
             <p role="alert" className="m-0 text-sm text-failed">
@@ -299,32 +312,101 @@ export default function ChatPage() {
   );
 }
 
-/** "Past conversations (n)": folded, it opens to the latest active ones; each opens its chat. */
-function PastConversations({ past, open, onOpen }: { past: Conversations; open: string | undefined; onOpen: (id: string) => void }) {
+/** "Past conversations (n)": folded, it opens to the latest active ones; each opens its chat, or is deleted. */
+function PastConversations({
+  past,
+  open,
+  onOpen,
+  onDelete,
+}: {
+  past: Conversations;
+  open: string | undefined;
+  onOpen: (id: string) => void;
+  onDelete: (id: string) => Promise<void>;
+}) {
   const fold = useRef<HTMLDetailsElement>(null);
   return (
     <details ref={fold} className="mb-4 text-sm">
       <summary className="cursor-pointer py-1 text-muted-foreground select-none">Past conversations ({past.count})</summary>
       <ul aria-label="Past conversations" className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
         {past.conversations.map((conversation) => (
-          <li key={conversation.id}>
-            <button
-              type="button"
-              dir={textDirection(conversation.title)}
-              aria-current={conversation.id === open ? "true" : undefined}
-              onClick={() => {
-                if (fold.current !== null) fold.current.open = false;
-                onOpen(conversation.id);
-              }}
-              className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-start hover:bg-accent aria-[current=true]:bg-accent"
-            >
-              <span className="truncate">{conversation.title}</span>
-              <span dir="ltr" className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
-            </button>
-          </li>
+          <PastConversation
+            key={conversation.id}
+            conversation={conversation}
+            current={conversation.id === open}
+            onOpen={() => {
+              if (fold.current !== null) fold.current.open = false;
+              onOpen(conversation.id);
+            }}
+            onDelete={() => onDelete(conversation.id)}
+          />
         ))}
       </ul>
     </details>
+  );
+}
+
+function PastConversation({
+  conversation,
+  current,
+  onOpen,
+  onDelete,
+}: {
+  conversation: ConversationSummary;
+  current: boolean;
+  onOpen: () => void;
+  onDelete: () => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  return (
+    <li className="flex flex-col">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          dir={textDirection(conversation.title)}
+          aria-current={current ? "true" : undefined}
+          onClick={onOpen}
+          className="flex w-full min-w-0 items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-start hover:bg-accent aria-[current=true]:bg-accent"
+        >
+          <span className="truncate">{conversation.title}</span>
+          <span dir="ltr" className="shrink-0 text-xs text-muted-foreground">{conversationDetail(conversation)}</span>
+        </button>
+        <Button
+          size="xs"
+          variant="ghost"
+          title="Delete…"
+          aria-label={`Delete “${conversation.title}”…`}
+          aria-expanded={confirming}
+          onClick={() => setConfirming((asked) => !asked)}
+        >
+          <Trash2 aria-hidden />
+        </Button>
+      </div>
+      {confirming && (
+        <div role="group" aria-label={`Delete “${conversation.title}”?`} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+          <span>
+            Delete this chat for good? Its questions, answers and what Memory kept of it go. Notes, to-dos and anything else you got out of it stay.
+          </span>
+          <Button
+            size="xs"
+            variant="destructive"
+            disabled={deleting}
+            onClick={async () => {
+              setDeleting(true);
+              await onDelete();
+              setDeleting(false);
+              setConfirming(false);
+            }}
+          >
+            Delete
+          </Button>
+          <Button size="xs" variant="ghost" disabled={deleting} onClick={() => setConfirming(false)}>
+            Keep
+          </Button>
+        </div>
+      )}
+    </li>
   );
 }
 
