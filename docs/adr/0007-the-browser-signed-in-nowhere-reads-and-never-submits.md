@@ -108,3 +108,19 @@ step as it did the first time, without acting again.
   was lost, open it again with open_page." for every step until the Task opens a page, which
   starts a fresh browser. A Task that never opened one is told to open one.
 - The recording and the count go when the Task ends.
+
+## Amendment: a site's robot check is left alone
+
+Some sites answer an automated browser with a robot check ("Just a moment...", "make sure you're
+not a robot") in place of the page. The model read one as a page with no answer on it, and gave up
+after a single try with other tools unused.
+
+- **Told apart in the app** (`qbot.browser.robot_check`), by the titles and sentences these pages
+  are known to use, in English and Hebrew, and only on a page of at most 2,000 characters. An
+  article about robot checks, or a form with an "I'm not a robot" box, isn't taken for one. A kind
+  it doesn't know is read as any other page, as before.
+- **qbot never tries to pass one.** The site is saying it doesn't want automated visitors. `click`,
+  `fill` and `select` on the page are refused, and the Browser doesn't disguise itself.
+- **The model is told what to do instead,** above the page's own words: leave this site, use
+  another tool or site, and if nothing else has the answer, tell the Owner so with the link.
+- A page can pose as a robot check, and gains only that the Task looks elsewhere.
