@@ -90,7 +90,9 @@ A change takes effect on the next Task.
 Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA name such as
 `Asia/Jerusalem`); qbot checks for due runs every 10 seconds (`QBOT_TIMER_SECONDS`). The morning digest is
 an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
-Skill.
+Skill. To hold it to a source for every item, fresh news only and a confidence for each claim, add the Skill in
+`docs/skills/brief/` on the Skills page, and name it in the Schedule's words ("… using the digest and brief
+skills").
 
 Watches tell you, or start a Task, when something new appears in your mail, GitHub or calendar. Say it in
 any chat: `watch mail from:dana@x.com subject:invoice then summarise it and tell me the amount`, `watch github

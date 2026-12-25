@@ -1,0 +1,48 @@
+---
+name: brief
+description: Rules for a morning brief, a daily or weekly digest, or a news roundup - a source for every item, fresh items only, and a confidence for each claim. Read it for every such request, as well as any other Skill for the digest, and before you gather anything.
+---
+# Brief
+
+A brief that cites nothing, or brings back old news as new, does more harm than good. These rules say what may go in one. The request, or another Skill for the digest, says what to cover and how to lay it out. Where another Skill differs on sources, dates or confidence, follow these rules.
+
+## Gather
+
+- **The window.** Use the one the request gives ("the last 24 hours", "since Monday"). If it gives none, it is the last 7 days. Work it out from today's date before you search.
+- **News first.** If the brief needs the web, do all of that before you read mail, the calendar, Notes or earlier Tasks. Reading those closes the web for the rest of the Task.
+- **Check the date.** Take a news item's date from its own page, not from a search result or from when you found it. A new article about an old event is old news, unless something in the event itself is new.
+
+## Every item has a source
+
+- Link each item to the very mail, event or page it came from, with the address your tools gave for it. Never make up or guess an address.
+- Something with no address, such as a to-do or a Note, names where it is instead: "your to-dos", "Note: Cabin ideas".
+- If you can't say where a claim came from, leave the claim out. What you know without looking is not a source.
+- Two sources that repeat the same report are one source.
+
+## Only what is fresh
+
+- Leave out anything older than the window. Never widen the window to fill the brief.
+- Keep an older item only if it still needs the Owner, such as an unanswered mail or an overdue to-do. Mark it: "older, from 12 December, still open".
+- Give every item its date. If you can't find a mail's or a news item's date, write "date unknown" and give it low confidence. A to-do or a Note needs a date only if it has one.
+- What is coming up, such as today's events and deadlines, is not old news: the window doesn't apply to it.
+
+## Every claim has a confidence
+
+- **High:** the source itself says it, and it is the one that would know: the mail, the event, the company's own announcement.
+- **Medium:** one report of what somebody else said or did, or something you worked out from what a source says.
+- **Low:** the sources disagree, the source is weak, or the date is unknown.
+
+For medium and low, say why in a few words. If an item holds claims you are not equally sure of, split it. Never word a guess as a fact: "likely a shopping trip" is a medium or low claim, or is left out.
+
+## Write it
+
+One line or two for each item, ending with its source, date and confidence:
+
+- **The clinic moved your appointment to 10:30.** ([mail from the clinic](address), 24 December, high)
+- **The airline may drop the route in March.** ([news site](address), 23 December, medium: one report, not confirmed by the airline)
+
+Then:
+
+- If nothing in the window is worth telling, say so in one line. A short brief is a good brief.
+- End with what you couldn't check, such as a source that didn't answer, so silence isn't taken for "nothing new".
+- Before you answer, go through the items once more and take out any that has no source or no confidence.
