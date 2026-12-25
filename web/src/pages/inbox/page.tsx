@@ -244,7 +244,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
         ))}
       {question !== null &&
         (waiting ? (
-          <>
+          question.choicesOnly !== true && <>
             <label htmlFor={textId} className="text-xs font-medium text-muted-foreground">
               Your answer
             </label>
@@ -274,7 +274,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
         )
       )}
       {waiting && question !== null ? (
-        <QuestionButtons proposal={proposal} typed={text} onDecided={onDecided} />
+        <QuestionButtons proposal={proposal} typed={question.choicesOnly === true ? undefined : text} onDecided={onDecided} />
       ) : waiting ? (
         <div className="flex flex-wrap gap-2 pt-1">
           <Button type="button" size="sm" disabled={busy} onClick={() => void decide("approve")}>

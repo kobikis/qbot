@@ -38,6 +38,8 @@ from qbot.gateway.tools import (
     ToolResult,
 )
 from qbot.mcp.client import CallResult, McpFailure
+from qbot.mcp.confirmations import Lines
+from qbot.mcp.service import Asking
 from qbot.replies import examples, gmail
 from qbot.tasks import external_reads
 from qbot.tasks.events import one_line
@@ -120,13 +122,25 @@ def _describe(ctx: ToolContext, args: ProposeReply) -> ProposalText:
     )
 
 
+def _lines(args: ProposeReply, sending: bool) -> Lines:
+    """The line under the answer for a Reply that went to Gmail, and for one that didn't."""
+    to, subject = one_line(args.to, 100), one_line(args.subject, 100)
+    if sending:
+        return Lines(
+            done=f"Sent your reply to {to}: {subject}", failed=f"Couldn't send your reply to {to}"
+        )
+    return Lines(
+        done=f"Saved your reply to {to} as a draft in Gmail: {subject}",
+        failed=f"Couldn't save your reply as a draft to {to}",
+    )
+
+
 def _failed(
     ctx: ToolContext, args: ProposeReply, sending: bool, owner_words: str, model_words: str
 ) -> ToolResult:
     tool = gmail.SEND_TOOL if sending else gmail.DRAFT_TOOL
     log.warning("Task %s: Gmail's %s failed: %s", ctx.task_id, tool, owner_words)
-    what = "send your reply" if sending else "save your reply as a draft"
-    ctx.add_answer_line(f"Couldn't {what} to {one_line(args.to, 100)}: {owner_words}")
+    ctx.add_answer_line(f"{_lines(args, sending).failed}: {owner_words}")
     not_done = "sent" if sending else "saved as a draft"
     return ToolResult(
         text=(
@@ -175,10 +189,11 @@ async def _reply(ctx: ToolContext, args: ProposeReply) -> ToolResult:
         )
     )
     connections = _connections(ctx)
-    sent: CallResult | None = None
+    lines = _lines(args, sending)
+    sent: CallResult | Asking | None = None
     try:
         if connections is not None:
-            sent = await connections.call_approved(gmail.GMAIL_HOST, tool, call)
+            sent = await connections.call_approved(ctx, gmail.GMAIL_HOST, tool, call, lines)
     except McpFailure as failure:
         # As below: the server's own words are for the Owner only.
         model_words = "Gmail refused it" if failure.said else failure.words
@@ -186,20 +201,24 @@ async def _reply(ctx: ToolContext, args: ProposeReply) -> ToolResult:
     if sent is None:
         words = UNAVAILABLE.format(tool=tool)
         return _failed(ctx, args, sending, words, words)
+    if isinstance(sent, Asking):
+        # Gmail asks the Owner itself before it sends (qbot#121). They pressed Send on their own
+        # words, so those are kept as an example whatever they then tell Gmail.
+        if sending and approved.edited:
+            await _keep_example(ctx, args, approved.proposal_id, approved.agent_text or "")
+        return ToolResult(text=sent.text)
     if sent.is_error:
         # Gmail's own words are for the Owner; the model only learns that Gmail refused it.
         return _failed(
             ctx, args, sending, f"Gmail said: {one_line(sent.text, 200)}", "Gmail refused it"
         )
-    shown, subject = one_line(args.to, 100), one_line(args.subject, 100)
+    ctx.add_answer_line(lines.done)
     if sending:
-        ctx.add_answer_line(f"Sent your reply to {shown}: {subject}")
         if approved.edited:
             await _keep_example(ctx, args, approved.proposal_id, approved.agent_text or "")
         # Never the texts themselves: the examples reach a Task only through reply_examples.
         edited = " The Owner edited it before sending." if approved.edited else ""
         return ToolResult(text=f"Sent the reply to {args.to}.{edited}")
-    ctx.add_answer_line(f"Saved your reply to {shown} as a draft in Gmail: {subject}")
     return ToolResult(text=f"Saved the reply to {args.to} as a draft in Gmail; it isn't sent.")
 
 

@@ -122,6 +122,11 @@ class FakeMcp:
     deny: bool = False
     rotate: bool = False
     calls: list[Call] = field(default_factory=list[Call])
+    # Tools a person must confirm (MCP 2026-07-28 form elicitation, as Gmail does): the message
+    # asked, by tool. `asked` holds what each open question is about, by its request state.
+    confirms: dict[str, str] = field(default_factory=dict[str, str])
+    asked: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    always: set[str] = field(default_factory=set[str])
     # An HTTP error every tools/call is answered with: its status, content type and body.
     http_error: tuple[int, str, str] | None = None
     answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = field(
@@ -205,6 +210,10 @@ class FakeMcp:
             params: dict[str, Any] = message["params"]
             name = str(params["name"])
             arguments: dict[str, Any] = params.get("arguments", {})
+            if name in self.confirms and name not in self.always:
+                stopped = self._confirmed(request, message["id"], params)
+                if stopped is not None:
+                    return stopped
             self.calls.append(Call(request.headers.get("host", ""), name, arguments))
             if self.http_error is not None:
                 status, kind, words = self.http_error
@@ -231,6 +240,59 @@ class FakeMcp:
             body = f"event: message\ndata: {json.dumps(ping)}\n\ndata: {json.dumps(answer)}\n\n"
             return Response(body, media_type="text/event-stream", headers=headers)
         return JSONResponse(answer, headers=headers)
+
+    def _confirmed(self, request: Request, message_id: Any, params: dict[str, Any]) -> Any:
+        """The answer to a call a person must confirm first, or None once they allowed it."""
+
+        def error(code: int, words: str) -> Response:
+            body = {"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": words}}
+            return JSONResponse(body, status_code=400)
+
+        def result(value: dict[str, Any]) -> Response:
+            return JSONResponse({"jsonrpc": "2.0", "id": message_id, "result": value})
+
+        name = str(params["name"])
+        meta: dict[str, Any] = params.get("_meta", {})
+        capabilities = meta.get("io.modelcontextprotocol/clientCapabilities", {})
+        if "elicitation" not in capabilities:
+            return error(-32021, "This action requires user confirmation.")
+        said = [
+            request.headers.get(header)
+            for header in ("mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id")
+        ]
+        if said != ["2026-07-28", "tools/call", name, None]:
+            return error(-32020, f"Wrong headers: {said}")
+        call = {"name": name, "arguments": params["arguments"]}
+        state = params.get("requestState")
+        if state is None:
+            state = json.dumps({"elicitationId": secrets.token_hex(8)})
+            self.asked[state] = call
+            choice = {
+                "type": "string",
+                "title": "Approval",
+                "enum": ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                "enumNames": ["Allow once", "Always allow this tool", "Don't allow"],
+            }
+            schema = {
+                "type": "object",
+                "required": ["approval_choice"],
+                "properties": {"approval_choice": choice},
+            }
+            asking = {"mode": "form", "message": self.confirms[name], "requestedSchema": schema}
+            inputs = {"approval_choice": {"method": "elicitation/create", "params": asking}}
+            return result(
+                {"resultType": "input_required", "inputRequests": inputs, "requestState": state}
+            )
+        if self.asked.pop(state, None) != call:
+            return error(-32602, "That isn't the call that was asked about.")
+        answer = params["inputResponses"]["approval_choice"]
+        picked = answer.get("content", {}).get("approval_choice")
+        if answer["action"] == "accept" and picked in ("ALLOW_ONCE", "ALLOW_TOOL_ALWAYS"):
+            if picked == "ALLOW_TOOL_ALWAYS":
+                self.always.add(name)
+            return None
+        words = "Action canceled. The user declined the confirmation request."
+        return result({"isError": True, "content": [{"type": "text", "text": words}]})
 
     # --- OAuth ---
 

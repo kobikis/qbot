@@ -21,6 +21,8 @@ export interface Question {
   readonly maxLength: number;
   /** The Owner's answer; null while it waits, or when they skipped it. */
   readonly answer: string | null;
+  /** Only one of `choices` answers it (what an MCP server asks to confirm, qbot#121). */
+  readonly choicesOnly?: boolean;
 }
 
 /**
@@ -97,9 +99,10 @@ export function approval(proposal: Proposal, choice: Choice, text: string): { ch
   return proposal.edit == null ? { choice } : { choice, text };
 }
 
-/** How it was decided: "Approved", "Rejected", or "Approved (Save as draft)" for a kind with a second button; a Question is "Answered" or "Skipped". */
+/** How it was decided: "Approved", "Rejected", or "Approved (Save as draft)" for a kind with a second button; a Question is "Answered" or "Skipped" ("Rejected" when only its choices answer it). */
 export function outcome(proposal: Proposal): string {
-  if (proposal.question != null) return proposal.status === "rejected" ? "Skipped" : "Answered";
+  if (proposal.question != null && proposal.status !== "rejected") return "Answered";
+  if (proposal.question != null && proposal.question.choicesOnly !== true) return "Skipped";
   if (proposal.status === "rejected") return "Rejected";
   if (proposal.secondLabel == null) return "Approved";
   return `Approved (${proposal.choice === "second" ? proposal.secondLabel : proposal.approveLabel})`;

@@ -23,6 +23,7 @@ DRAFTING = "qbot is drafting a Skill from this chat. Delete it once that's done.
 BY_TASK = {
     "browser_calls": "task_id",
     "browser_steps": "task_id",
+    "mcp_confirmations": "task_id",
     "proposals": "task_id",
     # Also what a Schedule's run was: left behind, Slack and Telegram would look for its Task.
     "schedule_runs": "task_id",

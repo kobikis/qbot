@@ -102,6 +102,10 @@ Gmail connection with `search_threads` On, events through a Calendar connection 
 records what's there; then each new item fires once, as a chat of its own, answered where you asked for the
 watch. At most 20 watches and 10 firings a watch a day; one whose check fails 10 times in a row pauses itself.
 
+Gmail asks you itself before qbot sends mail to anyone else: after you approve the mail in qbot, Gmail's own
+question appears in the same places, with its own choices, and the mail goes once you pick one. Where Gmail
+offers "Always allow", picking it leaves only qbot's approval next time.
+
 Ask qbot about trains in Israel in any chat, in English or Hebrew: "when is the next train from Tel Aviv to
 Haifa?", "which train gets me to Jerusalem by 9:00 tomorrow?". There is nothing to set up. The times are
 Israel Railways' timetable and announcements, not live delays, and come from the API behind its website, which

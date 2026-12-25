@@ -18,7 +18,9 @@ web Inbox, `inbox_path(id)`.
 
 **A Question** (qbot#116): a kind with `answer_max=` waits for the Owner's words. Answering it is
 approving it with `text` (kept in `owner_text`), skipping it is rejecting it, and `question` in its
-view holds the suggested answers and the answer.
+view holds the suggested answers and the answer. One with `choices_only=` (what an MCP server asks
+to confirm, qbot#121) takes only one of its choices, and no message in the chat answers it. It
+doesn't count towards `MAX_PROPOSALS_PER_TASK`: the Owner already approved its call, or let it run.
 
 Everything here reads what the agent reported as untrusted: a paused call counts only if its tool
 is marked for approval and its arguments pass the tool's strict input. Otherwise it is refused
@@ -82,6 +84,7 @@ NO_SUCH_PROPOSAL = "There's no such Proposal."
 NO_SUCH_BUTTON = "This Proposal has no such button."
 NOTHING_TO_EDIT = "This Proposal has nothing to edit."
 NO_ANSWER = "Write an answer, or choose Skip."
+PICK_ONE = "Choose one of its buttons. Nothing was done."
 TOOL_GONE = "qbot no longer has the tool this Proposal is for, so it can't run as you edited it."
 
 Status = Literal["waiting", "approved", "rejected"]
@@ -112,6 +115,8 @@ class QuestionView(BaseModel):
     maxLength: int
     # The Owner's answer; None until then, or when they skipped it.
     answer: str | None
+    # Only one of `choices` answers it, and it is rejected rather than skipped.
+    choicesOnly: bool = False
 
 
 class ProposalView(BaseModel):
@@ -145,7 +150,8 @@ class ProposalView(BaseModel):
         button the one pressed, "Approved (Save as draft)". A Question is "Answered" or
         "Skipped"."""
         if self.question is not None:
-            return {"approved": "Answered", "rejected": "Skipped"}.get(self.status, "")
+            no = "Rejected" if self.question.choicesOnly else "Skipped"
+            return {"approved": "Answered", "rejected": no}.get(self.status, "")
         if self.status == "rejected":
             return "Rejected"
         if self.status != "approved":
@@ -246,7 +252,9 @@ def open_pause(
     if pauses >= MAX_PAUSES_PER_TASK:
         raise MalformedPause(f"qbot paused this Task more than {MAX_PAUSES_PER_TASK} times.")
     (proposed,) = db.execute(
-        "SELECT COUNT(*) FROM proposals WHERE task_id = ? AND status != 'refused'", (task_id,)
+        "SELECT COUNT(*) FROM proposals WHERE task_id = ? AND status != 'refused' "
+        "AND NOT choices_only",
+        (task_id,),
     ).fetchone()
     context = ToolContext(
         task_id=task_id,
@@ -272,6 +280,7 @@ def open_pause(
                 "edit_max": None,
                 "answer_max": None,
                 "choices": None,
+                "choices_only": False,
                 "title": "",
                 "detail": "",
                 "arguments": "{}",
@@ -286,7 +295,8 @@ def open_pause(
                     arguments = tool.input.model_validate_json(json.dumps(action.arguments))
                 except ValidationError as error:
                     raise NotProposable(validation_words(error)) from None
-                if proposed >= MAX_PROPOSALS_PER_TASK:
+                counted = not tool.proposal.choices_only
+                if counted and proposed >= MAX_PROPOSALS_PER_TASK:
                     raise NotProposable(TOO_MANY)
                 text = tool.proposal.describe(context, arguments)
                 editable = tool.proposal.editable
@@ -302,24 +312,25 @@ def open_pause(
                     "choices": json.dumps(text.choices, ensure_ascii=False)
                     if tool.proposal.answer_max is not None
                     else None,
+                    "choices_only": tool.proposal.choices_only,
                     "title": one_line(text.title, TITLE_LIMIT) or tool.proposal.label,
                     "detail": _detail(text.detail),
                     "arguments": arguments.model_dump_json(),
                     "status": "waiting",
                 }
-                proposed += 1
+                proposed += counted
                 waiting += 1
             except NotProposable as refused:
                 row["refusal"] = one_line(refused.reason, REFUSAL_LIMIT)
             db.execute(
                 "INSERT INTO proposals (id, task_id, thread_id, pause_id, interrupt_id, position, "
                 "tool, kind, kind_label, approve_label, second_label, edit_field, edit_label, "
-                "edit_max, answer_max, choices, title, detail, arguments, "
+                "edit_max, answer_max, choices, choices_only, title, detail, arguments, "
                 "status, refusal, created_at) VALUES (:id, "
                 ":task_id, :thread_id, :pause_id, :interrupt_id, :position, :tool, :kind, "
                 ":kind_label, :approve_label, :second_label, :edit_field, :edit_label, :edit_max, "
-                ":answer_max, :choices, :title, :detail, :arguments, :status, :refusal, "
-                ":created_at)",
+                ":answer_max, :choices, :choices_only, :title, :detail, :arguments, :status, "
+                ":refusal, :created_at)",
                 row
                 | {
                     "id": uuid.uuid4().hex,
@@ -344,7 +355,7 @@ def decisions(db: sqlite3.Connection, task_id: str) -> dict[str, list[Decision]]
     if latest is None:
         return None
     rows = db.execute(
-        "SELECT interrupt_id, status, refusal, answer_max FROM proposals "
+        "SELECT interrupt_id, status, refusal, answer_max, choices_only FROM proposals "
         "WHERE pause_id = ? ORDER BY rowid",
         (latest["pause_id"],),
     ).fetchall()
@@ -356,7 +367,8 @@ def decisions(db: sqlite3.Connection, task_id: str) -> dict[str, list[Decision]]
             case "approved":
                 decision = Decision(type="approve")
             case "rejected":
-                words = REJECTED if row["answer_max"] is None else SKIPPED
+                asked = row["answer_max"] is not None and not row["choices_only"]
+                words = SKIPPED if asked else REJECTED
                 decision = Decision(type="reject", message=words)
             case _:
                 decision = Decision(type="reject", message=row["refusal"] or REJECTED)
@@ -394,6 +406,7 @@ def _question_view(row: sqlite3.Row) -> QuestionView | None:
         choices=json.loads(row["choices"] or "[]"),
         maxLength=row["answer_max"],
         answer=row["owner_text"],
+        choicesOnly=bool(row["choices_only"]),
     )
 
 
@@ -462,10 +475,12 @@ def waiting_question(db: sqlite3.Connection, task_id: str) -> ProposalView | Non
 
 
 def waiting_questions(db: sqlite3.Connection, conversation_id: str) -> list[str]:
-    """The ids of the Questions waiting in a Conversation, oldest first."""
+    """The ids of the Questions waiting in a Conversation that a message may answer, oldest
+    first."""
     rows = db.execute(
         "SELECT p.id FROM proposals p JOIN conversation_tasks c ON c.task_id = p.task_id "
         "WHERE c.conversation_id = ? AND p.status = 'waiting' AND p.answer_max IS NOT NULL "
+        "AND NOT p.choices_only "
         "ORDER BY p.rowid",
         (conversation_id,),
     ).fetchall()
@@ -597,6 +612,8 @@ def _edit_words(label: str, text: str, error: ValidationError) -> str:
 def _answer(row: sqlite3.Row, text: str | None) -> str:
     """The Owner's answer to a Question, once it fits."""
     answer = (text or "").replace("\x00", "").strip()
+    if row["choices_only"] and answer not in json.loads(row["choices"] or "[]"):
+        raise DecisionRefused(PICK_ONE)
     if not answer:
         raise DecisionRefused(NO_ANSWER)
     if len(answer) > row["answer_max"]:
@@ -659,7 +676,7 @@ def decide(
             raise LookupError(proposal_id)
         return view
     row = db.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
-    question = found.question is not None
+    question = found.question is not None and not found.question.choicesOnly
     if found.status != "waiting":
         raise AlreadyDecided(found.status, question=question)
     owner_text: str | None = None
