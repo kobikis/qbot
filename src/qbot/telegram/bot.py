@@ -42,6 +42,7 @@ from qbot.lists.items import (
     list_lines,
     parse_list_command,
 )
+from qbot.questions.answers import answer_message
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import parse_save_as_skill
 from qbot.surfaces import actions, videos
@@ -495,7 +496,8 @@ class TelegramBot:
         self, chat_id: int, text: str, files: list[SentFileRef], reply_to: int | None
     ) -> None:
         """Starts a Task: in the Conversation of the bot's message it replies to; else, unless
-        `/new` came before it, in the last one asked here within 30 minutes; else a new one."""
+        `/new` came before it, in the last one asked here within 30 minutes; else a new one. When
+        that Conversation's Task waits on a Question, a message with no files answers it."""
         sent: list[SentFile] = []
         for file in files:
             got = await self._download(file)
@@ -525,6 +527,8 @@ class TelegramBot:
             return None if fresh else store.continued(db, chat_id, now)
 
         conversation_id = await self._db(conversation)
+        if not checked and await self._answer(chat_id, conversation_id, text, reply_to):
+            return
 
         def followed(db: sqlite3.Connection, task_id: str) -> None:
             store.add_task(db, task_id, chat_id, "asked", now)
@@ -536,6 +540,42 @@ class TelegramBot:
         except UnknownConversation:
             view = await self._tasks.start(text, checked, then=followed)
         await self._status_message(chat_id, view)
+
+    async def _answer(
+        self, chat_id: int, conversation_id: str | None, text: str, reply_to: int | None
+    ) -> bool:
+        """The message as the answer to the Question its Conversation waits on: the one it
+        replies to, else the oldest. False when none waits."""
+
+        def replied(db: sqlite3.Connection) -> str | None:
+            posted = store.posted(db, "proposal").items()
+            return next(
+                (
+                    ref
+                    for ref, (chat, message, _) in posted
+                    if (chat, message) == (chat_id, reply_to)
+                ),
+                None,
+            )
+
+        question_id = None if reply_to is None else await self._db(replied)
+        try:
+            answered = await answer_message(
+                self._database,
+                self._tasks,
+                self._clock,
+                conversation_id,
+                text,
+                question_id=question_id,
+            )
+        except inbox.DecisionRefused as refused:
+            await self.send(chat_id, str(refused), "why an answer couldn't be taken")
+            return True
+        if answered is None:
+            return False
+        self._spawn(self.sweep())  # The question's message says how it was answered.
+        self.follow(answered.task_id)
+        return True
 
     async def _status_message(self, chat_id: int, view: TaskView) -> None:
         """The Task's "working on it" message (or "Queued: …"), then followed until it ends."""
@@ -653,7 +693,14 @@ class TelegramBot:
         try:
             view = await self._db(
                 lambda db: inbox.decide(
-                    db, proposal_id, approve=press.approve, now=stamp, choice=press.choice
+                    db,
+                    proposal_id,
+                    approve=press.approve,
+                    now=stamp,
+                    choice=press.choice,
+                    text=None
+                    if press.answer is None
+                    else inbox.suggested(db, proposal_id, press.answer),
                 )
             )
         except LookupError:
@@ -664,7 +711,7 @@ class TelegramBot:
             return
         if view.taskId is not None:
             await self._tasks.after_decision(view.taskId)
-        await answer("Approved." if press.approve else "Rejected.")
+        await answer(words.pressed(view))
         await edit(words.proposal_decided(view))
         await self._db(lambda db: store.settle(db, "proposal", proposal_id))
         if view.taskId is not None:
@@ -830,13 +877,21 @@ class TelegramBot:
             posted = store.posted(db, "proposal")
             waiting = [p for p in inbox.listing(db) if p.status == "waiting" and p.id not in posted]
             settled = {ref: inbox.get(db, ref) for ref, (_, _, done) in posted.items() if not done}
-            return posted, waiting, settled
+            return posted, waiting, settled, store.continued(db, owner, now)
 
-        posted, waiting, unsettled = await self._db(read)
+        now = self._clock()
+        posted, waiting, unsettled, continued = await self._db(read)
         for proposal in waiting:
-            said, keyboard = words.proposal(proposal)
-            message_id = await self.send(owner, said, "a Proposal to approve", keyboard)
+            if proposal.question is not None:
+                here = continued is not None and proposal.conversationId == continued
+                said, keyboard = words.question(proposal, here=here)
+            else:
+                said, keyboard = words.proposal(proposal)
+            message_id = await self.send(owner, said, "a Proposal to decide", keyboard)
             await self._db(store.add_post, "proposal", proposal.id, owner, message_id)
+            if proposal.question is not None and message_id is not None and proposal.taskId:
+                # A reply to it is the answer, wherever its Task was asked.
+                await self._db(store.add_message, owner, message_id, proposal.taskId)
         for ref, view in unsettled.items():
             if view is not None and view.status == "waiting":
                 continue

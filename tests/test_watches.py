@@ -306,6 +306,7 @@ class TestMakingAWatchInChat:
             "kind": "watch",
             "kindLabel": "Watch",
             "approveLabel": "Approve",
+            "question": None,
             "secondLabel": None,
             "choice": None,
             "edit": None,

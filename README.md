@@ -22,7 +22,8 @@ You talk to it in its web UI, in Slack and in Telegram.
 
 A message becomes a Task, handed to the agent's container with a key of its own. The gateway checks that key, the
 Task's limits and any approval on every call, then runs the tool in the app. When the agent makes a Proposal, the
-Task pauses in the Inbox until you decide.
+Task pauses in the Inbox until you decide. When it needs an answer from you mid-Task, it asks: your next message in
+that chat, a suggested answer or Skip lets it carry on.
 
 Why it's shaped this way: `docs/adr/`. The words it uses: `GLOSSARY.md`.
 

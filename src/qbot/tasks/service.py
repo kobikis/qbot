@@ -16,6 +16,7 @@ as it comes, keeps it in the database, and tells whoever watches (the Chat page,
 
 **Waiting for the Owner** (qbot#8): a run that pauses before a tool marked for approval
 (`qbot.inbox`) leaves its Task "waiting": its Proposals are in the Inbox and no run is under way.
+A Question among them (`qbot.questions`) is in its view, and waits for the Owner's answer.
 `after_decision` starts (or queues) the next run once they are all decided, with the decisions
 (`TaskRequest.decisions`). A waiting Task survives a restart: its thread is checkpointed in the
 app's database, and `recover_unfinished` leaves it alone.
@@ -65,6 +66,7 @@ from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.usage import Usage
 from qbot.inbox import store as inbox
+from qbot.inbox.store import ProposalView
 from qbot.model import monthly
 from qbot.model import settings as model_settings
 from qbot.model.catalog import dollars
@@ -159,6 +161,8 @@ class TaskView(BaseModel):
     plain: bool = False
     # What the model asked qbot to draw under the answer (`qbot.charts`, qbot#84).
     charts: list[Chart] = Field(default_factory=list[Chart])
+    # While it is "waiting" on a Question (`qbot.questions`, qbot#116): what it asks the Owner.
+    question: ProposalView | None = None
 
 
 class AgentStatus(BaseModel):
@@ -177,7 +181,7 @@ _VIEW_SQL = (
 )
 
 
-def _view(row: Any) -> TaskView:
+def _view(db: sqlite3.Connection, row: Any) -> TaskView:
     paused = row["status"] == "working" and row["paused_at"] is not None
     queued = row["status"] == "working" and not paused and bool(row["waiting"])
     return TaskView(
@@ -198,6 +202,7 @@ def _view(row: Any) -> TaskView:
         cost=None if row["cost"] is None else TaskCost.model_validate_json(row["cost"]),
         plain=bool(row["plain_answer"]),
         charts=charts_from_json(row["charts"]),
+        question=inbox.waiting_question(db, row["id"]) if paused else None,
     )
 
 
@@ -472,9 +477,9 @@ class TaskService:
     def get(self, task_id: str) -> TaskView | None:
         with self._database.read() as db:
             row = db.execute(f"{_VIEW_SQL} WHERE t.id = ?", (task_id,)).fetchone()
-            queued = None if row is not None else conversations.queued(db, task_id)
-        if row is not None:
-            return _view(row)
+            if row is not None:
+                return _view(db, row)
+            queued = conversations.queued(db, task_id)
         return None if queued is None else _queued_view(queued)
 
     def conversation(self, conversation_id: str, limit: int = 100) -> list[TaskView]:
@@ -502,7 +507,7 @@ class TaskService:
                 "ORDER BY started_at, seq",
                 (limit,),
             ).fetchall()
-        return [_view(row) for row in rows]
+            return [_view(db, row) for row in rows]
 
     def agent_status(self) -> AgentStatus:
         with self._database.read() as db:

@@ -363,7 +363,7 @@ def test_the_system_prompt_says_to_look_things_up_or_ask_first() -> None:
     prompt = system_prompt(datetime(2026, 12, 19, 9, 0, tzinfo=UTC))
 
     assert "never from general knowledge alone" in prompt
-    assert "ask for all of it in one short message and do nothing else yet" in prompt
+    assert "ask for all of it in one question with ask_owner and do nothing else" in prompt
     assert "do the web research first" in prompt
 
 

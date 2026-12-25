@@ -85,12 +85,16 @@ A helper qbot hands one part of a Task to, which reports back. It works within t
 _Avoid_: Task, worker, child agent
 
 **Inbox**:
-Where everything qbot proposes waits for the Owner's Approve or Reject.
+Where everything qbot proposes waits for the Owner's Approve or Reject, and its Questions wait for an answer.
 _Avoid_: Queue, approvals list, notifications
 
 **Proposal**:
 Something qbot would do or keep that only takes effect once the Owner approves it, such as a Schedule or Watch, a Skill, a Reply, a call to an Ask tool, or a changed list value. One proposed after qbot read external content says so.
 _Avoid_: Request, suggestion, pending action
+
+**Question**:
+Something qbot asks the Owner in the middle of a Task, which waits for the answer and then carries on with it. The Owner answers in their own words, picks a suggested answer or skips it. It never stands in for an approval. Only the Owner's own Tasks ask one, not a Schedule's or a Watch's.
+_Avoid_: Clarification, prompt, form
 
 **Private read**:
 qbot reading something of the Owner's that isn't public during a Task, such as a Note, a List, recalled Memory, or mail and calendar through an app. Facts are the Owner's instructions, not a private read. A search that finds nothing isn't one. Nor is calling a connection the Owner said answers with public data. After one, tools that could carry what was read to someone else are closed for the rest of the Task.

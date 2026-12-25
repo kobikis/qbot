@@ -31,6 +31,7 @@ from support.fake_telegram import GROUP, OWNER, STRANGER, TOKEN, FakeFile, FakeT
 from support.fakes import MemorySecretStore
 from support.media import JPEG, OGG, PNG
 from support.proposing_model import proposing, reply_call
+from support.question_scripts import ASK, question_model
 from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
 
 WORKING = "Asked qbot. It's working on it."
@@ -686,6 +687,97 @@ class TestEditableProposals:
         assert decided.text.endswith("\nApproved (Send).")
         assert decided.buttons is None
         eventually(lambda: [r.text for r in REPLIES] == ["Late! Go ahead."])
+
+
+class TestQuestions:
+    """qbot asks a question mid-Task (qbot#116): a button or the next message answers it."""
+
+    HOTEL = f"{ASK} Which hotel? | Sea View | Old Town"
+
+    @pytest.fixture
+    def asked(self, settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Phone]:
+        opened = Phone(settings, authenticator, question_model(), tools=rule_tools())
+        yield opened
+        opened.close()
+
+    def _question(self, phone: Phone) -> Sent:
+        return eventually(
+            lambda: next((m for m in phone.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
+
+    def _now(self, phone: Phone, question: Sent) -> Sent:
+        return next(
+            m for m in phone.telegram.messages(OWNER["id"]) if m.message_id == question.message_id
+        )
+
+    def test_a_suggested_answers_button_answers_it(self, asked: Phone) -> None:
+        asked.telegram.message(OWNER, self.HOTEL)
+        question = self._question(asked)
+        assert question.text == (
+            "Question: Which hotel?\n\nSend me your answer, or /new first to ask something else."
+        )
+        assert [[b["text"] for b in row] for row in question.buttons or []] == [
+            ["Sea View"],
+            ["Old Town"],
+            ["Skip"],
+        ]
+        eventually(lambda: asked.to_owner()[0] == "Waiting for your answer")
+
+        press = asked.telegram.press(OWNER, question.message_id, question.data("Old Town"))
+
+        eventually(lambda: asked.telegram.answers() == [(press, "Answered.")])
+        eventually(lambda: any("The Owner answered: Old Town" in text for text in asked.to_owner()))
+        eventually(lambda: self._now(asked, question).buttons is None)
+        assert self._now(asked, question).text == "Question: Which hotel?\nAnswered: Old Town"
+
+    def test_the_next_message_answers_it(self, asked: Phone) -> None:
+        asked.telegram.message(OWNER, self.HOTEL)
+        question = self._question(asked)
+
+        asked.telegram.message(OWNER, "the cheaper one")
+
+        eventually(
+            lambda: any("The Owner answered: the cheaper one" in t for t in asked.to_owner())
+        )
+        eventually(
+            lambda: (
+                self._now(asked, question).text
+                == "Question: Which hotel?\nAnswered: the cheaper one"
+            )
+        )
+        assert len(asked.client.get("/api/tasks").json()) == 1
+
+    def test_skip_carries_on_and_new_asks_something_else(self, asked: Phone) -> None:
+        asked.telegram.message(OWNER, self.HOTEL)
+        question = self._question(asked)
+
+        asked.telegram.message(OWNER, "/new")
+        eventually(lambda: "New conversation" in asked.to_owner()[-1])
+        asked.telegram.message(OWNER, "what's on today?")
+        eventually(lambda: "Done: what's on today?" in "\n".join(asked.to_owner()))
+        assert self._now(asked, question).buttons is not None
+
+        asked.telegram.press(OWNER, question.message_id, question.data("Skip"))
+        eventually(
+            lambda: any("The Owner skipped this question" in text for text in asked.to_owner())
+        )
+        eventually(lambda: self._now(asked, question).text == "Question: Which hotel?\nSkipped.")
+
+    def test_a_reply_answers_one_asked_on_the_web(self, asked: Phone) -> None:
+        asked.telegram.message(OWNER, "hello")  # Telegram's bots can't write first.
+        eventually(lambda: "Done: hello" in "\n".join(asked.to_owner()))
+        asked.client.post("/api/tasks", json={"text": self.HOTEL})
+        eventually(lambda: asked.client.get("/api/inbox").json()["proposals"])
+        asked.sweep()
+        question = self._question(asked)
+        assert question.text.endswith("\n\nReply to this message with your answer.")
+
+        asked.telegram.reply(OWNER, "Sea View", question.message_id)
+
+        eventually(
+            lambda: asked.task(self.HOTEL)["answer"] == "Approved: The Owner answered: Sea View"
+        )
+        assert len(asked.client.get("/api/tasks").json()) == 2
 
 
 class TestFittingOneMessage:

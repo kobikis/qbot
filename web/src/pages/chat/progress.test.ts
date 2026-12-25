@@ -40,6 +40,11 @@ describe("a Task's status line", () => {
     expect(statusLine({ ...working, status: "waiting" }, at("2026-12-18T11:00:00Z"))).toBe("Waiting for your approval in the Inbox");
   });
 
+  test("asks for an answer while a Question of it waits", () => {
+    const question = { title: "Which hotel?" } as Task["question"];
+    expect(statusLine({ ...working, status: "waiting", question }, at("2026-12-18T11:00:00Z"))).toBe("Waiting for your answer");
+  });
+
   test("says how long it took once it ended", () => {
     expect(statusLine({ ...working, status: "done", endedAt: "2026-12-18T10:02:05+00:00" }, at("2026-12-18T11:00:00Z"))).toBe("Done in 2m 05s");
     expect(statusLine({ ...working, status: "failed", endedAt: "2026-12-18T10:00:07+00:00" }, at("2026-12-18T11:00:00Z"))).toBe("Failed after 7s");

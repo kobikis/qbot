@@ -21,6 +21,7 @@ import {
   type Choice,
   type Proposal,
 } from "./proposals";
+import { QuestionButtons } from "./question-buttons";
 
 /** How often the Inbox looks for new Proposals while it is open. */
 const REFRESH_MS = 10_000;
@@ -168,7 +169,8 @@ function AllProposals() {
 /**
  * One Proposal: its kind, what would happen (plain text), the Task it came from, and Approve and
  * Reject while it waits. A kind with an editable field shows it as a text box filled with what
- * the agent wrote, and a kind with a second approve button shows it beside the first.
+ * the agent wrote, and a kind with a second approve button shows it beside the first. A Question
+ * has a box for the Owner's answer, its suggested answers and Skip instead.
  */
 function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -176,6 +178,7 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
   const textId = useId();
   const waiting = proposal.status === "waiting";
   const edit = proposal.edit ?? null;
+  const question = proposal.question ?? null;
   const left = edit === null ? null : charactersLeft(text, edit.maxLength);
 
   async function decide(decision: "approve" | "reject", choice: Choice = "approve") {
@@ -239,6 +242,21 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
             </p>
           </div>
         ))}
+      {question !== null &&
+        (waiting ? (
+          <>
+            <label htmlFor={textId} className="text-xs font-medium text-muted-foreground">
+              Your answer
+            </label>
+            <Textarea id={textId} value={text} rows={2} maxLength={question.maxLength} dir={textDirection(text)} onChange={(event) => setText(event.target.value)} />
+          </>
+        ) : (
+          question.answer !== null && (
+            <p data-testid="question-answer" dir={textDirection(question.answer)} className="m-0 rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
+              {question.answer}
+            </p>
+          )
+        ))}
       {proposal.taskId !== null ? (
         <p className="m-0 truncate text-xs text-muted-foreground">
           From your Task:{" "}
@@ -255,7 +273,9 @@ function ProposalItem({ proposal, onDecided }: { proposal: Proposal; onDecided: 
           </p>
         )
       )}
-      {waiting ? (
+      {waiting && question !== null ? (
+        <QuestionButtons proposal={proposal} typed={text} onDecided={onDecided} />
+      ) : waiting ? (
         <div className="flex flex-wrap gap-2 pt-1">
           <Button type="button" size="sm" disabled={busy} onClick={() => void decide("approve")}>
             <Check aria-hidden />
