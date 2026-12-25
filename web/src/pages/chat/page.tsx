@@ -10,7 +10,7 @@ import { api, problem } from "@/lib/api";
 import { textDirection } from "@/lib/text-direction";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { conversationDetail, tasksPath, type Conversations, type ConversationSummary } from "./conversations";
+import { conversationDetail, tasksPath, withSentSince, type Conversations, type ConversationSummary } from "./conversations";
 import { costBreakdown, costLine } from "./cost";
 import { MessageFiles, sentFiles } from "./message-files";
 import { AUTO, conversationPath, pickerChoices, type PickerSource } from "./model-picker";
@@ -102,7 +102,7 @@ export default function ChatPage() {
     } else {
       setTasks((shown) => (shown?.length !== 0 && shown?.every((task) => task.conversationId === open) ? shown : undefined));
       api<Task[]>(tasksPath(open)).then(
-        (loaded) => current && setTasks(loaded),
+        (listed) => current && setTasks((shown) => withSentSince(listed, shown)),
         (caught: unknown) => current && setLoadError(problem(caught)),
       );
     }

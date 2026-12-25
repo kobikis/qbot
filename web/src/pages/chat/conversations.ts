@@ -1,3 +1,5 @@
+import type { Task } from "./tasks";
+
 /** The Chat page's Conversations: the open one is `?chat=<id>` in the address; none open is a
  * new chat, whose first message starts a Conversation. */
 
@@ -26,6 +28,13 @@ export function chatHref(conversationId: string | null): string {
 /** The API path of the open Conversation's Tasks. */
 export function tasksPath(open: string): string {
   return `/api/tasks?conversation=${encodeURIComponent(open)}`;
+}
+
+/** The open Conversation's Tasks once its list arrives. A Task sent while the list was on its way
+ * isn't in it: it stays shown, after the listed ones. */
+export function withSentSince(listed: readonly Task[], shown: readonly Task[] | undefined): readonly Task[] {
+  const ids = new Set(listed.map((task) => task.id));
+  return [...listed, ...(shown ?? []).filter((task) => !ids.has(task.id))];
 }
 
 /** "3 Tasks · 19 Dec": how much is in a Conversation, and when the Owner last wrote in it. */

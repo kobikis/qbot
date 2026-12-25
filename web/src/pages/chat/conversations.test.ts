@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { chatHref, conversationDetail, tasksPath } from "./conversations";
+import { chatHref, conversationDetail, tasksPath, withSentSince } from "./conversations";
+import type { Task } from "./tasks";
 
 const conversation = { id: "c1", title: "Plan my day", startedAt: "2026-12-18T10:00:00+00:00", activeAt: "2026-12-19T10:00:00+00:00", taskCount: 3 };
 
@@ -16,4 +17,11 @@ test("a listed Conversation says how many Tasks it has", () => {
 test("a Conversation opens at /chat?chat=<id>; without one, a new chat", () => {
   expect(chatHref("ab12")).toBe("/chat?chat=ab12");
   expect(chatHref(null)).toBe("/chat");
+});
+
+test("a Task sent while the Conversation's list was loading stays shown", () => {
+  const task = (id: string, status: Task["status"]) => ({ id, status }) as Task;
+  const listed = [task("first", "working")];
+  expect(withSentSince(listed, [task("first", "queued"), task("follow-up", "queued")])).toEqual([task("first", "working"), task("follow-up", "queued")]);
+  expect(withSentSince(listed, undefined)).toEqual(listed);
 });
