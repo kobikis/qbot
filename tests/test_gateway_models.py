@@ -60,6 +60,44 @@ def test_a_streamed_claude_answer_is_counted_and_priced(settings: Settings) -> N
     assert abs(grant.usage.usd - 0.005) < 1e-9
 
 
+def test_a_harder_task_may_also_call_its_subagents_model_each_at_its_own_price(
+    settings: Settings,
+) -> None:
+    forwarded: list[str] = []
+
+    def anthropic(request: httpx.Request) -> httpx.Response:
+        forwarded.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json={"usage": {"input_tokens": 10_000, "output_tokens": 0}})
+
+    gateway = make_gateway(settings, _store(), upstream=anthropic)
+    grant = gateway.open(
+        "task-1",
+        "thread-1",
+        ModelChoice(provider="anthropic", name="claude-sonnet-5-6"),
+        subagent_model=ModelChoice(provider="anthropic", name="claude-haiku-5-5"),
+        budget_usd=0.021,
+    )
+    with agent_client(gateway, grant) as client:
+        third = client.post("/anthropic/v1/messages", json=_message_call("claude-opus-5-5"))
+        main = client.post("/anthropic/v1/messages", json=_message_call("claude-sonnet-5-6"))
+        # 10,000 in: $0.02 on Sonnet 5.6.
+        after_main = grant.usage.usd
+        subagent = client.post("/anthropic/v1/messages", json=_message_call("claude-haiku-5-5"))
+        # And $0.001 on Haiku 5.5, which spends the rest of the one budget.
+        after_subagent = grant.usage.usd
+        spent = client.post("/anthropic/v1/messages", json=_message_call("claude-haiku-5-5"))
+
+    assert third.status_code == 403
+    assert third.json() == {
+        "detail": "This Task runs on claude-sonnet-5-6 and claude-haiku-5-5 only."
+    }
+    assert (main.status_code, subagent.status_code) == (200, 200)
+    assert abs(after_main - 0.02) < 1e-9
+    assert abs(after_subagent - 0.021) < 1e-9
+    assert spent.status_code == 402
+    assert forwarded == ["claude-sonnet-5-6", "claude-haiku-5-5"]
+
+
 def test_once_the_budget_is_spent_claude_isnt_called_again(settings: Settings) -> None:
     calls: list[httpx.Request] = []
 

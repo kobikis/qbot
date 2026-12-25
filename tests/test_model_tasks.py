@@ -138,6 +138,53 @@ def test_a_harder_request_runs_on_the_model_for_harder_requests(
     assert view["cost"]["usd"] == pytest.approx(0.058 + QUESTION_USD, abs=1e-6)
 
 
+def test_a_harder_requests_subagent_runs_on_the_routine_model_at_its_price(
+    owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
+) -> None:
+    anthropic_fake.verdict = "harder"
+
+    view = _run(owner_on_fakes, "Plan my trip, and hand over the reading")
+
+    assert view["status"] == "done", view["failure"]
+    assert view["answer"] == fake_anthropic.ANSWER
+    # The agent hands a part over, its Subagent reads and reports, the agent answers.
+    assert [(body["model"], _effort(body)) for body in anthropic_fake.bodies] == [
+        ("claude-sonnet-5-6", "high"),
+        ("claude-haiku-5-5", None),
+        ("claude-sonnet-5-6", "high"),
+    ]
+    assert fake_anthropic.PART in _text(anthropic_fake.bodies[1]["messages"][0]["content"])
+    # Two calls on Sonnet 5.6 ($0.029 each), one on Haiku 5.5 ($0.00145), and the question.
+    assert view["cost"]["usd"] == pytest.approx(0.05945 + QUESTION_USD, abs=1e-6)
+    # The Owner sees the model that answered.
+    assert view["model"] == "Sonnet 5.6"
+
+
+@pytest.mark.parametrize(
+    ("text", "body", "model", "effort"),
+    [
+        ("Hand it: hand over the reading", {}, "claude-haiku-5-5", "medium"),
+        ("opus: hand over the reading", {}, "claude-opus-5-5", None),
+        ("hand over the reading", {"model": "claude-sonnet-5-6"}, "claude-sonnet-5-6", "high"),
+    ],
+    ids=["routine", "named", "picked"],
+)
+def test_a_routine_or_named_tasks_subagent_runs_on_the_tasks_own_model(
+    owner_on_fakes: TestClient,
+    anthropic_fake: FakeAnthropic,
+    text: str,
+    body: dict[str, str],
+    model: str,
+    effort: str | None,
+) -> None:
+    view = _run(owner_on_fakes, text, **body)
+
+    assert view["status"] == "done", view["failure"]
+    assert [(sent["model"], _effort(sent)) for sent in anthropic_fake.bodies] == [
+        (model, effort)
+    ] * 3
+
+
 def test_when_the_question_fails_the_request_runs_on_the_model_for_harder_requests(
     owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
 ) -> None:
@@ -579,7 +626,11 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
                 async with database.transaction() as db:
                     model_settings.save(
                         db,
-                        replace(model_settings.load(db), harder_model="claude-opus-5-5"),
+                        replace(
+                            model_settings.load(db),
+                            routine_model="claude-sonnet-5-6",
+                            harder_model="claude-opus-5-5",
+                        ),
                     )
             return await super().turn(messages)
 
@@ -601,6 +652,12 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
     assert resumed.resume
     # No API key saved: the routing question fails, so each runs on the harder model.
     assert first.model.name == resumed.model.name == "claude-sonnet-5-6"
+    assert _subagents(first) == _subagents(resumed) == "claude-haiku-5-5"
     assert view["model"] == "Sonnet 5.6"
+    assert _subagents(next_task) == "claude-sonnet-5-6"
     assert next_task.model.name == "claude-opus-5-5"
     assert later["model"] == "Opus 5.5"
+
+
+def _subagents(request: TaskRequest) -> str | None:
+    return request.subagent_model.name if request.subagent_model is not None else None

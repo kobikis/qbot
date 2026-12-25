@@ -10,6 +10,7 @@ outgrows the context: deepagents can't learn the size from Ollama itself.
 reach the gateway's app with no socket. In the container both are left out.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -57,6 +58,14 @@ NEWER_CLAUDE_PROFILES: dict[str, ModelProfile] = {
 }
 
 
+@dataclass(frozen=True)
+class AgentModels:
+    """The chat models of one Task: the agent's, and its Subagents' if they run on another."""
+
+    main: BaseChatModel
+    subagent: BaseChatModel | None = None
+
+
 def ollama_limits(context_tokens: int | None) -> tuple[int, int, int]:
     """(num_ctx, the most tokens of one answer, the most tokens of input): a quarter of the
     context is kept for the answer."""
@@ -101,4 +110,24 @@ def gateway_model(
         stop=None,
         http_async_client=anthropic_client,
         profile=NEWER_CLAUDE_PROFILES.get(request.model.name),
+    )
+
+
+def gateway_models(
+    request: TaskRequest,
+    *,
+    anthropic_client: Any = None,
+    ollama_transport: httpx.AsyncBaseTransport | None = None,
+) -> AgentModels:
+    """The Task's model, and its Subagents' (`TaskRequest.subagent_model`) if that is another."""
+
+    def model(asked: TaskRequest) -> BaseChatModel:
+        return gateway_model(
+            asked, anthropic_client=anthropic_client, ollama_transport=ollama_transport
+        )
+
+    if request.subagent_model is None:
+        return AgentModels(model(request))
+    return AgentModels(
+        model(request), model(request.model_copy(update={"model": request.subagent_model}))
     )

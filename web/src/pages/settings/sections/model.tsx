@@ -233,8 +233,8 @@ function ModelForm({ model, onSaved }: { model: ModelView; onSaved: (model: Mode
             <Label id={`${id}-routine`}>Routine model</Label>
             <SegmentedControl labelledBy={`${id}-routine`} choices={claudeChoices} value={routineModel} onChange={setRoutineModel} />
             <Hint>
-              For most requests, and every Schedule and Watch. Before each request of yours, qbot asks it one short question: is this routine, or
-              does it need more reasoning?
+              For most requests, every Schedule and Watch, and the reading that a harder request hands to a helper. Before each request of
+              yours, qbot asks it one short question: is this routine, or does it need more reasoning?
             </Hint>
           </div>
 

@@ -3,7 +3,8 @@ socket, and the agent image's smoke test, tests/agent_smoke.py) and for Settings
 
 Its script: the first call answers with a `write_todos` tool call (a Plan), the next with a
 final text. A question with "keep going" in it never ends: every call writes the Plan again (for
-the per-Task budget). It remembers every request's key, so a test can check the gateway added the
+the per-Task budget). One with "hand over" in it hands a part to a Subagent (`PART`), which reports
+back at once. It remembers every request's key, so a test can check the gateway added the
 Owner's and never passed the agent's. With no `expected_key` it takes any key, except one with
 "refused" in it (refused as Claude refuses a revoked key) or "no-credit" (an account out of
 credit). Each answer reports `usage`.
@@ -29,6 +30,10 @@ from qbot.model.routing import CLASSIFY_SYSTEM
 
 ANSWER = "The gateway works: this answer came from the fake model server."
 KEEP_GOING = "keep going"
+HAND_OVER = "hand over"
+# What the Subagent is asked, and what it reports.
+PART = "Read the long thread."
+REPORT = "The thread settles on Tuesday."
 NO_CREDIT = (
     "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing "
     "to upgrade or purchase credits."
@@ -78,6 +83,16 @@ class FakeAnthropic:
         first = _text(body["messages"][0]["content"])
         if answered and KEEP_GOING not in first:
             return [{"type": "text", "text": ANSWER}], "end_turn"
+        if PART in first:
+            return [{"type": "text", "text": REPORT}], "end_turn"
+        if HAND_OVER in first:
+            part = {
+                "type": "tool_use",
+                "id": f"toolu_{len(self.bodies)}",
+                "name": "task",
+                "input": {"description": PART, "subagent_type": "general-purpose"},
+            }
+            return [part], "tool_use"
         call = {
             "type": "tool_use",
             "id": f"toolu_{len(self.bodies)}",

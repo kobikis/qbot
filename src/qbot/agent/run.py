@@ -42,7 +42,9 @@ them with `tool_search` (`qbot.agent.tool_search`), which never finds a closed o
 **Subagents** (ADR-0003): deepagents' default general-purpose Subagent is replaced by qbot's own
 (same name, so deepagents doesn't add its default), as deepagents' Subagents don't inherit the
 parent's middleware. It carries qbot's own middleware (private reads, Skills, Facts) in the
-parent's order, and has the parent's tools, backend and `interrupt_on`.
+parent's order, and has the parent's tools, backend and `interrupt_on`. It runs on the parent's
+model unless `run_task` is given a `subagent_model`: a harder request's Subagents run on the routine
+model (ADR-0006).
 """
 
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -117,13 +119,16 @@ SUBAGENT_PROMPT = (
 )
 
 
-def qbot_subagent(middleware: list[AgentMiddleware[Any, Any, Any]]) -> SubAgent:
-    """qbot's general-purpose Subagent, with its own instances of qbot's middleware (private
-    reads, Skills, Facts), which deepagents' default would lack."""
+def qbot_subagent(
+    middleware: list[AgentMiddleware[Any, Any, Any]], model: BaseChatModel
+) -> SubAgent:
+    """qbot's general-purpose Subagent on `model`, with its own instances of qbot's middleware
+    (private reads, Skills, Facts), which deepagents' default would lack."""
     return {
         "name": SUBAGENT_NAME,
         "description": SUBAGENT_DESCRIPTION,
         "system_prompt": SUBAGENT_PROMPT,
+        "model": model,
         "middleware": middleware,
     }
 
@@ -244,10 +249,18 @@ async def _input(agent: Any, request: TaskRequest, config: Any) -> tuple[Any, li
 
 
 async def run_task(
-    request: TaskRequest, *, gateway: GatewayClient, model: BaseChatModel, emit: Emit
+    request: TaskRequest,
+    *,
+    gateway: GatewayClient,
+    model: BaseChatModel,
+    emit: Emit,
+    subagent_model: BaseChatModel | None = None,
 ) -> None:
+    """Runs the Task on `model`, and its Subagents on `subagent_model` (missing, on `model`)."""
     try:
-        fit_context(model, request.context_tokens)
+        helper_model = subagent_model if subagent_model is not None else model
+        for each in (model, helper_model):
+            fit_context(each, request.context_tokens)
         found = await gateway_tools(gateway)
         skills = GatewaySkillFiles(gateway, await gateway_skills(gateway))
         backend = CompositeBackend(default=StateBackend(), routes={SKILLS_ROUTE: skills})
@@ -285,7 +298,7 @@ async def run_task(
             tools=found.tools,
             system_prompt=request.system_prompt,
             middleware=middleware,
-            subagents=[qbot_subagent(qbot_middleware())],
+            subagents=[qbot_subagent(qbot_middleware(), helper_model)],
             backend=backend,
             checkpointer=GatewayCheckpointSaver(gateway),
             interrupt_on=_interrupt_on(found.needs_approval),
