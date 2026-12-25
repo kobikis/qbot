@@ -12,6 +12,8 @@ draft when the Owner changed it.
   Gmail all the same (it sends what it is given there).
 - **Refused in words** while it is proposed (`NotProposable`) when Gmail isn't connected, or its
   `reply` or `create_draft` is Off: nothing waits in the Inbox.
+- **Refused too** when what would be sent holds a character the Owner couldn't see
+  (`qbot.mcp.visible`): words can be hidden in those. What the Owner writes is theirs, sent as is.
 - **A Gmail call that fails** is a line under the answer, the model's result and the log, and the
   Reply isn't counted as sent. It is never retried: a Task resumed after it ran finds its
   approval used, so a Reply is sent at most once.
@@ -40,6 +42,7 @@ from qbot.gateway.tools import (
 from qbot.mcp.client import CallResult, McpFailure
 from qbot.mcp.confirmations import Lines
 from qbot.mcp.service import Asking
+from qbot.mcp.visible import hidden
 from qbot.replies import examples, gmail
 from qbot.tasks import external_reads
 from qbot.tasks.events import one_line
@@ -83,6 +86,11 @@ NOT_ADDRESSES = (
     "sam@example.com. Put a name that has a comma in double quotes."
 )
 
+HIDDEN = (
+    "The reply's {field} holds characters the Owner couldn't see ({found}), so they can't approve "
+    "it. Propose it again without them."
+)
+
 
 class ProposeReply(ToolInput):
     message_id: Annotated[str, Field(min_length=1, max_length=200, pattern=MESSAGE_ID)]
@@ -111,6 +119,9 @@ def _describe(ctx: ToolContext, args: ProposeReply) -> ProposalText:
         raise NotProposable(TOOL_OFF.format(tools=" and ".join(gmail.TOOLS), off=" and ".join(off)))
     if gmail.addresses(args.to) is None:
         raise NotProposable(NOT_ADDRESSES)
+    for field, text in (("to", args.to), ("subject", args.subject), ("body", args.body)):
+        if found_hidden := hidden(text):
+            raise NotProposable(HIDDEN.format(field=field, found=", ".join(found_hidden[:5])))
     # The body is the editable field's: the Inbox shows it in its own box.
     return ProposalText(
         title=f"Reply to {args.to}: {args.subject}",

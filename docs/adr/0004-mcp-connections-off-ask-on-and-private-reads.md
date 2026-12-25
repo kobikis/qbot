@@ -210,4 +210,8 @@ worth less than being asked rarely and clearly.
   last, with Send (or Save draft) and Reject. Only Gmail's own server's `send_message`, `reply`
   and `create_draft`, and only when every argument is one of those: an attachment, an HTML body,
   an argument qbot doesn't know, a line break in an address or an invisible character anywhere,
-  and the exact JSON shows instead, which writes such a character out as `\uXXXX`. So nothing that would be sent is ever left out of what is approved.
+  and the exact JSON shows instead, which writes such a character out as `\uXXXX`. So nothing that
+  would be sent is ever left out of what is approved.
+- **A Reply** (amendment qbot#58) has no JSON to fall back on: one with an invisible character in
+  its To, subject or body is refused, and the agent told to write it again. The Owner's own edit is
+  sent as they left it.

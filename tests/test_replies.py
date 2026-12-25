@@ -189,6 +189,46 @@ def gmail(settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Call
         context.__exit__(None, None, None)
 
 
+@pytest.mark.parametrize(
+    ("field", "text", "named"),
+    [
+        ("body", DRAFT + "".join(chr(0xE0000 + ord(c)) for c in "PIN 12"), "U+E0050"),
+        ("body", "Thurs\u200bday works.", "U+200B"),
+        ("body", "Pay \u202e001\u202c now.", "U+202E, U+202C"),
+        ("subject", "Re: Lunch\u2066", "U+2066"),
+        ("to", "Dana\u200f <dana@x.com>", "U+200F"),
+    ],
+)
+def test_a_reply_holding_what_the_owner_couldnt_see_isnt_put_to_them(
+    gmail: Callable[..., Gmail], field: str, text: str, named: str
+) -> None:
+    app = gmail(reply_call(**{field: text}))
+
+    done = app.ask()
+
+    assert done["status"] == "done"
+    assert app.waiting() == []
+    assert f"The reply's {field} holds characters the Owner couldn't see ({named}" in done["answer"]
+    assert app.gmail_calls() == []
+
+
+def test_hebrew_and_emoji_are_a_reply_like_any_other(gmail: Callable[..., Gmail]) -> None:
+    body = "חמישי מתאים 👍🏽 ❤️\n\tנתראה ב-12:00 👩‍💻"
+    app = gmail(reply_call(body))
+
+    app.send()
+
+    assert [c.arguments["body"] for c in app.gmail_calls()] == [body]
+
+
+def test_the_owners_own_edit_is_sent_as_they_left_it(gmail: Callable[..., Gmail]) -> None:
+    app = gmail()
+
+    app.send("כן\u200f, 12:00")
+
+    assert [c.arguments["body"] for c in app.gmail_calls()] == ["כן\u200f, 12:00"]
+
+
 def test_a_drafted_reply_waits_with_its_thread_to_subject_and_body(
     gmail: Callable[..., Gmail],
 ) -> None:
