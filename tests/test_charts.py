@@ -2,7 +2,6 @@
 strictly and capped; qbot keeps them with the Task, once per call, says so under the answer, and
 the UI draws them. Nothing the model writes becomes markup, and nothing remote loads."""
 
-import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,6 +20,7 @@ from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
 from support.proposing_model import proposing
+from support.waiting import settled
 
 NVDA: dict[str, Any] = {
     "title": "NVDA over the past year",
@@ -146,20 +146,10 @@ def owner(settings: Settings, authenticator: SoftAuthenticator) -> Iterator[Test
         yield client
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] not in {"working", "queued"}:
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 def test_the_owner_gets_the_chart_with_the_answer(owner: TestClient) -> None:
     task = owner.post("/api/tasks", json={"text": "nvidia 1 year"}).json()
 
-    done = _settled(owner, task["id"])
+    done = settled(owner, task["id"])
 
     assert done["status"] == "done", done
     assert done["charts"] == [NVDA]

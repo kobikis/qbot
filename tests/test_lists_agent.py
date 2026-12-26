@@ -3,7 +3,6 @@ as its own, and says so under the answer; a changed value is a Proposal the Owne
 Inbox; it ticks and unticks items, and never removes or deletes. A List holding its items
 counts as external content for a Task that reads it."""
 
-import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +22,7 @@ from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
 from support.proposing_model import proposing
+from support.waiting import settled
 
 NOW = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)
 
@@ -266,16 +266,6 @@ def _change(value: str = "0521112233", key: str = "bub", name: str = "phones") -
     }
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] not in {"working", "queued"}:
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 def _reply(client: TestClient, text: str) -> str:
     return client.post("/api/tasks", json={"text": text}).json()["reply"]
 
@@ -285,7 +275,7 @@ def test_a_changed_value_waits_in_the_inbox_and_changes_only_on_approve(owner_wi
     _reply(client, "list phones: bub: 1234")
 
     task = client.post("/api/tasks", json={"text": "Bub's new number is 0521112233"}).json()
-    waiting = _settled(client, task["id"])
+    waiting = settled(client, task["id"])
     [proposal] = client.get("/api/inbox").json()["proposals"]
 
     assert waiting["status"] == "waiting"
@@ -299,7 +289,7 @@ def test_a_changed_value_waits_in_the_inbox_and_changes_only_on_approve(owner_wi
     assert _reply(client, "list phones bub") == "bub: 1234"
 
     client.post(f"/api/inbox/{proposal['id']}/approve")
-    done = _settled(client, task["id"])
+    done = settled(client, task["id"])
 
     assert done["answer"] == "Approved: Changed bub from 1234 to 0521112233 in phones."
     assert done["lines"] == ["Changed bub from 1234 to 0521112233 in phones."]
@@ -310,12 +300,12 @@ def test_a_rejected_value_stays(owner_with: Any) -> None:
     client: TestClient = owner_with(_change())
     _reply(client, "list phones: bub: 1234")
     task = client.post("/api/tasks", json={"text": "Bub's new number"}).json()
-    _settled(client, task["id"])
+    settled(client, task["id"])
     [proposal] = client.get("/api/inbox").json()["proposals"]
 
     client.post(f"/api/inbox/{proposal['id']}/reject")
 
-    assert _settled(client, task["id"])["status"] == "done"
+    assert settled(client, task["id"])["status"] == "done"
     assert _reply(client, "list phones bub") == "bub: 1234"
 
 
@@ -324,7 +314,7 @@ def test_a_value_change_for_no_such_key_never_reaches_the_inbox(owner_with: Any)
     _reply(client, "list phones: bub: 1234")
 
     task = client.post("/api/tasks", json={"text": "Dana's number"}).json()
-    done = _settled(client, task["id"])
+    done = settled(client, task["id"])
 
     assert done["status"] == "done"
     assert "phones has no key dana: add it with add_list_items." in done["answer"]

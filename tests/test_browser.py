@@ -5,7 +5,6 @@ Task. The app runs with a fake driver serving fixture pages (`support.fake_brows
 (`tests/test_browser_container.py`, `tests/test_browser_proxy.py`)."""
 
 import asyncio
-import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -59,6 +58,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.closing_area.connections.gateway_tools import CALLS
 from support.fake_browser import FakeBrowser
 from support.gateway import MODEL, agent_client
+from support.waiting import settled, until
 
 SEARCH = "https://stays.example/"
 RESULTS = "https://stays.example/results"
@@ -155,21 +155,10 @@ class App:
         return self.ended(response.json()["id"])
 
     def ended(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] not in ("working", "queued"):
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task didn't end.")
+        return settled(self.client, task_id)
 
     def until(self, check: Callable[[], bool], what: str) -> None:
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if check():
-                return
-            time.sleep(0.02)
-        raise AssertionError(f"Never: {what}.")
+        until(check, what)
 
 
 @contextmanager

@@ -2,7 +2,6 @@
 Owner's answer is the tool's result in the same Task, and Skip carries on without one."""
 
 import base64
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -23,6 +22,7 @@ from support.media import PNG
 from support.proposing_model import proposing as calling
 from support.question_scripts import AFTER_READING, ASK, ask_call, question_model
 from support.rule_scripts import rule_tools
+from support.waiting import settled
 
 HOTEL = f"{ASK} Which hotel? | Sea View | Old Town"
 PNG_DATA = base64.b64encode(PNG).decode()
@@ -74,13 +74,7 @@ class App:
         )
 
     def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
+        return settled(self.client, task_id)
 
     def ask(self, text: str) -> dict[str, Any]:
         asked = self.send(text)

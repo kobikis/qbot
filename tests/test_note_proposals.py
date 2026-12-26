@@ -3,7 +3,6 @@ shown whole in the Inbox with a Save button, and no Note exists unless the Owner
 braindump Skill (docs/skills/braindump) is one the Owner can add, and names only real tools."""
 
 import re
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.outside_area.outside_page.gateway_tools import read_call
 from support.proposing_model import ProposingChatModel
 from support.rule_scripts import rule_tools
+from support.waiting import settled
 
 SKILL = Path(__file__).parents[1] / "docs" / "skills" / "braindump" / "SKILL.md"
 
@@ -57,20 +57,10 @@ def owner_proposing(settings: Settings, authenticator: SoftAuthenticator) -> Ite
         context.__exit__(None, None, None)
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 def _ask(client: TestClient) -> dict[str, Any]:
     response = client.post("/api/tasks", json={"text": "braindump: a hammock, a detective"})
     assert response.status_code == 201, response.text
-    return _settled(client, response.json()["id"])
+    return settled(client, response.json()["id"])
 
 
 def _notes(client: TestClient, query: str = "") -> list[tuple[str, str]]:
@@ -109,7 +99,7 @@ def test_save_keeps_every_note_and_the_task_says_so(owner_proposing: Start) -> N
     approved = client.post(f"/api/inbox/{_inbox(client)[0]['id']}/approve")
 
     assert approved.status_code == 200, approved.text
-    done = _settled(client, task["id"])
+    done = settled(client, task["id"])
     assert done["answer"] == "Approved: Saved 2 Notes: Cabin ideas; Book idea."
     assert done["lines"] == ["Saved 2 Notes: Cabin ideas; Book idea."]
     assert sorted(_notes(client)) == [
@@ -128,7 +118,7 @@ def test_reject_keeps_nothing(owner_proposing: Start) -> None:
 
     client.post(f"/api/inbox/{proposal['id']}/reject")
 
-    assert _settled(client, task["id"])["status"] == "done"
+    assert settled(client, task["id"])["status"] == "done"
     assert _notes(client) == []
 
 
@@ -155,7 +145,7 @@ def test_a_braindump_files_everything_with_no_warning_of_external_content(
     [proposal] = _inbox(client)
     assert PROPOSED_AFTER not in proposal["detail"]
     client.post(f"/api/inbox/{proposal['id']}/approve")
-    done = _settled(client, task["id"])
+    done = settled(client, task["id"])
     assert sorted(done["lines"]) == [
         "Added 1 item to groceries.",
         "Added 1 to-do.",

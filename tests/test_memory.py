@@ -4,7 +4,6 @@ Tasks with `recall`. The Owner reviews it in Settings → Memory, forgets one en
 and pauses it. Attachments are remembered by name only."""
 
 import base64
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -26,6 +25,7 @@ from support.list_scripts import list_script
 from support.media import PNG
 from support.memory_model import recall_memory_or
 from support.recall_model import recall_or
+from support.waiting import settled
 
 
 def _models() -> Callable[[TaskRequest], BaseChatModel]:
@@ -50,11 +50,8 @@ def ask(owner: TestClient, text: str, **body: Any) -> dict[str, Any]:
     started = owner.post("/api/tasks", json={"text": text, **body})
     assert started.status_code == 201, started.text
     task_id = started.json()["id"]
-    deadline = time.monotonic() + 10
-    while (view := owner.get(f"/api/tasks/{task_id}").json())["status"] != "done":
-        assert view["status"] != "failed", view["failure"]
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    view = settled(owner, task_id)
+    assert view["status"] == "done", view["failure"]
     return view
 
 

@@ -3,7 +3,6 @@ content on every model call of the Task, never into the saved Conversation state
 reach it by name only. Nothing is kept on disk."""
 
 import base64
-import time
 from typing import Any, override
 
 import pytest
@@ -20,6 +19,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.media import OGG, PNG
+from support.waiting import settled
 
 PHOTO = PNG + b"a-photo-only-this-task-sees"
 
@@ -80,14 +80,6 @@ def _file(name: str, mime_type: str, data: bytes) -> dict[str, str]:
     return {"name": name, "mimeType": mime_type, "data": base64.b64encode(data).decode()}
 
 
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while (view := client.get(f"/api/tasks/{task_id}").json())["status"] == "working":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-    return view
-
-
 def test_an_image_reaches_the_model_on_each_call_of_its_task_only(
     owner: TestClient, model: CapturingModel, settings: Settings
 ) -> None:
@@ -99,7 +91,7 @@ def test_an_image_reaches_the_model_on_each_call_of_its_task_only(
         },
     )
     assert response.status_code == 201, response.text
-    view = _ended(owner, response.json()["id"])
+    view = settled(owner, response.json()["id"])
 
     assert view["answer"] == "It's a router."
     assert len(model.seen) == 2
@@ -132,7 +124,7 @@ def test_an_image_reaches_the_model_on_each_call_of_its_task_only(
 def test_a_message_without_files_reaches_the_model_as_plain_text(
     owner: TestClient, model: CapturingModel
 ) -> None:
-    _ended(owner, owner.post("/api/tasks", json={"text": "Hello"}).json()["id"])
+    settled(owner, owner.post("/api/tasks", json={"text": "Hello"}).json()["id"])
 
     assert model.seen[0] == "Hello"
 

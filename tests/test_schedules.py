@@ -3,7 +3,6 @@ Owner's approval), run on the app's timer as ordinary Tasks, managed, edited, an
 Ported from software-factory's schedules.test.ts, tracked-schedules.test.ts (#261) and the edit
 tests (#269). The clock is fake: each test moves it and ticks the timer itself."""
 
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +26,7 @@ from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fake_mcp import FakeMcp, tool
 from support.proposing_model import proposing
 from support.schedule_agent import RecordingModel
+from support.waiting import settled
 
 TZ = "Asia/Jerusalem"
 HOUR = timedelta(hours=1)
@@ -94,13 +94,7 @@ class Qbot:
         return self.client.get("/api/tasks").json()
 
     def ended(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task didn't end.")
+        return settled(self.client, task_id)
 
     def run(self, by: timedelta) -> dict[str, Any]:
         """Lets the next run start, and waits for its Task to end."""

@@ -4,7 +4,6 @@ Conversation works waits for it, and they run in order. The agent runs in-proces
 models, through the real gateway."""
 
 import json
-import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,6 +30,7 @@ from support.agents import DyingAgent, Script, TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.closing_area.connections.gateway_tools import CALLS
+from support.waiting import ended, until
 
 
 @pytest.fixture
@@ -58,23 +58,13 @@ def _ask(client: TestClient, text: str, conversation: str | None = None) -> dict
     return response.json()
 
 
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] not in {"working", "queued", "waiting"}:
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task didn't end.")
-
-
 def test_a_follow_up_sees_the_earlier_turns(chat: TestClient, models: TalkingModels) -> None:
     first = _ask(chat, "Which questionnaire?")
     assert first["conversationId"]
-    _ended(chat, first["id"])
+    ended(chat, first["id"])
 
     follow_up = _ask(chat, "The audit one", first["conversationId"])
-    done = _ended(chat, follow_up["id"])
+    done = ended(chat, follow_up["id"])
 
     assert done["answer"] == "Answer to The audit one"
     assert done["conversationId"] == first["conversationId"]
@@ -87,10 +77,10 @@ def test_a_message_without_a_conversation_starts_a_new_one(
     chat: TestClient, models: TalkingModels
 ) -> None:
     first = _ask(chat, "Which questionnaire?")
-    _ended(chat, first["id"])
+    ended(chat, first["id"])
 
     other = _ask(chat, "Something else")
-    _ended(chat, other["id"])
+    ended(chat, other["id"])
 
     assert other["conversationId"] != first["conversationId"]
     assert "Which questionnaire?" not in models.sent("Something else")
@@ -104,13 +94,6 @@ def test_a_message_to_an_unknown_conversation_is_refused(chat: TestClient) -> No
         "detail": "That conversation isn't there any more: start a new chat."
     }
     assert chat.get("/api/tasks", params={"conversation": "gone"}).status_code == 404
-
-
-def _wait_until(check: Any) -> None:
-    deadline = time.monotonic() + 10
-    while not check():
-        assert time.monotonic() < deadline, "It didn't happen."
-        time.sleep(0.02)
 
 
 def test_messages_sent_while_a_task_works_are_queued_and_run_in_order(
@@ -135,7 +118,7 @@ def test_messages_sent_while_a_task_works_are_queued_and_run_in_order(
     assert other["status"] == "working"
 
     release.set()
-    done = [_ended(chat, task["id"]) for task in (first, second, third)]
+    done = [ended(chat, task["id"]) for task in (first, second, third)]
 
     assert [task["answer"] for task in done] == [
         "Answer to Find my flight",
@@ -173,12 +156,12 @@ def test_a_queued_message_can_be_followed_until_it_is_answered(
 
 def test_past_conversations_are_listed_latest_first(chat: TestClient, clock: FakeClock) -> None:
     first = _ask(chat, "Which   questionnaire?\nThe long one")
-    _ended(chat, first["id"])
+    ended(chat, first["id"])
     clock.advance(timedelta(minutes=1))
     other = _ask(chat, "x" * 120)
-    _ended(chat, other["id"])
+    ended(chat, other["id"])
     clock.advance(timedelta(minutes=1))
-    _ended(chat, _ask(chat, "The audit one", first["conversationId"])["id"])
+    ended(chat, _ask(chat, "The audit one", first["conversationId"])["id"])
 
     listed = chat.get("/api/conversations").json()
 
@@ -201,13 +184,13 @@ def test_a_restart_keeps_conversations(
     with local_client(settings, agent_runner=runner) as client:
         register_owner(client, authenticator)
         first = _ask(client, "Which questionnaire?")
-        _ended(client, first["id"])
+        ended(client, first["id"])
 
     with local_client(settings, agent_runner=runner) as client:
         sign_in(client, authenticator)
         listed = client.get("/api/conversations").json()
         follow_up = _ask(client, "The audit one", first["conversationId"])
-        _ended(client, follow_up["id"])
+        ended(client, follow_up["id"])
 
     assert [c["id"] for c in listed["conversations"]] == [first["conversationId"]]
     assert "Answer to Which questionnaire?" in models.sent("The audit one")
@@ -224,7 +207,7 @@ def test_queued_messages_run_after_a_restart(
         register_owner(client, authenticator)
         first = _ask(client, "Find my flight")
         queued = _ask(client, "And the hotel", first["conversationId"])
-        _wait_until(lambda: models.sent("Find my flight"))
+        until(lambda: models.sent("Find my flight"))
         cookies = dict(client.cookies)
 
     # The same browser, still signed in, once qbot is back: the Task in flight resumes (#6),
@@ -232,7 +215,7 @@ def test_queued_messages_run_after_a_restart(
     with local_client(settings, agent_runner=runner, cookies=cookies) as client:
         assert client.get(f"/api/tasks/{queued['id']}").json()["status"] == "queued"
         release.set()
-        done = [_ended(client, task["id"]) for task in (first, queued)]
+        done = [ended(client, task["id"]) for task in (first, queued)]
 
     assert [task["answer"] for task in done] == [
         "Answer to Find my flight",
@@ -274,15 +257,15 @@ def test_a_conversation_remembers_a_private_read_and_its_next_task_starts_with_i
     with local_client(settings, agent_runner=runner) as client:
         register_owner(client, authenticator)
         first = _ask(client, "What's on today?")
-        _ended(client, first["id"])
-        _ended(client, _ask(client, "Read my notes", first["conversationId"])["id"])
-        _ended(client, _ask(client, "Summarise them", first["conversationId"])["id"])
-        _ended(client, _ask(client, "Something new")["id"])
+        ended(client, first["id"])
+        ended(client, _ask(client, "Read my notes", first["conversationId"])["id"])
+        ended(client, _ask(client, "Summarise them", first["conversationId"])["id"])
+        ended(client, _ask(client, "Something new")["id"])
         cookies = dict(client.cookies)
 
     # After a restart, the Conversation still remembers.
     with local_client(settings, agent_runner=runner, cookies=cookies) as client:
-        _ended(client, _ask(client, "And tomorrow?", first["conversationId"])["id"])
+        ended(client, _ask(client, "And tomorrow?", first["conversationId"])["id"])
 
     requests = [r for agent in agents for r in agent.requests]
     grants = [g for agent in agents for g in agent.grants]
@@ -321,9 +304,9 @@ def test_after_a_private_read_a_follow_up_starts_with_other_operators_tools_clos
     ) as client:
         register_owner(client, authenticator)
         read = _ask(client, "Read my notes")
-        _ended(client, read["id"])
-        follow_up = _ended(client, _ask(client, "Post it", read["conversationId"])["id"])
-        elsewhere = _ended(client, _ask(client, "Post it")["id"])
+        ended(client, read["id"])
+        follow_up = ended(client, _ask(client, "Post it", read["conversationId"])["id"])
+        elsewhere = ended(client, _ask(client, "Post it")["id"])
 
     assert follow_up["lines"] == ["Skipped Slack (post_message): closed after a private read"]
     assert elsewhere["lines"] == []
@@ -343,8 +326,8 @@ def test_the_agent_is_told_the_conversations_thread_and_the_models_context(
     with local_client(settings, agent_runner=runner) as client:
         register_owner(client, authenticator)
         first = _ask(client, "Hi")
-        _ended(client, first["id"])
-        _ended(client, _ask(client, "Again", first["conversationId"])["id"])
+        ended(client, first["id"])
+        ended(client, _ask(client, "Again", first["conversationId"])["id"])
 
     [one, two] = agents[0].requests
     assert one.thread_id == two.thread_id == first["conversationId"]
@@ -397,10 +380,10 @@ def test_the_system_prompts_today_is_in_the_owners_time_zone(
 
 def test_the_demo_models_follow_up_answer_names_the_earlier_turns(owner: TestClient) -> None:
     first = _ask(owner, "What should I pack for Lisbon?")
-    assert "Earlier in this conversation" not in (_ended(owner, first["id"])["answer"] or "")
+    assert "Earlier in this conversation" not in (ended(owner, first["id"])["answer"] or "")
 
     follow_up = _ask(owner, "And for Porto?", first["conversationId"])
-    answer = _ended(owner, follow_up["id"])["answer"]
+    answer = ended(owner, follow_up["id"])["answer"]
 
     assert answer.startswith("## A scripted answer")
     assert answer.endswith(
@@ -428,12 +411,12 @@ def test_while_the_agent_is_down_a_follow_up_waits_behind_its_conversations_task
         app.state.tasks.agent.retry_every = 0.02
         agents[0].down = "Docker isn't running."
         first = _ask(client, "Find my flight")
-        _wait_until(lambda: client.get(f"/api/tasks/{first['id']}").json()["notice"] == WAITING)
+        until(lambda: client.get(f"/api/tasks/{first['id']}").json()["notice"] == WAITING)
         follow_up = _ask(client, "And the hotel", first["conversationId"])
         assert (follow_up["status"], follow_up["notice"]) == ("queued", QUEUED)
 
         agents[0].down = None
-        done = [_ended(client, task["id"]) for task in (first, follow_up)]
+        done = [ended(client, task["id"]) for task in (first, follow_up)]
 
     assert [task["answer"] for task in done] == [
         "Answer to Find my flight",
@@ -471,7 +454,7 @@ def test_a_follow_up_waits_while_its_conversations_task_waits_for_the_owner(
     ) as client:
         register_owner(client, authenticator)
         first = _ask(client, "Tell Dana I'm running late")
-        _wait_until(lambda: client.get(f"/api/tasks/{first['id']}").json()["status"] == "waiting")
+        until(lambda: client.get(f"/api/tasks/{first['id']}").json()["status"] == "waiting")
 
         follow_up = _ask(client, "And Sam too", first["conversationId"])
         assert (follow_up["status"], follow_up["notice"]) == ("queued", QUEUED)
@@ -481,7 +464,7 @@ def test_a_follow_up_waits_while_its_conversations_task_waits_for_the_owner(
         # The Inbox links a Proposal to its Task's Conversation.
         assert proposal["conversationId"] == first["conversationId"]
         assert client.post(f"/api/inbox/{proposal['id']}/approve").status_code == 200
-        done = [_ended(client, task["id"]) for task in (first, follow_up)]
+        done = [ended(client, task["id"]) for task in (first, follow_up)]
 
     assert [task["answer"] for task in done] == [
         "Answer to Tell Dana I'm running late",

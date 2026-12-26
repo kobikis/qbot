@@ -4,7 +4,6 @@ app with the body the Owner left there. Driven through `create_app()` with a scr
 fake Gmail (`support.fake_mcp.gmail_tools`)."""
 
 import logging
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,6 +29,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fake_mcp import Call, FakeMcp, gmail_tools
 from support.proposing_model import ProposingChatModel
+from support.waiting import settled
 
 HEADER_TOKEN = "fake-header-token"  # noqa: S105 - the fake MCP server's
 GMAIL = "https://gmailmcp.googleapis.com/mcp"
@@ -85,13 +85,7 @@ class Gmail:
         return self.settled(response.json()["id"])
 
     def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
+        return settled(self.client, task_id)
 
     def waiting(self) -> list[dict[str, Any]]:
         return [

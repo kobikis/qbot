@@ -23,6 +23,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, register_owner
 from support.fake_anthropic import ANSWER, FakeAnthropic, free_port, serving
 from support.fakes import MemorySecretStore
+from support.waiting import settled
 
 OWNER_KEY = "sk-ant-planted-owner-key-socket"
 
@@ -77,11 +78,7 @@ def test_a_task_on_claude_reaches_the_model_only_through_the_gateway(
         with httpx.Client(base_url=settings.origin) as ui:
             register_owner(ui, SoftAuthenticator(settings.origin))  # pyright: ignore[reportArgumentType]
             task = ui.post("/api/tasks", json={"text": "Does the gateway work?"}).json()
-            view = task
-            deadline = time.monotonic() + 20
-            while view["status"] == "working" and time.monotonic() < deadline:
-                time.sleep(0.05)
-                view = ui.get(f"/api/tasks/{task['id']}").json()
+            view = settled(ui, task["id"])
 
             # Each port serves its own app only.
             assert ui.post("/tools/list", json={}).status_code != 200

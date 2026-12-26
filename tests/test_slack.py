@@ -39,6 +39,7 @@ from support.proposing_model import proposing, reply_call
 from support.question_scripts import ASK, question_model
 from support.rule_scripts import AFTER_READING, PROPOSE, rule_model, rule_tools
 from support.skill_model import answers, drafting_model
+from support.waiting import until
 
 FARES = "Check TLV–BKK fares for June"
 
@@ -71,13 +72,7 @@ class SlackApp:
         self.send(dm(f"claim {CODE}", "0.1"))
 
     def until(self, check: Callable[[], Any], what: str = "it") -> Any:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            found = check()
-            if found:
-                return found
-            time.sleep(0.02)
-        raise AssertionError(f"Timed out waiting for {what}: {self.slack.words()}")
+        return until(check, what, seen=self.slack.words)
 
     def message(self, starting: str) -> Sent:
         return self.until(

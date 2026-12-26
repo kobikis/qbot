@@ -1,7 +1,6 @@
 """qbot may propose a Fact (`propose_fact`, qbot#11): the Proposal waits in the Inbox with a
 Remember button, and nothing is kept unless the Owner taps it."""
 
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -17,6 +16,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
 from support.proposing_model import ProposingChatModel
+from support.waiting import settled
 
 
 def propose(call_id: str, text: str) -> dict[str, Any]:
@@ -46,20 +46,10 @@ def owner_proposing(
         context.__exit__(None, None, None)
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 def _ask(client: TestClient, text: str = "The cabin is in Metula, by the way") -> dict[str, Any]:
     response = client.post("/api/tasks", json={"text": text})
     assert response.status_code == 201, response.text
-    return _settled(client, response.json()["id"])
+    return settled(client, response.json()["id"])
 
 
 def _facts(client: TestClient) -> list[str]:
@@ -99,7 +89,7 @@ def test_remember_keeps_the_fact_and_the_task_says_so(
     approved = client.post(f"/api/inbox/{proposal['id']}/approve")
 
     assert approved.status_code == 200, approved.text
-    done = _settled(client, task["id"])
+    done = settled(client, task["id"])
     assert done["status"] == "done"
     assert _facts(client) == ["The cabin is in Metula"]
     assert done["answer"] == "Approved: Remembered as fact 1."
@@ -113,7 +103,7 @@ def test_no_keeps_nothing(owner_proposing: Callable[..., TestClient]) -> None:
 
     client.post(f"/api/inbox/{proposal['id']}/reject")
 
-    assert _settled(client, task["id"])["status"] == "done"
+    assert settled(client, task["id"])["status"] == "done"
     assert _facts(client) == []
 
 
@@ -131,7 +121,7 @@ def test_a_fact_already_kept_or_a_full_list_is_not_proposed(
     [proposal] = client.get("/api/inbox").json()["proposals"]
     assert proposal["title"] == "Remember: the cabin is in metula"
     client.post(f"/api/inbox/{proposal['id']}/approve")
-    answer = _settled(client, task["id"])["answer"]
+    answer = settled(client, task["id"])["answer"]
     assert "That's already fact 1 of the Owner's Facts." in answer
     assert _facts(client) == ["Answer in Hebrew", "the cabin is in metula"]
 

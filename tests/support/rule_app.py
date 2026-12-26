@@ -2,7 +2,6 @@
 `support.rule_scripts`' models, qbot's tools and one that reads a web page, a fake clock at
 Thursday 3 December 2026, 07:00 in Jerusalem, and a fake GitHub with a notifications token."""
 
-import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +19,7 @@ from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fake_github import FakeGitHub
 from support.fakes import MemorySecretStore
 from support.rule_scripts import rule_model, rule_tools
+from support.waiting import settled, until
 
 TZ = "Asia/Jerusalem"
 NOTIFY = "".join(["ghp_", "PLANTEDnotifications0123456789"])
@@ -51,13 +51,7 @@ class RuleApp:
         sign_in(self.client, self.authenticator)
 
     def until[T](self, check: Callable[[], T | None]) -> T:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            found = check()
-            if found:
-                return found
-            time.sleep(0.02)
-        raise AssertionError("Timed out.")
+        return until(check)
 
     def ask(self, text: str, conversation: str | None = None) -> dict[str, Any]:
         """Asks qbot (in `conversation`, or a new one), and waits for the Task to settle (done,
@@ -70,13 +64,7 @@ class RuleApp:
         return self.settled(response.json()["id"])
 
     def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
+        return settled(self.client, task_id)
 
     def waiting(self) -> list[dict[str, Any]]:
         """qbot's Proposals waiting in the Inbox (not the Owner's own chat-made watches)."""

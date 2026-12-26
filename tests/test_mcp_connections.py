@@ -7,7 +7,6 @@ Task with an Ask call is in `test_an_ask_call_is_a_proposal_and_runs_once_approv
 """
 
 import json
-import time
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -28,6 +27,7 @@ from support.fake_mcp import FakeMcp, tool
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, agent_client
 from support.proposing_model import proposing, searching
+from support.waiting import settled, task_at
 
 URL = "https://tasks.mcp.example/mcp"
 
@@ -898,17 +898,6 @@ def test_remove_deletes_the_connections_secrets(connected: Setup) -> None:
 # --- A whole Task with an Ask call ---
 
 
-def _settled(client: TestClient, task_id: str, *, until: str | None = None) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    view: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if (until is None and view["status"] != "working") or view["status"] == until:
-            return view
-        time.sleep(0.02)
-    raise AssertionError(f"The Task didn't settle: {view}")
-
-
 @pytest.fixture
 def asking(settings: Settings, authenticator: SoftAuthenticator, fake: FakeMcp) -> Iterator[Setup]:
     call = {"name": "tasks__create_task", "args": {"title": "Pay rent"}, "id": "call-1"}
@@ -933,7 +922,7 @@ def test_an_ask_call_is_a_proposal_and_runs_once_approved(asking: Setup) -> None
     client = asking.client
     task = client.post("/api/tasks", json={"text": "Add a task to pay rent"}).json()
 
-    waiting = _settled(client, task["id"])
+    waiting = settled(client, task["id"])
 
     assert waiting["status"] == "waiting"
     assert asking.fake.calls == []
@@ -949,7 +938,7 @@ def test_an_ask_call_is_a_proposal_and_runs_once_approved(asking: Setup) -> None
     )
 
     assert client.post(f"/api/inbox/{proposal['id']}/approve").status_code == 200
-    done = _settled(client, task["id"], until="done")
+    done = task_at(client, task["id"], "done")
 
     assert [(c.tool, c.arguments) for c in asking.fake.calls] == [
         ("create_task", {"title": "Pay rent"})
@@ -960,7 +949,7 @@ def test_an_ask_call_is_a_proposal_and_runs_once_approved(asking: Setup) -> None
 def test_an_approval_doesnt_carry_to_a_connection_added_again(asking: Setup) -> None:
     client = asking.client
     task = client.post("/api/tasks", json={"text": "Add a task to pay rent"}).json()
-    _settled(client, task["id"])
+    settled(client, task["id"])
     [proposal] = client.get("/api/inbox").json()["proposals"]
     # The Owner removes the connection and adds another server under the same name.
     client.delete("/api/mcp/tasks")
@@ -968,7 +957,7 @@ def test_an_approval_doesnt_carry_to_a_connection_added_again(asking: Setup) -> 
     asking.connect()
 
     client.post(f"/api/inbox/{proposal['id']}/approve")
-    done = _settled(client, task["id"], until="done")
+    done = task_at(client, task["id"], "done")
 
     assert asking.fake.calls == []
     assert done["answer"].startswith("Rejected:")

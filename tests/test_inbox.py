@@ -4,7 +4,6 @@ tells the model it was refused. The agent runs in-process on a fake model, throu
 
 import asyncio
 import json
-import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import timedelta
 from typing import Any
@@ -34,6 +33,7 @@ from support.clients import FakeClock, local_client, register_owner, sign_in
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, agent_client, open_task
 from support.proposing_model import proposing, reply_call, send_call
+from support.waiting import settled, task_at, until
 
 Model = Callable[..., Any]
 
@@ -115,17 +115,6 @@ def _ask(client: TestClient, text: str = "Tell Dana I'm running late") -> dict[s
     return response.json()
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    """The Task once it stops working: done, failed, or waiting for the Owner."""
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 def _inbox(client: TestClient) -> list[dict[str, Any]]:
     response = client.get("/api/inbox")
     assert response.status_code == 200, response.text
@@ -137,7 +126,7 @@ def test_a_tool_marked_for_approval_proposes_and_its_task_waits(
 ) -> None:
     client = make_app(proposing()).client
 
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
 
     assert task["status"] == "waiting"
     assert task["answer"] is None
@@ -153,17 +142,6 @@ def test_a_tool_marked_for_approval_proposes_and_its_task_waits(
     assert proposal["decidedAt"] is None
 
 
-def _until(client: TestClient, task_id: str, status: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    view: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] == status:
-            return view
-        time.sleep(0.02)
-    raise AssertionError(f"The Task never got to {status}: {view}")
-
-
 def _decide(client: TestClient, proposal_id: str, decision: str) -> dict[str, Any]:
     response = client.post(f"/api/inbox/{proposal_id}/{decision}")
     assert response.status_code == 200, response.text
@@ -174,11 +152,11 @@ def test_approve_runs_the_tool_once_and_the_task_answers(
     make_app: Callable[[Model], App],
 ) -> None:
     client = make_app(proposing()).client
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
 
     approved = _decide(client, proposal["id"], "approve")
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
 
     assert approved["status"] == "approved"
     assert approved["decidedAt"] is not None
@@ -207,23 +185,23 @@ def test_an_answer_written_before_the_owner_decided_is_kept(
         return scripted(AIMessage(content=plan, tool_calls=[send_call()]))
 
     client = make_app(model).client
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
 
     _decide(client, proposal["id"], "approve")
 
-    assert _until(client, task["id"], "done")["answer"] == f"{plan.strip()}\n\nSent it."
+    assert task_at(client, task["id"], "done")["answer"] == f"{plan.strip()}\n\nSent it."
 
 
 def test_reject_tells_the_model_it_was_refused_and_nothing_runs(
     make_app: Callable[[Model], App],
 ) -> None:
     client = make_app(proposing()).client
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
 
     rejected = _decide(client, proposal["id"], "reject")
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
 
     assert rejected["status"] == "rejected"
     assert SENT == []
@@ -255,7 +233,7 @@ def test_a_waiting_proposal_still_resumes_after_a_restart(
     make_app: Callable[[Model], App], decision: str, answer: str, sent: list[str]
 ) -> None:
     app = make_app(proposing())
-    task = _settled(app.client, _ask(app.client)["id"])
+    task = settled(app.client, _ask(app.client)["id"])
 
     client = app.restart()
 
@@ -263,7 +241,7 @@ def test_a_waiting_proposal_still_resumes_after_a_restart(
     [proposal] = _inbox(client)
     assert proposal["status"] == "waiting"
     _decide(client, proposal["id"], decision)
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
     assert done["answer"].startswith(answer)
     assert sent == SENT
 
@@ -332,10 +310,10 @@ def test_an_approved_call_runs_once_and_only_as_approved(
     runs_app: tuple[TestClient, RunsRunner],
 ) -> None:
     client, runner = runs_app
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
     _decide(client, proposal["id"], "approve")
-    _until(client, task["id"], "done")  # its resumed run answered without calling it
+    task_at(client, task["id"], "done")  # its resumed run answered without calling it
 
     gateway = _app(client).state.gateway
     # A later Task of the same Conversation (its thread) can't use the approval.
@@ -362,7 +340,7 @@ def test_a_pause_with_two_calls_resumes_once_both_are_decided(
         )
     )
     client = app.client
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     first, second = _inbox(client)
     assert [first["title"], second["title"]] == ["Send a message to Dana", "Send a message to Sam"]
 
@@ -370,7 +348,7 @@ def test_a_pause_with_two_calls_resumes_once_both_are_decided(
     assert client.get(f"/api/tasks/{task['id']}").json()["status"] == "waiting"
     app.clock.advance(timedelta(minutes=1))
     _decide(client, first["id"], "approve")
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
 
     assert SENT == ["Dana: Running late."]
     assert "Approved: Sent to Dana." in done["answer"]
@@ -403,12 +381,12 @@ def test_calls_the_owner_cant_decide_are_refused_before_the_inbox(
     runs_app: tuple[TestClient, RunsRunner],
 ) -> None:
     client, runner = runs_app
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
     assert proposal["title"] == "Send a message to Dana"
 
     _decide(client, proposal["id"], "approve")
-    _until(client, task["id"], "done")
+    task_at(client, task["id"], "done")
 
     assert runner.requests[1].decisions == {
         "interrupt-1": [
@@ -436,7 +414,7 @@ def test_a_pause_with_nothing_for_the_owner_resumes_at_once(
 ) -> None:
     client, runner = runs_app
 
-    done = _until(client, _ask(client)["id"], "done")
+    done = task_at(client, _ask(client)["id"], "done")
 
     assert done["answer"] == "Done."
     assert _inbox(client) == []
@@ -450,13 +428,13 @@ def test_a_pause_with_nothing_for_the_owner_resumes_at_once(
 )
 def test_one_task_proposes_at_most_five_things(runs_app: tuple[TestClient, RunsRunner]) -> None:
     client, runner = runs_app
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
 
     waiting = _inbox(client)
     assert len(waiting) == 5
     for proposal in waiting:
         _decide(client, proposal["id"], "reject")
-    _until(client, task["id"], "done")
+    task_at(client, task["id"], "done")
 
     assert runner.requests[1].decisions is not None
     sixth = runner.requests[1].decisions["interrupt-1"][5]
@@ -475,7 +453,7 @@ def test_a_pause_the_app_cant_follow_fails_the_task(
 ) -> None:
     client, _ = runs_app
 
-    failed = _until(client, _ask(client)["id"], "failed")
+    failed = task_at(client, _ask(client)["id"], "failed")
 
     assert failed["failure"] == "qbot's agent paused in a way qbot can't follow."
 
@@ -502,11 +480,11 @@ def test_an_agent_stop_after_approval_resumes_without_proposing_again(
     dying: tuple[TestClient, Script, list[DyingAgent]],
 ) -> None:
     client, _, [agent] = dying
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
 
     _decide(client, proposal["id"], "approve")  # its run sends, then dies at the next model call
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
 
     asked, decided, resumed = agent.requests
     assert (asked.resume, asked.decisions) == (False, None)
@@ -522,14 +500,14 @@ def test_a_decision_while_the_agent_is_down_queues_the_task(
 ) -> None:
     client, script, [agent] = dying
     script.die_at = set()
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
     agent.down = "Docker Desktop isn't running."
 
     _decide(client, proposal["id"], "approve")
-    queued = _until(client, task["id"], "queued")
+    queued = task_at(client, task["id"], "queued")
     agent.down = None
-    done = _until(client, task["id"], "done")
+    done = task_at(client, task["id"], "done")
 
     assert queued["notice"] is not None
     assert done["answer"] == "Done."
@@ -542,10 +520,10 @@ def test_a_task_whose_agent_comes_back_as_the_owner_decides_isnt_left_queued(
     client, script, [agent] = dying
     script.die_at = set()
     script.messages.append("Done too.")
-    task = _settled(client, _ask(client)["id"])
+    task = settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
     agent.down = "Docker Desktop isn't running."
-    other = _until(client, _ask(client, "Anything new?")["id"], "queued")
+    other = task_at(client, _ask(client, "Anything new?")["id"], "queued")
     state, portal = _app(client).state, client.portal
     assert portal is not None
 
@@ -555,15 +533,12 @@ def test_a_task_whose_agent_comes_back_as_the_owner_decides_isnt_left_queued(
         going_on = portal.start_task_soon(state.tasks.after_decision, task["id"])
         portal.call(asyncio.sleep, 0)  # It has started, and waits for the database.
         agent.down = None
-        deadline = time.monotonic() + 5
-        while state.tasks.agent_status().state != "up" and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert state.tasks.agent_status().state == "up"
+        until(lambda: state.tasks.agent_status().state == "up", "the agent to be back")
         assert not going_on.done()
 
     assert going_on.result(5) is True
-    _until(client, task["id"], "done")
-    _until(client, other["id"], "done")
+    task_at(client, task["id"], "done")
+    task_at(client, other["id"], "done")
     assert SENT == ["Dana: Running late."]
 
 
@@ -579,10 +554,10 @@ def test_an_approved_call_that_fails_can_run_again_in_its_task(
     tools = discover_tools(support.flaky_approval_area)
     with local_client(settings, agent_runner=lambda _: runner, gateway_tools=tools) as client:
         register_owner(client, authenticator)
-        task = _settled(client, _ask(client)["id"])
+        task = settled(client, _ask(client)["id"])
         [proposal] = _inbox(client)
         _decide(client, proposal["id"], "approve")
-        _until(client, task["id"], "done")
+        task_at(client, task["id"], "done")
 
         gateway = _app(client).state.gateway
         grant = gateway.open(task["id"], task["conversationId"], MODEL)
@@ -624,10 +599,10 @@ def test_an_approved_call_cancelled_midway_never_runs_twice(
 
     with local_client(settings, agent_runner=lambda _: runner, gateway_tools=tools) as client:
         register_owner(client, authenticator)
-        task = _settled(client, _ask(client)["id"])
+        task = settled(client, _ask(client)["id"])
         [proposal] = _inbox(client)
         _decide(client, proposal["id"], "approve")
-        _until(client, task["id"], "done")
+        task_at(client, task["id"], "done")
 
         gateway = _app(client).state.gateway
         asyncio.run(cancelled(gateway, gateway.open(task["id"], task["conversationId"], MODEL)))
@@ -651,7 +626,7 @@ def replying(make_app: Callable[[Model], App]) -> Iterator[App]:
 
 
 def _waiting_reply(app: App) -> tuple[dict[str, Any], dict[str, Any]]:
-    task = _settled(app.client, _ask(app.client, "Reply to Dana")["id"])
+    task = settled(app.client, _ask(app.client, "Reply to Dana")["id"])
     [proposal] = _inbox(app.client)
     return task, proposal
 
@@ -683,7 +658,7 @@ def test_approving_runs_the_tool_with_the_owners_text(replying: App) -> None:
     task, proposal = _waiting_reply(replying)
 
     approved = _approve(replying.client, proposal["id"], text="Late, sorry! Go ahead.")
-    done = _until(replying.client, task["id"], "done")
+    done = task_at(replying.client, task["id"], "done")
 
     assert approved.status_code == 200, approved.text
     assert approved.json()["choice"] == "approve"
@@ -713,7 +688,7 @@ def test_the_second_button_runs_the_tool_with_its_own_choice(replying: App) -> N
     task, proposal = _waiting_reply(replying)
 
     approved = _approve(replying.client, proposal["id"], choice="second")
-    done = _until(replying.client, task["id"], "done")
+    done = task_at(replying.client, task["id"], "done")
 
     assert approved.json()["choice"] == "second"
     assert approved.json()["status"] == "approved"
@@ -757,7 +732,7 @@ def test_text_that_doesnt_fit_the_tool_is_refused_and_nothing_runs(
     assert replying.client.get(f"/api/tasks/{task['id']}").json()["status"] == "waiting"
     # It can still be approved with text that fits.
     assert _approve(replying.client, proposal["id"], text="y" * 200).status_code == 200
-    _until(replying.client, task["id"], "done")
+    task_at(replying.client, task["id"], "done")
     assert [ran.text for ran in REPLIES] == ["y" * 200]
 
 
@@ -765,7 +740,7 @@ def test_a_kind_without_them_takes_no_text_and_no_second_button(
     make_app: Callable[[Model], App],
 ) -> None:
     client = make_app(proposing()).client
-    _settled(client, _ask(client)["id"])
+    settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
     assert (proposal["secondLabel"], proposal["edit"]) == (None, None)
 
@@ -786,7 +761,7 @@ def test_a_kind_without_them_takes_no_text_and_no_second_button(
 
 def test_one_proposal_is_read_by_its_id(make_app: Callable[[Model], App]) -> None:
     client = make_app(proposing()).client
-    _settled(client, _ask(client)["id"])
+    settled(client, _ask(client)["id"])
     [proposal] = _inbox(client)
 
     assert client.get(f"/api/inbox/{proposal['id']}").json() == proposal

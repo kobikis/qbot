@@ -39,6 +39,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import make_gateway, open_task
+from support.waiting import settled, task_at
 
 HOLD = 0.3
 
@@ -124,10 +125,7 @@ def test_a_task_starts_while_another_writer_holds_the_database(
 
         assert response.status_code == 201, response.text
         task_id = response.json()["id"]
-        deadline = time.monotonic() + 5
-        while client.get(f"/api/tasks/{task_id}").json()["status"] != "done":
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+        task_at(client, task_id, "done")
 
 
 def test_a_transaction_that_reads_then_writes_never_finds_the_database_locked(
@@ -421,10 +419,7 @@ def test_a_task_is_seen_ended_only_once_what_areas_do_at_its_end_is_written(
 
         tasks._notify = notify_then_someone_writes
         task_id = client.post("/api/tasks", json={"text": "Hi"}).json()["id"]
-        deadline = time.monotonic() + 10
-        while client.get(f"/api/tasks/{task_id}").json()["status"] == "working":
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+        settled(client, task_id)
         with database.read() as db:
             names = {row[0] for row in db.execute("SELECT name FROM secrets")}
         others[0].join(5)

@@ -48,8 +48,9 @@ from support.fake_slack import OWNER, STRANGER, dm, with_files
 from support.fake_telegram import OWNER as PHONE_OWNER
 from support.fake_telegram import FakeFile
 from support.media import OGG, PNG
+from support.waiting import until
 from test_slack import SlackApp
-from test_telegram import Phone, eventually
+from test_telegram import Phone
 
 CLIP = b"a clip"
 DENTIST = "Remind me to call the dentist"
@@ -169,7 +170,7 @@ class TestTelegram:
     def test_a_voice_message_is_shown_as_heard_then_answered(self, phone: Phone) -> None:
         phone.telegram.file(PHONE_OWNER, FakeFile("voice", OGG))
 
-        eventually(lambda: any(t.startswith(f"Answer to {DENTIST}") for t in phone.to_owner()))
+        until(lambda: any(t.startswith(f"Answer to {DENTIST}") for t in phone.to_owner()))
         assert phone.to_owner()[0] == f"Heard: “{DENTIST}”"
         assert phone.task(DENTIST)["status"] == "done"
 
@@ -177,13 +178,13 @@ class TestTelegram:
         ears.says[OGG] = "todo call the bank"
         phone.telegram.file(PHONE_OWNER, FakeFile("voice", OGG))
 
-        eventually(lambda: any(t.startswith("Answer to todo call") for t in phone.to_owner()))
+        until(lambda: any(t.startswith("Answer to todo call") for t in phone.to_owner()))
         assert phone.client.get("/api/todos").json()["open"] == []
 
     def test_a_forwarded_voice_message_isnt_heard(self, phone: Phone, ears: FakeHearing) -> None:
         phone.telegram.file(PHONE_OWNER, FakeFile("voice", OGG, forwarded=True))
 
-        eventually(lambda: phone.to_owner() == [CANT_LISTEN])
+        until(lambda: phone.to_owner() == [CANT_LISTEN])
         assert ears.heard == []
 
     def test_one_that_cant_be_heard_says_why_and_starts_nothing(
@@ -192,7 +193,7 @@ class TestTelegram:
         ears.refusal = TOO_LONG
         phone.telegram.file(PHONE_OWNER, FakeFile("voice", OGG))
 
-        eventually(lambda: phone.to_owner() == [TOO_LONG])
+        until(lambda: phone.to_owner() == [TOO_LONG])
         assert phone.client.get("/api/tasks").json() == []
 
 
