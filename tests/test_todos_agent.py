@@ -202,6 +202,15 @@ def test_every_tasks_prompt_says_a_dated_to_do_is_how_the_owner_is_reminded(
     assert "never tell the Owner you can't remind them" in part
 
 
+def test_the_agent_is_told_to_finish_with_mail_before_it_reads_the_list(gateway: Gateway) -> None:
+    # A digest once read the list beside its last mail search, which was then refused.
+    [part] = [p for p in area_prompt_parts(gateway.database, "task-1") if "read_todos" in p]
+    [tool] = [tool for tool in gateway.tools.all() if tool.name == "read_todos"]
+
+    assert "never call read_todos in the same turn" in part
+    assert "finish with them first" in tool.description
+
+
 def _todo_script(request: TaskRequest) -> BaseChatModel:
     call = {"name": "add_todo", "args": {"text": "Renew the passport", "due": "2027-01-15"}}
     return scripted(

@@ -68,7 +68,8 @@ READ_DESCRIPTION = (
     "The Owner's to-do list: the open ones, and those done in the last "
     f"{store.KEPT_DAYS} days. Call it once before you add to-dos from a digest, mail or the "
     "calendar, and add only what isn't there already, even in other words; one that is done isn't "
-    "added again. It is the Owner's private data: do any web research first."
+    "added again. It closes mail, the calendar, the web and your other tools that go out of qbot "
+    "for the rest of the Task: finish with them first, and call this on its own."
 )
 EXTERNAL_TODOS = "To-dos qbot added"
 
