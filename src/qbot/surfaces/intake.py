@@ -107,6 +107,8 @@ class OwnerMessage:
     (`ConversationGone`)."""
     thread: str | None = None
     """Where a Schedule or Watch asked for here answers (`ChatCommandContext.thread`)."""
+    private_thread: str | None = None
+    """Where its Proposal is shown (`ChatCommandContext.private_thread`)."""
     only_a_command: bool = False
     """If its words aren't a Note or a command, do nothing (`NoSuchCommand`)."""
     model: str | None = None
@@ -278,6 +280,7 @@ class Intake:
                 text,
                 message.surface,
                 message.thread,
+                message.private_thread,
             )
         except ChatCommandRefused as refused:
             return CommandRefused(str(refused))

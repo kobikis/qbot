@@ -32,6 +32,7 @@ from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
+from support.deciding import approve_waiting
 from support.fake_github import FakeGitHub
 from support.fake_slack import BOT_USER, OWNER, STRANGER, FakeSlack, Sent, click, dm, mention, pick
 from support.fakes import MemorySecretStore
@@ -620,7 +621,7 @@ class TestProposals:
     ) -> None:
         monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
         proposing_app.send(dm("schedule every day at 10:00 tell Dana I'm late", "1.0"))
-        assert proposing_app.client.post("/api/schedules/1/approve").status_code == 200
+        approve_waiting(proposing_app.client)
 
         def tick(by: timedelta) -> None:
             proposing_app.clock.advance(by)
@@ -811,7 +812,7 @@ class TestSchedulesMadeOnThePage:
     ) -> None:
         slack_app.claim()
         slack_app.send(mention("schedule every day at 6:00 check fares", "3.0"))
-        slack_app.client.post("/api/schedules/1/approve")
+        approve_waiting(slack_app.client)
         fields = {"text": "check fares daily", "rule": {"kind": "daily", "time": "07:00"}}
         edited = slack_app.client.put("/api/schedules/1", json={**fields, "answersOn": "slack"})
         assert edited.status_code == 200, edited.text
@@ -997,11 +998,10 @@ class TestSchedulesAndSkills:
         self, skills_app: SlackApp
     ) -> None:
         skills_app.send(dm("schedule every day at 6:00 check fares", "1.0"))
-        assert skills_app.slack.messages[-1].words == (
-            "Schedule #1 waits for your approval: every day at 06:00 (UTC)."
+        assert skills_app.slack.messages[-2].words == (
+            "Schedule #1 waits for your approval in the Inbox: every day at 06:00 (UTC)."
         )
-        approved = skills_app.client.post("/api/schedules/1/approve")
-        assert approved.status_code == 200, approved.text
+        approve_waiting(skills_app.client)
 
         _tick(skills_app, timedelta(hours=1))
         run = skills_app.message("Answer to check fares")
@@ -1078,7 +1078,7 @@ class TestSchedulesAndSkills:
         self, skills_app: SlackApp
     ) -> None:
         skills_app.send(dm(f"schedule every day at 6:00 {FARES}", "1.0"))
-        skills_app.client.post("/api/schedules/1/approve")
+        approve_waiting(skills_app.client)
 
         def answers() -> int:
             return sum(m.words.startswith("Answer") for m in skills_app.slack.messages)
@@ -1093,6 +1093,62 @@ class TestSchedulesAndSkills:
         skills_app.press(click(offer, "Draft it"))
         assert offer.words == "Drafting a Skill from schedule #1's request."
         skills_app.message("Skill: Add the Skill check-tlv-bkk-fares")
+
+
+class TestWhatIsAskedForInChatIsDecidedThere:
+    @pytest.mark.parametrize(
+        ("words", "heading", "page"),
+        [
+            ("schedule every day at 6:00 check fares", "Schedule: Schedule #1", "schedules"),
+            ("watch github mention then tell me", "Watch: Watch #1", "watches"),
+        ],
+    )
+    @pytest.mark.parametrize("button", ["Approve", "Reject"])
+    def test_in_a_dm(
+        self, skills_app: SlackApp, words: str, heading: str, page: str, button: str
+    ) -> None:
+        skills_app.send(dm(words, "1.0"))
+        proposal = skills_app.message(heading)
+        reply = skills_app.slack.messages[-2]
+        assert (proposal.channel, proposal.thread_ts) == (reply.channel, reply.thread_ts)
+
+        skills_app.press(click(proposal, button))
+
+        assert proposal.buttons() == []
+        left = skills_app.client.get(f"/api/{page}").json()[page]
+        assert [each["status"] for each in left] == (["active"] if button == "Approve" else [])
+
+    @pytest.mark.parametrize("from_before", [False, True])
+    def test_one_asked_for_in_a_channel_is_shown_in_the_owners_dm_and_runs_in_the_channel(
+        self, skills_app: SlackApp, from_before: bool
+    ) -> None:
+        skills_app.send(mention("schedule every day at 6:00 check fares", "3.0"))
+        if from_before:  # As if asked for before a Schedule was a Proposal.
+            with skills_app.app.state.database.connect() as db:
+                db.execute("DELETE FROM app_proposals")
+                db.execute("DELETE FROM surface_messages")
+            skills_app.slack.messages.clear()
+            _tick(skills_app, timedelta(0))
+            skills_app.client.portal.call(skills_app.surface.deliver)  # pyright: ignore[reportOptionalMemberAccess]
+        proposal = skills_app.message("Schedule: Schedule #1")
+        assert (proposal.channel, proposal.thread_ts) == (f"D{OWNER}", None)
+        skills_app.press(click(proposal, "Approve"))
+
+        _tick(skills_app, timedelta(hours=1))
+        run = skills_app.message("Answer to check fares")
+        assert (run.channel, run.thread_ts) == ("CTEAM", "3.0")
+
+    def test_one_off_whose_time_passed_says_so_and_keeps_its_buttons(
+        self, skills_app: SlackApp
+    ) -> None:
+        skills_app.send(dm("schedule tomorrow at 6:00 check fares", "1.0"))
+        proposal = skills_app.message("Schedule: Schedule #1")
+        skills_app.clock.advance(timedelta(days=3))
+
+        skills_app.press(click(proposal, "Approve"))
+
+        assert "Its time has already passed. Reject it" in skills_app.slack.messages[-1].words
+        assert proposal.buttons() != []
 
 
 class TestWatchesOnSlack:
@@ -1116,7 +1172,7 @@ class TestWatchesOnSlack:
             app = SlackApp(client, clock)
             app.claim()
             app.send(dm("watch github mention then tell me", "1.0"))
-            assert app.slack.messages[-1].words == (
+            assert app.slack.messages[-2].words == (
                 "Watch #1 waits for your approval in the Inbox: GitHub mention."
             )
             [proposal] = client.get("/api/inbox").json()["proposals"]

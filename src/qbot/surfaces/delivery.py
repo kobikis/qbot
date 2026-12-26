@@ -10,7 +10,8 @@ in between:
 
 **Which ones:** a Surface has what is due from the Tasks that answer there. One that is a single
 private chat with the Owner (`only_place`, Telegram) also shows every other Proposal in the Inbox,
-wherever it was asked, and sends nothing to any other place.
+wherever it was asked, and sends nothing to any other place. Another (Slack) also shows what the
+app proposed from the Owner's chat words there (`app_proposals.thread`).
 
 **One that doesn't get through** (the same rule for every Surface, ADR-0008):
 - The Surface can't be reached (`Unreached`): it is sent again a minute later, and so on until it
@@ -157,6 +158,9 @@ class Delivery:
                 if not due:
                     return
                 for item in due:
+                    # When it goes out, not when Slack or Telegram is done with it and its charts:
+                    # a later message continues an answer's Conversation for so long after this.
+                    sent_at = self._clock()
                     try:
                         message = await self._get_through(item)
                     except Unreached as unreached:
@@ -169,7 +173,7 @@ class Delivery:
                         self._again_at[_key(item)] = self._clock() + RESEND_AFTER
                         return
                     self._again_at.pop(_key(item), None)
-                    await asyncio.to_thread(self._sent, item, message, self._clock())
+                    await asyncio.to_thread(self._sent, item, message, sent_at)
 
     async def _get_through(self, item: _Owed) -> str | None:
         """The sent message's id; None when the Surface wouldn't take it, so the Owner was told
@@ -276,6 +280,8 @@ class Delivery:
                     for proposal in inbox.listing(db)
                     if proposal.status == "waiting" and not self._shown(db, proposal.id)
                 )
+            else:
+                due.extend(self._from_chat(db))
         working: list[str] = []
         for row in open_tasks:
             task = self._tasks.get(row["task_id"])
@@ -288,6 +294,21 @@ class Delivery:
             if task.status == "waiting" and only is None:
                 due.extend(self._waiting(task.id, row["place"]))
         return runs, due, working
+
+    def _from_chat(self, db: sqlite3.Connection) -> list[_Owed]:
+        """The waiting Proposals the app opened from the Owner's words in this Surface's chat."""
+        prefix = places.schedule_thread(self._surface, "")
+        rows = db.execute(
+            "SELECT id, thread FROM app_proposals WHERE status = 'waiting' "
+            "AND substr(thread, 1, ?) = ? ORDER BY created_at, rowid",
+            (len(prefix), prefix),
+        ).fetchall()
+        found = [
+            (inbox.get(db, row["id"]), row["thread"][len(prefix) :])
+            for row in rows
+            if not self._shown(db, row["id"])
+        ]
+        return [ProposalOut(proposal=p, place=place) for p, place in found if p is not None]
 
     def _shown(self, db: sqlite3.Connection, proposal_id: str) -> bool:
         row = db.execute(

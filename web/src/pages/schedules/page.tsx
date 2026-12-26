@@ -1,5 +1,6 @@
 import { CalendarClock, CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { Link } from "react-router";
 import { ChartView } from "@/components/chart";
 import { Page } from "@/components/shell/page";
 import { Button } from "@/components/ui/button";
@@ -67,7 +68,7 @@ async function change(path: string, method = "POST", body?: unknown): Promise<bo
 /**
  * The Owner's Schedules: each with when it runs, its next run, its last result and the values it
  * tracks, to edit, pause, resume or delete; and the form to add one, active at once. One typed in
- * the chat (`schedule every monday 8:00 …`) shows here too, waiting for approval.
+ * the chat (`schedule every monday 8:00 …`) shows here too, waiting for approval in the Inbox.
  */
 export default function SchedulesPage() {
   const [list, setList] = useState<ScheduleList>();
@@ -192,14 +193,9 @@ function ScheduleRow({
       <TrackedValues schedule={schedule} onChanged={onChanged} />
       <div className={cn("flex flex-wrap items-center gap-2 pt-1", editing && editable && "hidden")}>
         {schedule.status === "waiting" && (
-          <>
-            <Button size="xs" aria-label={`Approve ${name}`} onClick={() => void act("approve")}>
-              Approve
-            </Button>
-            <Button size="xs" variant="outline" aria-label={`Reject ${name}`} onClick={() => void act("reject")}>
-              Reject
-            </Button>
-          </>
+          <Link to="/inbox" className="text-xs text-link">
+            Approve in the Inbox
+          </Link>
         )}
         {editable && (
           <Button size="xs" variant="outline" aria-label={`Edit ${name}`} onClick={() => setEditing(true)}>
@@ -216,8 +212,7 @@ function ScheduleRow({
             Resume
           </Button>
         )}
-        {schedule.status !== "waiting" &&
-          (confirming ? (
+        {confirming ? (
             <span role="group" aria-label={`Delete ${name}?`} className="flex items-center gap-2 text-xs">
               Delete it?
               <Button size="xs" variant="destructive" onClick={() => void remove()}>
@@ -231,7 +226,7 @@ function ScheduleRow({
             <Button size="xs" variant="ghost" aria-label={`Delete ${name}…`} onClick={() => setConfirming(true)}>
               Delete…
             </Button>
-          ))}
+          )}
       </div>
     </li>
   );

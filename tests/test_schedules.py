@@ -23,6 +23,7 @@ from qbot.time_zone import owner_time_zone
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
+from support.deciding import approve_waiting, reject_waiting, waiting_proposal
 from support.fake_mcp import FakeMcp, tool
 from support.proposing_model import proposing
 from support.schedule_agent import RecordingModel
@@ -255,8 +256,9 @@ class TestSchedulesAskedForInChat:
         reply = qbot.chat("schedule every day at 8:00 summarise unread mail from my manager")
 
         assert reply == {
-            "reply": "Schedule #1 waits for your approval: every day at 08:00 (Asia/Jerusalem).",
-            "open": "/schedules",
+            "reply": "Schedule #1 waits for your approval in the Inbox: "
+            "every day at 08:00 (Asia/Jerusalem).",
+            "open": "/inbox",
         }
         schedule = qbot.schedule(1)
         assert schedule["status"] == "waiting"
@@ -272,8 +274,22 @@ class TestSchedulesAskedForInChat:
     def test_run_once_approved(self, qbot: Qbot) -> None:
         qbot.chat("schedule every day at 8:00 summarise my mail")
 
-        approved = qbot.client.post("/api/schedules/1/approve").json()
+        proposal = waiting_proposal(qbot.client)
+        assert (proposal["kindLabel"], proposal["title"], proposal["taskId"]) == (
+            "Schedule",
+            "Schedule #1: summarise my mail",
+            None,
+        )
+        assert proposal["detail"].splitlines()[:3] == [
+            "Runs: every day at 08:00 (Asia/Jerusalem)",
+            "Each run asks qbot: summarise my mail",
+            "It answers on the web only.",
+        ]
+        assert proposal["see"]["path"] == "/schedules"
 
+        approve_waiting(qbot.client)
+
+        approved = qbot.schedule(1)
         assert approved["status"] == "active"
         assert approved["nextRunAt"] == "2026-12-03T06:00:00+00:00"
         assert qbot.run(HOUR)["text"] == "summarise my mail"
@@ -281,17 +297,48 @@ class TestSchedulesAskedForInChat:
     def test_are_dropped_when_the_owner_rejects_them(self, qbot: Qbot) -> None:
         qbot.chat("schedule every day at 8:00 summarise my mail")
 
-        assert qbot.client.post("/api/schedules/1/reject").status_code == 204
+        reject_waiting(qbot.client)
 
         assert qbot.schedules() == []
         qbot.tick(3 * DAY)
         assert qbot.tasks() == []
 
-    def test_approve_and_reject_only_a_schedule_that_waits(self, qbot: Qbot) -> None:
-        qbot.create()
-        response = qbot.client.post("/api/schedules/1/approve")
-        assert response.status_code == 400
-        assert response.json() == {"detail": "That schedule doesn't wait for your approval."}
+    def test_one_off_whose_time_passed_is_refused_and_waits_until_rejected(
+        self, qbot: Qbot
+    ) -> None:
+        qbot.chat("schedule on 2026-12-03 at 09:00 remind me to check in")
+        proposal = waiting_proposal(qbot.client)
+        qbot.tick(3 * DAY)
+
+        refused = qbot.client.post(f"/api/inbox/{proposal['id']}/approve")
+
+        assert (refused.status_code, refused.json()["detail"]) == (
+            422,
+            "Its time has already passed. Reject it, and schedule it again.",
+        )
+        assert waiting_proposal(qbot.client)["id"] == proposal["id"]
+        assert qbot.schedule(1)["status"] == "waiting"
+        reject_waiting(qbot.client)
+        assert qbot.schedules() == []
+
+    def test_one_deleted_before_its_decided_leaves_the_inbox(self, qbot: Qbot) -> None:
+        qbot.chat("schedule every day at 8:00 summarise my mail")
+
+        assert qbot.client.delete("/api/schedules/1").status_code == 204
+
+        assert qbot.client.get("/api/inbox").json()["proposals"] == []
+
+    def test_one_from_before_they_were_proposals_gets_one(self, qbot: Qbot) -> None:
+        qbot.chat("schedule every day at 8:00 summarise my mail")
+        with qbot.app.state.database.connect() as db:
+            db.execute("DELETE FROM app_proposals")
+
+        qbot.tick()
+        qbot.tick()
+
+        assert waiting_proposal(qbot.client)["title"] == "Schedule #1: summarise my mail"
+        approve_waiting(qbot.client)
+        assert qbot.schedule(1)["status"] == "active"
 
     def test_say_what_they_couldnt_understand(self, qbot: Qbot) -> None:
         response = qbot.client.post("/api/tasks", json={"text": "schedule whenever summarise"})
@@ -545,7 +592,7 @@ class TestManagingSchedules:
         waiting = qbot.client.post("/api/schedules/1/resume")
         unknown = qbot.client.post("/api/schedules/9/pause")
 
-        assert waiting.json() == {"detail": "That schedule waits for your approval."}
+        assert waiting.json() == {"detail": "That schedule waits for your approval in the Inbox."}
         assert (unknown.status_code, unknown.json()) == (
             404,
             {"detail": "There is no such schedule."},
@@ -632,7 +679,9 @@ class TestEditingASchedule:
         qbot.create(rule={"kind": "once", "date": "2026-12-03", "time": "09:00"})
         qbot.run(3 * HOUR)
 
-        assert _edit(qbot, 1).json() == {"detail": "That schedule waits for your approval."}
+        assert _edit(qbot, 1).json() == {
+            "detail": "That schedule waits for your approval in the Inbox."
+        }
         assert _edit(qbot, 2).json() == {"detail": "That schedule was a one-off, and it has run."}
         assert _edit(qbot, 9).status_code == 404
 

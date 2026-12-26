@@ -32,7 +32,14 @@ def _watches(ctx: ChatCommandContext, text: str) -> ChatReply | None:
                     watch = service.delete(ctx.db, ctx.clock(), command.number)
             return ChatReply(text=service.changed_text(command.change, watch), open=service.PAGE)
         parsed = parse_watch_words(command.words)
-        made = service.create(ctx.db, ctx.clock(), parsed, made_in=ctx.surface, thread=ctx.thread)
+        made = service.create(
+            ctx.db,
+            ctx.clock(),
+            parsed,
+            made_in=ctx.surface,
+            thread=ctx.thread,
+            private_thread=ctx.private_thread,
+        )
     except (WatchRefused, service.NoSuchWatch) as refused:
         raise ChatCommandRefused(str(refused)) from None
     return ChatReply(

@@ -188,9 +188,10 @@ def create(
     *,
     made_in: Surface,
     thread: str | None = None,
+    private_thread: str | None = None,
 ) -> Watch:
-    """A watch the Owner asked for in chat: it waits for their approval in the Inbox. Raises
-    `WatchRefused` when there are 20 already."""
+    """A watch the Owner asked for in chat: it waits for their approval, in the Inbox and at
+    `private_thread` (`ChatCommandContext`). Raises `WatchRefused` when there are 20 already."""
     watch = _insert(db, now, parsed, made_in=made_in, thread=thread)
     number = watch.number
     from qbot.watches.inbox_kinds import WATCH_KIND
@@ -203,6 +204,7 @@ def create(
         detail=proposal_detail(watch),
         see=inbox.SeeAlso(label=f"See watch #{number} on the Watches page", path=PAGE),
         now=timestamp(now),
+        thread=private_thread,
     )
     return watch
 

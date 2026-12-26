@@ -19,6 +19,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
+from support.deciding import approve_waiting
 from support.fake_slack import dm
 from support.fake_telegram import OWNER
 from support.proposing_model import proposing
@@ -247,8 +248,8 @@ class TestTelegramsOneChat:
 
     def test_a_run_qbot_couldnt_send_for_hours_still_comes(self, phone: Phone) -> None:
         phone.telegram.message(OWNER, "schedule every day at 10:00 tell Dana I'm late")
-        until(lambda: phone.to_owner())
-        assert phone.client.post("/api/schedules/1/approve").status_code == 200
+        until(lambda: len(phone.to_owner()) == 2)
+        approve_waiting(phone.client)
         # The run starts, and Telegram isn't there to take it.
         telegram = phone.app.state.telegram
         bot, telegram._bot = telegram._bot, None
@@ -261,7 +262,7 @@ class TestTelegramsOneChat:
 
         phone.sweep()
 
-        assert phone.to_owner()[1].startswith("Running schedule #1: tell Dana I'm late")
+        assert phone.to_owner()[2].startswith("Running schedule #1: tell Dana I'm late")
         assert phone.last().text.startswith(PROPOSED)
 
     def test_nothing_goes_to_a_chat_that_isnt_the_owners_any_more(self, phone: Phone) -> None:

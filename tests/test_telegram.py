@@ -27,6 +27,7 @@ from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner, sign_in
+from support.deciding import approve_waiting
 from support.fake_github import FakeGitHub
 from support.fake_telegram import GROUP, OWNER, STRANGER, TOKEN, FakeFile, FakeTelegram, Sent
 from support.fakes import MemorySecretStore
@@ -307,6 +308,7 @@ class TestConversations:
         before = len(phone.to_owner())
         (send or (lambda: phone.telegram.message(OWNER, text)))()
         until(lambda: len(phone.to_owner()) == before + 2)
+        phone.sweep()  # Waits until the answer is recorded as sent.
         return phone.last()
 
     def _conversation(self, phone: Phone, text: str) -> str:
@@ -323,6 +325,16 @@ class TestConversations:
 
         first = self._conversation(phone, "Best ramen in Tel Aviv?")
         assert self._conversation(phone, "Opening hours?") == first
+        assert self._conversation(phone, "Something else") != first
+
+    def test_the_30_minutes_count_from_when_the_answer_went_out(self, phone: Phone) -> None:
+        # Telegram is slow to take it.
+        phone.telegram.when_sent("Answer to", lambda: phone.clock.advance(timedelta(minutes=20)))
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+        phone.clock.advance(timedelta(minutes=15))
+        self._exchange(phone, "Something else")
+
+        first = self._conversation(phone, "Best ramen in Tel Aviv?")
         assert self._conversation(phone, "Something else") != first
 
     def test_a_reply_to_an_answer_of_a_deleted_conversation_starts_a_new_one(
@@ -481,13 +493,17 @@ class TestCommands:
         phone.telegram.message(OWNER, "remember my manager is Dana")
         until(lambda: len(phone.to_owner()) == 1)
         phone.telegram.message(OWNER, "/schedule every day at 9:00 check flight prices")
-        until(lambda: len(phone.to_owner()) == 2)
+        until(lambda: len(phone.to_owner()) == 3)  # The reply, then the Proposal.
         phone.telegram.message(OWNER, "schedule whenever check prices")
-        until(lambda: len(phone.to_owner()) == 3)
+        until(lambda: len(phone.to_owner()) == 4)
 
-        remembered, scheduled, refused = phone.to_owner()
+        remembered, scheduled, refused = [
+            said for said in phone.to_owner() if not said.startswith("Schedule: ")
+        ]
         assert "my manager is Dana" in remembered
-        assert scheduled.startswith("Schedule #1 waits for your approval: every day at 09:00")
+        assert scheduled.startswith(
+            "Schedule #1 waits for your approval in the Inbox: every day at 09:00"
+        )
         assert refused.startswith("Couldn't")
         assert phone.client.get("/api/tasks").json() == []
 
@@ -939,16 +955,16 @@ class TestSchedulesOnTelegram:
     ) -> None:
         monkeypatch.setenv("QBOT_TIME_ZONE", "UTC")
         phone.telegram.message(OWNER, "schedule every day at 10:00 check flight prices")
-        until(lambda: len(phone.to_owner()) == 1)
-        assert phone.client.post("/api/schedules/1/approve").status_code == 200
+        until(lambda: len(phone.to_owner()) == 2)
+        approve_waiting(phone.client)
 
         phone.clock.advance(timedelta(hours=1, minutes=1))
         assert phone.client.portal is not None
         phone.client.portal.call(phone.app.state.timer.tick)
 
-        until(lambda: len(phone.to_owner()) == 3)
-        assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
-        assert phone.to_owner()[2].startswith("Answer to check flight prices")
+        until(lambda: len(phone.to_owner()) == 4)
+        assert phone.to_owner()[2] == "Running schedule #1: check flight prices"
+        assert phone.to_owner()[3].startswith("Answer to check flight prices")
 
     def test_a_schedule_made_on_the_web_answers_here_when_telegram_is_the_only_surface(
         self, phone: Phone, monkeypatch: pytest.MonkeyPatch
@@ -1022,6 +1038,21 @@ class TestSchedulesOnTelegram:
         until(lambda: len(phone.to_owner()) == 3)
         assert phone.to_owner()[1] == "Running schedule #1: check flight prices"
 
+    @pytest.mark.parametrize("button", ["Approve", "Reject"])
+    def test_one_asked_for_here_is_decided_here(self, phone: Phone, button: str) -> None:
+        phone.telegram.message(OWNER, "schedule every day at 10:00 check flight prices")
+        proposal = until(
+            lambda: next((m for m in phone.telegram.messages(OWNER["id"]) if m.buttons), None)
+        )
+        assert proposal.text.startswith("Schedule: Schedule #1: check flight prices\n\nRuns: every")
+        assert "It answers on Telegram." in proposal.text
+
+        press = phone.telegram.press(OWNER, proposal.message_id, proposal.data(button))
+
+        until(lambda: phone.telegram.answers() == [(press, f"{button}d.".replace("td.", "ted."))])
+        left = phone.client.get("/api/schedules").json()["schedules"]
+        assert [each["status"] for each in left] == (["active"] if button == "Approve" else [])
+
 
 class TestWatchesOnTelegram:
     def test_a_watch_asked_for_here_is_approved_here_and_tells_here(
@@ -1035,7 +1066,7 @@ class TestWatchesOnTelegram:
         phone.telegram.message(OWNER, "watch github mention then tell me")
         until(
             lambda: (
-                phone.to_owner()
+                phone.to_owner()[:1]
                 == ["Watch #1 waits for your approval in the Inbox: GitHub mention."]
             )
         )

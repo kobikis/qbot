@@ -51,6 +51,7 @@ async def _counts_nothing(ctx: TimerContext, check: SkipCheck) -> bool:
 
 async def run_due(ctx: TimerContext) -> None:
     async with ctx.database.transaction() as db:
+        service.propose_waiting(db, ctx.clock())
         due = service.take_due(db, ctx.clock())
     for run in due:
         if run.skip_if is not None and await _counts_nothing(ctx, run.skip_if):

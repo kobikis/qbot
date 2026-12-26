@@ -472,6 +472,7 @@ class TelegramBot:
                 await self._list_reply(chat_id, reply)
             case CommandAnswered(reply):
                 await self.send(chat_id, reply, "a command's reply")
+                self._spawn(self.sweep())  # The Proposal it opened, if any.
             case CommandRefused(why):
                 await self.send(chat_id, why, "why a command couldn't be done")
             case NoSuchCommand():

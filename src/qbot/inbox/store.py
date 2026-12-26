@@ -2,10 +2,11 @@
 taken (once) by the gateway when the approved call runs.
 
 **App-made Proposals** (`app_proposals`): what the app itself opens from the Owner's chat words,
-with no Task behind it (a Watch, qbot#19). To add a kind, write `src/qbot/<area>/inbox_kinds.py`
-exporting `kinds = [AppProposalKind(id=, label=, decided=)]`, and open one with
-`open_app_proposal`. The Inbox lists them beside the agent's; Approve or Reject calls the kind's
-`decided(db, ref, approved, now)` in the same transaction as the decision. Their view has no
+with no Task behind it (a Watch, qbot#19; a Schedule, qbot#153). To add a kind, write
+`src/qbot/<area>/inbox_kinds.py` exporting `kinds = [AppProposalKind(id=, label=, decided=)]`, and
+open one with `open_app_proposal`. The Inbox lists them beside the agent's; Approve or Reject calls
+the kind's `decided(db, ref, approved, now)` in the same transaction as the decision; it raises
+`DecisionRefused` when that can't be done now, and the Proposal goes on waiting. Their view has no
 `taskId` (nothing to resume) and a `see` link to the page that shows what it is about.
 
 **An editable Proposal** (qbot#55): a kind with `editable=` and `second=`
@@ -606,13 +607,15 @@ def open_app_proposal(
     detail: str,
     see: SeeAlso | None,
     now: str,
+    thread: str | None = None,
 ) -> str:
-    """Opens an app-made Proposal of `kind` about the area's `ref`; returns its id."""
+    """Opens an app-made Proposal of `kind` about the area's `ref`; returns its id. `thread` is
+    where it is shown besides the Inbox (`ChatCommandContext.private_thread`)."""
     proposal_id = uuid.uuid4().hex
     db.execute(
         "INSERT INTO app_proposals (id, kind, kind_label, approve_label, ref, title, detail, "
-        "see_path, see_label, status, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+        "see_path, see_label, status, created_at, thread) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
         (
             proposal_id,
             kind.id,
@@ -624,6 +627,7 @@ def open_app_proposal(
             None if see is None else see.path,
             None if see is None else see.label,
             now,
+            thread,
         ),
     )
     return proposal_id
@@ -651,17 +655,17 @@ def _decide_app(db: sqlite3.Connection, proposal_id: str, *, approve: bool, now:
     row = db.execute("SELECT * FROM app_proposals WHERE id = ?", (proposal_id,)).fetchone()
     if row is None:
         raise LookupError(proposal_id)
-    status = "approved" if approve else "rejected"
-    changed = db.execute(
-        "UPDATE app_proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'waiting'",
-        (status, now, proposal_id),
-    ).rowcount
-    if changed == 0:
+    if row["status"] != "waiting":
         raise AlreadyDecided(row["status"])
     kind = _app_kinds().get(row["kind"])
     if kind is None:
         raise LookupError(proposal_id)
+    # First, since it may refuse: then nothing is decided. The transaction holds the write lock.
     kind.decided(db, row["ref"], approve, now)
+    db.execute(
+        "UPDATE app_proposals SET status = ?, decided_at = ? WHERE id = ?",
+        ("approved" if approve else "rejected", now, proposal_id),
+    )
 
 
 def _edit_words(label: str, text: str, error: ValidationError) -> str:

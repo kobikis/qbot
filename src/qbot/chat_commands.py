@@ -43,6 +43,9 @@ class ChatCommandContext:
     """Where on the Surface the words came from, for what answers there later (a Schedule's
     runs): `"<surface>:<place>"` (`qbot.surfaces.places.schedule_thread`), say "telegram:<chat
     id>" or "slack:<channel and thread>"; None on the web."""
+    private_thread: str | None = None
+    """Where on the Surface only the Owner reads: where a Proposal the command opens is shown with
+    its buttons, besides the Inbox. None on the web, and on Telegram, which shows them all."""
 
 
 @dataclass(frozen=True)
@@ -74,10 +77,13 @@ def run_chat_command(
     text: str,
     surface: Literal["web", "slack", "telegram"] = "web",
     thread: str | None = None,
+    private_thread: str | None = None,
 ) -> ChatReply | None:
     """The app's reply when `text` is a chat command; None when it is a request for a Task."""
     with database.connect() as db:
-        context = ChatCommandContext(db=db, clock=clock, surface=surface, thread=thread)
+        context = ChatCommandContext(
+            db=db, clock=clock, surface=surface, thread=thread, private_thread=private_thread
+        )
         for command in _commands():
             reply = command(context, text)
             if reply is not None:
