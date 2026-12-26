@@ -10,6 +10,7 @@ behind one lock."""
 
 import asyncio
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -86,6 +87,8 @@ class _State:
     down: bool = False
     # Words no message may hold: one that does is refused, the rest go through.
     refused_words: str | None = None
+    # Done once a message starting with these words is sent.
+    when_sent: tuple[str, Callable[[], None]] | None = None
     polls: int = 0
     next_update: int = 5000
     next_message: int = 100
@@ -226,6 +229,11 @@ class FakeTelegram:
         with self._lock:
             self._s.refused_words = words
 
+    def when_sent(self, starting: str, do: Callable[[], None]) -> None:
+        """Calls `do` as Telegram takes the next message that starts so."""
+        with self._lock:
+            self._s.when_sent = (starting, do)
+
     # --- What tests read ---
 
     def messages(self, chat_id: int | None = None) -> list[Sent]:
@@ -294,6 +302,9 @@ class FakeTelegram:
                 if self._s.refused_sends:
                     self._s.refused_sends -= 1
                     return _bad("message is not one Telegram takes")
+                if self._s.when_sent and params["text"].startswith(self._s.when_sent[0]):
+                    (_, do), self._s.when_sent = self._s.when_sent, None
+                    do()
                 return self._send(params)
             if method == "editMessageText":
                 return self._edit(params)

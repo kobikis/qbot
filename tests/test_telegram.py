@@ -308,6 +308,7 @@ class TestConversations:
         before = len(phone.to_owner())
         (send or (lambda: phone.telegram.message(OWNER, text)))()
         until(lambda: len(phone.to_owner()) == before + 2)
+        phone.sweep()  # Waits until the answer is recorded as sent.
         return phone.last()
 
     def _conversation(self, phone: Phone, text: str) -> str:
@@ -324,6 +325,16 @@ class TestConversations:
 
         first = self._conversation(phone, "Best ramen in Tel Aviv?")
         assert self._conversation(phone, "Opening hours?") == first
+        assert self._conversation(phone, "Something else") != first
+
+    def test_the_30_minutes_count_from_when_the_answer_went_out(self, phone: Phone) -> None:
+        # Telegram is slow to take it.
+        phone.telegram.when_sent("Answer to", lambda: phone.clock.advance(timedelta(minutes=20)))
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+        phone.clock.advance(timedelta(minutes=15))
+        self._exchange(phone, "Something else")
+
+        first = self._conversation(phone, "Best ramen in Tel Aviv?")
         assert self._conversation(phone, "Something else") != first
 
     def test_a_reply_to_an_answer_of_a_deleted_conversation_starts_a_new_one(

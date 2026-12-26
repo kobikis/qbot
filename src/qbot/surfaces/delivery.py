@@ -158,6 +158,9 @@ class Delivery:
                 if not due:
                     return
                 for item in due:
+                    # When it goes out, not when Slack or Telegram is done with it and its charts:
+                    # a later message continues an answer's Conversation for so long after this.
+                    sent_at = self._clock()
                     try:
                         message = await self._get_through(item)
                     except Unreached as unreached:
@@ -170,7 +173,7 @@ class Delivery:
                         self._again_at[_key(item)] = self._clock() + RESEND_AFTER
                         return
                     self._again_at.pop(_key(item), None)
-                    await asyncio.to_thread(self._sent, item, message, self._clock())
+                    await asyncio.to_thread(self._sent, item, message, sent_at)
 
     async def _get_through(self, item: _Owed) -> str | None:
         """The sent message's id; None when the Surface wouldn't take it, so the Owner was told
