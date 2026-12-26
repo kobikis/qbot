@@ -37,6 +37,8 @@ BY_TASK = {
     "task_origins": "task_id",
     "task_private_reads": "task_id",
     "telegram_messages": "task_id",
+    "telegram_status": "task_id",
+    # Unused since qbot#152, with `telegram_posts` below, until qbot#154 drops them.
     "telegram_tasks": "task_id",
     "watch_firings": "task_id",
 }

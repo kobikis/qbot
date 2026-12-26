@@ -6,34 +6,38 @@ reply may continue (Slack: `channel:thread_ts`; Telegram: `chat:message_id`).
 
 A Schedule asked for on a Surface, or set on the Schedules page to answer there, keeps where in
 its `thread` column as `"<surface>:<place>"` (`schedule_thread`); each run that starts once it
-answers there (`thread_since`) then answers there too (`adopt_schedule_runs`).
+answers there (`thread_since`) then answers there too (`adopt_schedule_runs`). So does a Watch.
+Only this module builds and reads such a thread (`schedule_thread`, `thread_place`).
 """
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
-from typing import cast
+from typing import Literal, cast
 
 from qbot.deps import timestamp
 from qbot.surfaces.owners import Surface
 
+type TaskKind = Literal["asked", "schedule", "draft"]
+"""Why a Task answers on a Surface: the Owner asked, it runs on qbot's own clock (a Schedule's run,
+a Watch's firing), or it drafts a Skill."""
+
 
 def record_task(
-    db: sqlite3.Connection, surface: Surface, task_id: str, place: str, now: datetime
+    db: sqlite3.Connection,
+    surface: Surface,
+    task_id: str,
+    place: str,
+    now: datetime,
+    kind: TaskKind = "asked",
 ) -> None:
     """The Task answers at `place` on `surface`."""
     db.execute(
-        "INSERT OR IGNORE INTO surface_tasks (task_id, surface, place, created_at) "
-        "VALUES (?, ?, ?, ?)",
-        (task_id, surface, place, timestamp(now)),
+        "INSERT OR IGNORE INTO surface_tasks (task_id, surface, place, created_at, kind) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (task_id, surface, place, timestamp(now), kind),
     )
-
-
-def place_of(db: sqlite3.Connection, surface: Surface, task_id: str) -> str | None:
-    row = db.execute(
-        "SELECT place FROM surface_tasks WHERE task_id = ? AND surface = ?", (task_id, surface)
-    ).fetchone()
-    return None if row is None else row["place"]
 
 
 def schedule_thread(surface: Surface, place: str) -> str:
@@ -41,18 +45,62 @@ def schedule_thread(surface: Surface, place: str) -> str:
     return f"{surface}:{place}"
 
 
-def adopt_schedule_runs(db: sqlite3.Connection, surface: Surface) -> None:
+def thread_place(thread: str | None) -> tuple[Surface, str] | None:
+    """The Surface and the place there that a thread names; None for the web only."""
+    surface, _, place = (thread or "").partition(":")
+    if surface == "slack" and place:
+        return "slack", place
+    if surface == "telegram" and place.lstrip("-").isdigit():
+        return "telegram", place
+    return None
+
+
+def thread_surface(thread: str | None) -> Literal["web", "slack", "telegram"]:
+    """The Surface a thread names, or the web."""
+    found = thread_place(thread)
+    return "web" if found is None else found[0]
+
+
+def answers_there(db: sqlite3.Connection, thread: str | None, task_id: str, now: datetime) -> None:
+    """A Task qbot starts on its own clock answers where `thread` says, if not only on the web."""
+    found = thread_place(thread)
+    if found is not None:
+        record_task(db, found[0], task_id, found[1], now, "schedule")
+
+
+@dataclass(frozen=True)
+class StartedRun:
+    task_id: str
+    place: str
+    schedule: int
+    text: str
+    late: bool
+
+
+def adopt_schedule_runs(
+    db: sqlite3.Connection, surface: Surface, now: datetime, *, only: str | None = None
+) -> list[StartedRun]:
     """Every run of a Schedule that answers on `surface` answers at its place there: the runs
-    since it was set to answer there, never the ones before."""
+    since it was set to answer there, never the ones before. Returns the runs new to it. `only`:
+    just those of Schedules that answer at this one place."""
     prefix = f"{surface}:"
-    db.execute(
-        "INSERT OR IGNORE INTO surface_tasks (task_id, surface, place, created_at) "
-        "SELECT r.task_id, ?, substr(s.thread, ?), r.at FROM schedule_runs r "
+    rows = db.execute(
+        "SELECT r.task_id, r.schedule, r.late, s.text, s.thread FROM schedule_runs r "
         "JOIN schedules s ON s.number = r.schedule JOIN tasks t ON t.id = r.task_id "
-        "WHERE substr(s.thread, 1, ?) = ? "
-        "AND (s.thread_since IS NULL OR r.at > s.thread_since)",
-        (surface, len(prefix) + 1, len(prefix), prefix),
-    )
+        "WHERE substr(s.thread, 1, ?) = ? AND (? IS NULL OR s.thread = ? || ?) "
+        "AND (s.thread_since IS NULL OR r.at > s.thread_since) "
+        "AND NOT EXISTS (SELECT 1 FROM surface_tasks a WHERE a.task_id = r.task_id) "
+        "ORDER BY r.at",
+        (len(prefix), prefix, only, prefix, only),
+    ).fetchall()
+    runs: list[StartedRun] = []
+    for row in rows:
+        place = row["thread"][len(prefix) :]
+        record_task(db, surface, row["task_id"], place, now, "schedule")
+        runs.append(
+            StartedRun(row["task_id"], place, row["schedule"], row["text"], bool(row["late"]))
+        )
+    return runs
 
 
 def conversation_for(db: sqlite3.Connection, surface: Surface, key: str) -> str | None:
@@ -89,19 +137,18 @@ def task_thread(db: sqlite3.Connection, task_id: str) -> str | None:
     ).fetchone()
     if run is not None:
         return run["thread"]
-    chat = db.execute("SELECT chat_id FROM telegram_tasks WHERE task_id = ?", (task_id,)).fetchone()
-    if chat is not None:
-        return schedule_thread("telegram", str(chat["chat_id"]))
-    slack = place_of(db, "slack", task_id)
-    if slack is None:
+    row = db.execute(
+        "SELECT surface, place FROM surface_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    if row is None:
         return None
-    return schedule_thread("slack", _slack_schedule_place(slack))
+    place = slack_schedule_place(row["place"]) if row["surface"] == "slack" else row["place"]
+    return schedule_thread(row["surface"], place)
 
 
-def _slack_schedule_place(place: str) -> str:
-    """Where a Schedule asked for at a Slack Task's place answers, as the Slack surface's own
-    `_schedule_place`: a DM's (a channel id starting "D") at its top level, a channel's in the
-    thread it was asked in."""
+def slack_schedule_place(place: str) -> str:
+    """Where a Schedule asked for at a Slack place answers: a DM's (a channel id starting "D") runs
+    each arrive as a new message at its top level; a channel's keep the thread it was asked in."""
     try:
         fields: object = json.loads(place)
     except ValueError:

@@ -21,7 +21,7 @@ from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
 from qbot.telegram.service import OWNER_SECRET, TOKEN_SECRET
-from qbot.telegram.words import HELP, IN_CHAT
+from qbot.telegram.words import HELP
 from support.agents import TalkingModels
 from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
@@ -879,7 +879,15 @@ class TestWhenTelegramDoesntAnswer:
     ) -> None:
         self._answered_while(phone, models, lambda: phone.telegram.refuse_sends(1))
 
-        until(lambda: phone.to_owner() == ["Done in 0s", f"Done in 0s. {IN_CHAT}"])
+        until(
+            lambda: (
+                phone.to_owner()
+                == [
+                    "Done in 0s",
+                    "Done in 0s. Telegram didn't take the answer: it's in qbot's own chat.",
+                ]
+            )
+        )
         self._nothing_more_comes(phone, 2)
 
     def test_an_answer_not_sent_before_qbot_stops_comes_when_it_starts(
