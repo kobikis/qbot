@@ -21,7 +21,7 @@ from qbot.inbox.store import ProposalView
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
 from qbot.lists.items import ListRefused, Toggle
-from qbot.mcp.service import McpRefused
+from qbot.mcp.refused import McpRefused
 from qbot.notes.store import Note, NoteError, Notes
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import SaveAsSkill

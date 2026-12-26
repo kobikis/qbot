@@ -123,6 +123,8 @@ class FakeMcp:
     registration: bool = True
     deny: bool = False
     rotate: bool = False
+    # How long an access token says it lasts, in seconds.
+    expires_in: int = 3600
     scopes: list[str] = field(default_factory=lambda: ["tasks"])
     host_scopes: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     # The scopes granted whatever was asked, as the Owner unticking some, or a server that adds
@@ -377,7 +379,7 @@ class FakeMcp:
         answer: dict[str, Any] = {
             "access_token": access,
             "token_type": "Bearer",
-            "expires_in": 3600,
+            "expires_in": self.expires_in,
         }
         if self.says_scope:
             answer["scope"] = scope

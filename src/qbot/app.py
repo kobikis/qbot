@@ -26,7 +26,8 @@ from qbot.hearing import setup as hearing_setup
 from qbot.hearing.container import Unpacker
 from qbot.hearing.hearing import Ears, Hearing
 from qbot.hearing.whisper import Whisper
-from qbot.mcp.service import MCP_SIGNED_IN_PATH, McpConnections, McpNetwork
+from qbot.mcp.service import McpConnections, McpNetwork
+from qbot.mcp.sign_in import MCP_SIGNED_IN_PATH
 from qbot.model.ollama import Ollama
 from qbot.model.task import TaskModels
 from qbot.railways.service import Railways
