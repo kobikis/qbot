@@ -903,7 +903,7 @@ def test_a_task_stopped_mid_click_resumes_with_the_recorded_answer_and_clicks_on
     with local_client(settings, browser=fake, agent_runner=runner) as client:
         register_owner(client, authenticator)
         qbot = App(client=client, fake=fake)
-        qbot.app.state.tasks.retry_every = 0.02
+        qbot.app.state.tasks.agent.retry_every = 0.02
         qbot.turn_on()
         task = qbot.ask("Find me a stay in Haifa")
 
