@@ -60,7 +60,10 @@ def shown(text: str, blocks: list[dict[str, Any]] | None) -> str:
         if block["type"] == "rich_text":
             parts.append(rich_text_plain(block))
         elif block["type"] == "section":
-            parts.append(block["text"]["text"])
+            said = block["text"]["text"]
+            # As Slack's web client shows it: a section's plain text loses its line breaks.
+            plain = block["text"]["type"] == "plain_text"
+            parts.append(" ".join(said.split("\n")) if plain else said)
         elif block["type"] == "context":
             texts = [element["text"] for element in block["elements"]]
             parts.extend(text if isinstance(text, str) else text["text"] for text in texts)
