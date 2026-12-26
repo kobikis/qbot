@@ -1,11 +1,12 @@
-"""`todo <text> [day words]` and `todos`, the same on every Surface (ported from software-factory
-#263, #270). Replies are plain text: a to-do's words may come from mail through qbot. Slack and
-Telegram add their own Done / Tomorrow / Next week buttons to `todos`, from `store.listing`."""
+"""`todo <text> [day words]`, the same on every Surface, and the words `todos` is answered with
+(`qbot.surfaces.intake`; ported from software-factory #263, #270). Replies are plain text: a
+to-do's words may come from mail through qbot. Slack and Telegram show `todos` with their own Done
+/ Tomorrow / Next week buttons."""
 
 from qbot.chat_commands import ChatCommandContext, ChatCommandRefused, ChatReply
 from qbot.todos import store
 from qbot.todos.store import TodoRefused, TodoView
-from qbot.todos.words import is_todo_list, todo_words
+from qbot.todos.words import todo_words
 
 # How many open to-dos `todos` lists; the rest are on the To-dos page.
 LISTED = 20
@@ -35,8 +36,6 @@ def list_words(open_: list[TodoView]) -> str:
 
 
 def _todos(ctx: ChatCommandContext, text: str) -> ChatReply | None:
-    if is_todo_list(text):
-        return ChatReply(text=list_words(store.listing(ctx.db, ctx.clock()).open), open=PAGE)
     said = todo_words(text)
     if said is None:
         return None

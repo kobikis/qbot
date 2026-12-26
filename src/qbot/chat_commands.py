@@ -12,9 +12,9 @@ into running one, and nothing it writes or reads is ever taken as one (ADR-0002)
     commands = [_watches]
 
 `run_chat_command` asks every area's commands in turn (no shared list); the first that answers
-wins. A command refuses by raising `ChatCommandRefused` with the Owner's words. The Chat page
-sends every message to `POST /api/tasks`, which answers a command with `{reply, open}` (200)
-instead of starting a Task; Slack and Telegram (#20, #21) call `run_chat_command` the same way.
+wins. A command refuses by raising `ChatCommandRefused` with the Owner's words.
+`qbot.surfaces.intake` calls it for every Surface. The commands a Surface answers with buttons of
+its own (`todos`, `list …`, `lists`, `save as skill`) aren't here: intake returns those as data.
 """
 
 import importlib

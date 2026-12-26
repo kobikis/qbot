@@ -16,7 +16,7 @@ import support.approval_area
 from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.hearing.hearing import Ears
 from qbot.settings import Settings
-from qbot.surfaces.words import CANT_LISTEN
+from qbot.surfaces.words import CANT_LISTEN, FILES_UNUSED
 from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
@@ -463,6 +463,12 @@ class TestCommands:
         assert "my manager is Dana" in remembered
         assert scheduled.startswith("Schedule #1 waits for your approval: every day at 09:00")
         assert refused.startswith("Couldn't")
+        assert phone.client.get("/api/tasks").json() == []
+
+    def test_a_command_says_the_files_sent_with_it_werent_used(self, phone: Phone) -> None:
+        phone.telegram.file(OWNER, FakeFile("photo", JPEG, caption="todo pay rent"))
+
+        eventually(lambda: phone.to_owner() == ["Added to-do #1: pay rent", FILES_UNUSED])
         assert phone.client.get("/api/tasks").json() == []
 
     def test_a_note_is_saved_with_its_photo(self, phone: Phone) -> None:

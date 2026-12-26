@@ -176,3 +176,14 @@ test("qbot proposes several Notes at once; Save in the Inbox keeps them", async 
   await notes.getByRole("button", { name: `Cabin ${word}` }).click();
   await expect(page.getByRole("article", { name: `Cabin ${word}` }).getByTestId("note-text")).toHaveText("A hammock between the pines");
 });
+
+test("note … in the chat saves a Note and opens it", async ({ page }) => {
+  const title = `Dentist ${test.info().workerIndex}x${Date.now()}`;
+  await page.goto("/chat");
+  await page.getByRole("textbox", { name: "Ask qbot" }).fill(`note ${title}`);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+
+  await expect(page.getByText(`Saved note: ${title}`)).toBeVisible();
+  await expect(page).toHaveURL(/\/notes$/);
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+});
