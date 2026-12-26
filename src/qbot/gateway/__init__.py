@@ -9,7 +9,8 @@ It serves, to a caller with a running Task's key:
 - `POST /tools/list`, `POST /tools/call`: qbot's own tools (`qbot.gateway.tools`). A tool marked
   for approval runs only for a call the Owner approved in the Inbox, once (`qbot.inbox`). After a
   private read, other operators' outbound tools are refused for the rest of the Task
-  (`qbot.gateway.private_reads`, ADR-0004); both answers say which tools are closed;
+  (`qbot.gateway.private_reads`, ADR-0004); both answers say which tools are closed. The rules
+  for one call are `qbot.gateway.tool_call`;
 - `POST /skills/list`, `POST /skills/read`: the Owner's enabled Skills, and their files one by one
   (`qbot.skills.library`), recording each Skill the Task read.
 - `POST /facts`: the Owner's Facts, as the section the agent adds last to its system prompt on
@@ -21,12 +22,10 @@ UI (`qbot.serve`); in tests and `make dev` the in-process agent calls it with no
 """
 
 import asyncio
-import inspect
 import ipaddress
 import json
 import logging
 import os
-import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -47,7 +46,11 @@ from qbot.gateway import checkpoints, private_reads
 from qbot.gateway.anthropic import ANTHROPIC_KEY_SECRET, NO_KEY, AnthropicUpstream, Refused
 from qbot.gateway.anthropic import checked_body as checked_model_call
 from qbot.gateway.grants import Grant, Grants
-from qbot.gateway.tools import ToolContext, ToolRegistry, ToolResult, validation_words
+from qbot.gateway.tool_call import NOT_APPROVED as NOT_APPROVED
+from qbot.gateway.tool_call import TOOL_FAILED as TOOL_FAILED
+from qbot.gateway.tool_call import TOOL_FAILED_LINE as TOOL_FAILED_LINE
+from qbot.gateway.tool_call import ToolCalls
+from qbot.gateway.tools import CallRefused, RefusalKind, ToolRegistry, validation_words
 from qbot.gateway.usage import claude_usage, metered, ollama_usage
 from qbot.inbox import store as inbox
 from qbot.model.catalog import dollars, is_cloud_model
@@ -82,16 +85,16 @@ def monthly_limit_words(limit_usd: float) -> str:
     )
 
 
-NOT_APPROVED = (
-    "{tool} only runs once the Owner approves it in the Inbox, and only as approved. "
-    "Call it as proposed and wait for the Owner's decision."
-)
-# A tool that failed inside qbot: nothing it did was saved (its transaction rolled back).
-TOOL_FAILED = (
-    "{tool} failed inside qbot, so nothing it did was saved. Don't call it again in this Task; "
-    "say in your answer that it failed."
-)
-TOOL_FAILED_LINE = "{tool} failed inside qbot: nothing it did was saved"
+# What `/tools/call` answers for each kind of refused call (`qbot.gateway.tool_call`).
+REFUSED_STATUS: dict[RefusalKind, int] = {
+    "unknown": 404,
+    "over-cap": 429,
+    "bad-arguments": 422,
+    "closed": 403,
+    "not-approved": 403,
+    "by-the-tool": 502,
+    "failed": 500,
+}
 MAX_JSON_BYTES = 40 * 1024 * 1024
 DEFAULT_GATEWAY_PORT = 3180
 
@@ -151,12 +154,6 @@ class _ToolCall(BaseModel):
     # The model's id for this tool call, as the agent's checkpoint holds it: a resumed Task
     # re-runs a step under the same id (`ToolContext.call_id`).
     call_id: Annotated[str, Field(min_length=1, max_length=200, pattern=CALL_ID)] | None = None
-
-
-def _cut(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + f"\n… (cut to {limit} characters)"
 
 
 class Gateway:
@@ -383,138 +380,22 @@ class Gateway:
     async def _tools_call(self, request: Request) -> dict[str, Any]:
         grant: Grant = request.state.grant
         call = await _parsed(request, _ToolCall, limit=MAX_TOOL_CALL_BYTES)
-        tool = self.tools.get(call.name)
-        if tool is None:
-            raise Refused(404, f"qbot has no tool named {call.name[:64]}.")
-        if grant.calls[tool.name] >= tool.max_calls_per_task:
-            raise Refused(
-                429,
-                f"{tool.name} has been called its {tool.max_calls_per_task} times for this "
-                "Task. Answer with what you have.",
-            )
+        calls = ToolCalls(
+            tools=self.tools, database=self.database, clock=self.clock, state=self.state
+        )
         try:
-            arguments = tool.input.model_validate_json(json.dumps(call.arguments))
-        except ValidationError as error:
-            raise Refused(422, validation_words(error)) from None
-
-        def allowed_and_counted(db: sqlite3.Connection) -> tuple[inbox.Taken | None, Any]:
-            """Counts the call, and takes its approval if it needs one. Gives the approval and
-            the arguments to run: an approved call runs with what the Owner approved (their text,
-            if they edited it), checked by the strict input again. Raising rolls it back."""
-            # Taken for an On tool too: one the Owner set On while this approved call waited.
-            approval = inbox.take_approval(
-                db,
-                task_id=grant.task_id,
-                thread_id=grant.thread_id,
-                tool=tool.name,
-                arguments=arguments.model_dump_json(),
-                now=timestamp(self.clock()),
-            )
-            read = private_reads.sources(db, grant)
-            if approval is None and private_reads.closes(tool, read):
-                to = tool.outbound.name if tool.outbound is not None else tool.name
-                line = private_reads.skipped_line(tool.name, to)
-                if tool.outbound is not None and tool.outbound.closed_line is not None:
-                    line = tool.outbound.closed_line
-                if line not in grant.answer_lines:
-                    grant.add_answer_line(line)
-                raise Refused(403, private_reads.closed_words(tool.name, to))
-            run_with: Any = arguments
-            if approval is None and tool.proposal is not None:
-                raise Refused(403, NOT_APPROVED.format(tool=tool.name))
-            if approval is not None and approval.approved.edited:
-                try:
-                    run_with = tool.input.model_validate_json(approval.arguments)
-                except ValidationError as error:
-                    raise Refused(422, validation_words(error)) from None
-            grant.calls[tool.name] += 1
-            return approval, run_with
-
-        def uncounted() -> None:
-            # An approved call that failed didn't use its approval up: it may be called again.
-            if tool.proposal is not None:
-                grant.calls[tool.name] -= 1
-
-        def context(db: sqlite3.Connection, approval: inbox.Taken | None) -> ToolContext:
-            return ToolContext(
-                task_id=grant.task_id,
-                thread_id=grant.thread_id,
-                db=db,
-                clock=self.clock,
-                add_answer_line=grant.add_answer_line,
-                database=self.database,
-                state=self.state,
-                approved=None if approval is None else approval.approved,
-                call_id=call.call_id,
-            )
-
-        def read_after(db: sqlite3.Connection, result: ToolResult) -> set[str]:
-            # Once the call worked: a private read is recorded before its result goes back. One
-            # that found nothing of the Owner's handed nothing private to the model.
-            if tool.private_read and not result.found_nothing:
-                private_reads.record(db, grant, tool)
-            return private_reads.sources(db, grant)
-
-        async def run() -> tuple[ToolResult, set[str]]:
-            result: ToolResult
-            read: set[str]
-            if inspect.iscoroutinefunction(tool.run):
-                # Never holding the write lock across its awaits (`qbot.gateway.tools`).
-                async with self.database.transaction() as db:
-                    approval, run_with = allowed_and_counted(db)
-                try:
-                    with self.database.read() as db:
-                        result = await tool.run(context(db, approval), run_with)
-                except Exception:
-                    uncounted()
-                    if approval is not None:
-                        async with self.database.transaction() as db:
-                            inbox.give_back_approval(db, approval.approved.proposal_id)
-                    raise
-                async with self.database.transaction() as db:
-                    read = read_after(db, result)
-            else:
-
-                def run_sync() -> tuple[ToolResult, set[str]]:
-                    with self.database.connect() as db:
-                        approval, run_with = allowed_and_counted(db)
-                        try:
-                            outcome = tool.run(context(db, approval), run_with)
-                            if isinstance(outcome, Awaitable):
-                                raise TypeError(
-                                    f"Gateway tool {tool.name} awaits: make it `async def`."
-                                )
-                            return outcome, read_after(db, outcome)
-                        except Exception:
-                            uncounted()  # Its approval is given back as the write rolls back.
-                            raise
-
-                result, read = await asyncio.to_thread(run_sync)
-            return result, read
-
-        try:
-            result, read = await run()
-        except Refused:
-            raise
-        except Exception:
-            # Never silent: the Owner sees it under the answer, the model is told, the log says
-            # why. Its transaction has rolled back.
-            log.exception("Task %s: gateway tool %s failed", grant.task_id, tool.name)
-            line = TOOL_FAILED_LINE.format(tool=tool.name)
-            if line not in grant.answer_lines:
-                grant.add_answer_line(line)
-            raise Refused(500, TOOL_FAILED.format(tool=tool.name)) from None
-        content: list[dict[str, str]] = [
-            {"type": "text", "text": _cut(result.text, tool.max_result_chars)}
-        ]
+            called = await calls.call(grant, call.name, call.arguments, call.call_id)
+        except CallRefused as refused:
+            raise Refused(REFUSED_STATUS[refused.kind], refused.words) from None
+        content: list[dict[str, str]] = [{"type": "text", "text": called.result.text}]
         content += [
             {"type": "image", "mime_type": image.mime_type, "base64": image.base64}
-            for image in result.images
+            for image in called.result.images
         ]
         return {
             "content": content,
-            "private_read": tool.private_read and not result.found_nothing,
-            "closed": private_reads.closed(self.tools.all(), read),
+            "private_read": called.private_read,
+            "closed": called.closed,
         }
 
     # --- The Owner's Skills ---

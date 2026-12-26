@@ -262,7 +262,7 @@ async def _recorded[I: ToolInput](
         try:
             outcome: Outcome = (False, (await body(ctx, browser, args)).text)
         except ToolRefused as refused:
-            outcome = (True, refused.detail)
+            outcome = (True, refused.words)
         except BaseException:
             async with database.transaction() as db:
                 store.drop_call(db, task_id, call_id)
