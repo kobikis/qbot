@@ -82,9 +82,11 @@ from qbot.surfaces.intake import (
     SkillAsked,
     TaskStarted,
     TodosListed,
+    files_unused,
 )
 from qbot.surfaces.owners import OneTimeCode
 from qbot.surfaces.words import (
+    FILES_UNUSED,
     LISTENING,
     OWNER_ONLY,
     STATUS_EDIT_EVERY,
@@ -329,22 +331,19 @@ class SlackSurface:
             await self._post(where, render.words(render.NO_WORDS))
             return
         key = _thread_key(where.channel, where.thread_ts or "")
-        happened = await self._intake.take(
-            OwnerMessage(
-                text=text,
-                surface="slack",
-                sent=_FromSlack(self, files, where, key),
-                has_files=bool(files),
-                start_new_if_gone=True,
-                thread=places.schedule_thread("slack", self._schedule_place(where, direct).place),
-                then=self._recorder(where, key),
-            )
+        message = OwnerMessage(
+            text=text,
+            surface="slack",
+            sent=_FromSlack(self, files, where, key),
+            has_files=bool(files),
+            start_new_if_gone=True,
+            thread=places.schedule_thread("slack", self._schedule_place(where, direct).place),
+            then=self._recorder(where, key),
         )
+        happened = await self._intake.take(message)
         await self._say_what_happened(happened, where, direct=direct, in_thread=in_thread)
-        if files and isinstance(
-            happened, SkillAsked | TodosListed | ListAnswered | CommandAnswered | CommandRefused
-        ):
-            await self._post(where, render.mrkdwn(render.FILES_UNUSED))
+        if files_unused(message, happened):
+            await self._post(where, render.mrkdwn(FILES_UNUSED))
 
     async def _say_what_happened(
         self, happened: Happened, where: Where, *, direct: bool, in_thread: bool

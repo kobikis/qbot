@@ -28,7 +28,9 @@ from qbot.surfaces.intake import (
     SkillAsked,
     TaskStarted,
     TodosListed,
+    files_unused,
 )
+from qbot.surfaces.words import FILES_UNUSED
 from qbot.tasks.files import FileBytes, SentFile, decoded
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.chat_commands import PAGE as TODOS
@@ -69,6 +71,8 @@ class CommandReply(BaseModel):
 
     reply: str
     open: str | None
+    # What else to say of it: the message's files weren't used, say.
+    notice: str | None = None
 
 
 class _FromWeb:
@@ -124,23 +128,25 @@ async def ask(
         hearing=state.hearing,
         data_dir=state.settings.data_dir,
     )
-    happened = await intake.take(
-        OwnerMessage(
-            text=text,
-            surface="web",
-            sent=_FromWeb(files, body.conversation),
-            has_files=bool(files),
-            start_new_if_gone=False,
-            model=picked,
-            then=None if body.model is None else remember,
-        )
+    message = OwnerMessage(
+        text=text,
+        surface="web",
+        sent=_FromWeb(files, body.conversation),
+        has_files=bool(files),
+        start_new_if_gone=False,
+        model=picked,
+        then=None if body.model is None else remember,
     )
+    happened = await intake.take(message)
     if isinstance(happened, TaskStarted):
         return happened.task
     response.status_code = 200
     if isinstance(happened, QuestionAnswered):
         return existing_task(happened.task_id, tasks)
-    return _reply(happened)
+    reply = _reply(happened)
+    if files_unused(message, happened):
+        reply.notice = FILES_UNUSED
+    return reply
 
 
 def _reply(happened: Happened) -> CommandReply:

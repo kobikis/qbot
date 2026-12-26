@@ -15,6 +15,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from qbot.agent.protocol import TaskRequest
 from qbot.db import Database
 from qbot.settings import Settings
+from qbot.surfaces.words import FILES_UNUSED
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -161,6 +162,19 @@ def test_files_a_message_cant_carry_are_refused_in_words_and_start_no_task(
 
     assert response.status_code in (413, 415, 422)
     assert response.json() == {"detail": detail}
+    assert owner.get("/api/tasks").json() == []
+
+
+def test_a_command_says_the_files_sent_with_it_werent_used(owner: TestClient) -> None:
+    files = [_file("router.png", "image/png", PHOTO)]
+
+    with_files = owner.post("/api/tasks", json={"text": "todo pay rent", "files": files})
+    without = owner.post("/api/tasks", json={"text": "todos"})
+
+    assert with_files.status_code == 200
+    assert with_files.json()["reply"] == "Added to-do #1: pay rent"
+    assert with_files.json()["notice"] == FILES_UNUSED
+    assert without.json()["notice"] is None
     assert owner.get("/api/tasks").json() == []
 
 

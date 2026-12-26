@@ -213,6 +213,13 @@ type Happened = (
 )
 
 
+def files_unused(message: OwnerMessage, happened: Happened) -> bool:
+    """The message had files and its words were a chat command, which takes none: the Surface says
+    so (`words.FILES_UNUSED`), rather than drop them silently."""
+    command = SkillAsked | TodosListed | ListAnswered | CommandAnswered | CommandRefused
+    return message.has_files and isinstance(happened, command)
+
+
 class Intake:
     def __init__(
         self,

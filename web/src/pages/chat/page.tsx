@@ -193,7 +193,7 @@ export default function ChatPage() {
       setFiles([]);
       // A chat command (`schedule every monday 8:00 …`) is answered by qbot itself, with no Task.
       if (isCommandReply(sent)) {
-        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply });
+        showToast({ kind: "success", title: sent.reply.split("\n")[0] ?? sent.reply, description: sent.notice ?? undefined });
         if (sent.open !== null) void navigate(sent.open);
         return;
       }

@@ -59,8 +59,10 @@ from qbot.surfaces.intake import (
     SkillAsked,
     TaskStarted,
     TodosListed,
+    files_unused,
 )
 from qbot.surfaces.words import (
+    FILES_UNUSED,
     LISTENING,
     STATUS_EDIT_EVERY,
     status_line,
@@ -408,18 +410,17 @@ class TelegramBot:
         def followed(db: sqlite3.Connection, task_id: str) -> None:
             store.add_task(db, task_id, chat_id, "asked", now)
 
-        happened = await self._intake.take(
-            OwnerMessage(
-                text=text,
-                surface="telegram",
-                sent=_FromTelegram(self, chat_id, files, reply_to),
-                has_files=bool(files),
-                start_new_if_gone=True,
-                thread=place(chat_id),
-                only_a_command=said.startswith("/"),
-                then=followed,
-            )
+        message = OwnerMessage(
+            text=text,
+            surface="telegram",
+            sent=_FromTelegram(self, chat_id, files, reply_to),
+            has_files=bool(files),
+            start_new_if_gone=True,
+            thread=place(chat_id),
+            only_a_command=said.startswith("/"),
+            then=followed,
         )
+        happened = await self._intake.take(message)
         match happened:
             case NoteSaved(reply):
                 await self.send(chat_id, reply, "how a note was saved")
@@ -451,6 +452,8 @@ class TelegramBot:
                 pass  # Said where "Listening…" was.
             case ConversationGone(why):  # Never here: a new one is started.
                 await self.send(chat_id, why, "that a conversation is gone")
+        if files_unused(message, happened):
+            await self.send(chat_id, FILES_UNUSED, "that files weren't used")
 
     async def conversation(self, chat_id: int, reply_to: int | None) -> InConversation:
         """The Conversation a message is in: that of the bot's message it replies to; else, unless
