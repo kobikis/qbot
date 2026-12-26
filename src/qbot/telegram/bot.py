@@ -17,9 +17,9 @@ import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Concatenate
+from typing import Any, Concatenate, Literal
 
 from qbot.charts import picture
 from qbot.charts.store import Chart
@@ -84,6 +84,8 @@ log = logging.getLogger("qbot.telegram")
 ALBUM_WAIT = 1.5
 # How long the bot waits before sending a message again when Telegram couldn't be reached.
 RETRY_DELAY = 2.0
+# How long an answer that couldn't be sent waits before it is sent again.
+RESEND_AFTER = timedelta(minutes=1)
 
 _PAIR = re.compile(r"/pair(?:@\w+)?(?:\s+(.*))?", re.I | re.S)
 _NEW = re.compile(r"\s*(?:/new(?:@\w+)?(?:\s+(.*))?|new\s*)", re.I | re.S)
@@ -223,6 +225,8 @@ class TelegramBot:
         # Each followed Task's status message as last edited: its words, status, and when.
         self._shown: dict[str, tuple[str, str, datetime]] = {}
         self._albums: dict[str, tuple[list[dict[str, Any]], asyncio.TimerHandle]] = {}
+        # Each ended Task whose answer couldn't be sent, and when to send it again.
+        self._resend_at: dict[str, datetime] = {}
         self._sweeping = asyncio.Lock()
 
     # --- Plumbing ---
@@ -269,9 +273,21 @@ class TelegramBot:
         """Sends a message; `what` names it in the log (never its text). When Telegram can't be
         reached it tries once more, a moment later: a message that timed out may have arrived
         after all, so the Owner may rarely see it twice, which beats never seeing the answer."""
+        return (await self._try_send(chat_id, text, what, keyboard, preview=preview))[1]
+
+    async def _try_send(
+        self,
+        chat_id: int,
+        text: str,
+        what: str,
+        keyboard: Keyboard | None = None,
+        *,
+        preview: str | None = None,
+    ) -> tuple[Literal["sent", "refused", "unreachable"], int | None]:
+        """`send`, telling a message Telegram won't take from one that may get through later."""
         for attempt in (1, 2):
             if self._stopped:
-                return None
+                break
             try:
                 sent = await self._client.send_message(chat_id, text, keyboard, preview=preview)
             except TelegramUnreachable as unreachable:
@@ -281,19 +297,19 @@ class TelegramBot:
                         what,
                         unreachable,
                     )
-                    return None
+                    break
                 await asyncio.sleep(self._retry_delay)
                 continue
             if sent.get("ok"):
-                return _int(_dict(sent.get("result")).get("message_id"))
+                return "sent", _int(_dict(sent.get("result")).get("message_id"))
             log.warning(
                 "Telegram didn't take %s (%s): %s",
                 what,
                 sent.get("error_code"),
                 without_tokens(str(sent.get("description") or "no reason given")),
             )
-            return None
-        return None
+            return "refused", None
+        return "unreachable", None
 
     async def edit(
         self, chat_id: int, message_id: int, text: str, keyboard: Keyboard | None = None
@@ -755,16 +771,32 @@ class TelegramBot:
         await self.edit(followed.chat_id, followed.status_message, said)
 
     async def _finish(self, followed: store.TelegramTask, view: TaskView) -> None:
+        """Sends the ended Task's answer. One Telegram won't take is said to be in qbot's own
+        chat. If neither gets through, the Task stays unanswered, and a `sweep` tries again a
+        minute later, or once qbot has restarted (qbot#143)."""
         now = self._clock()
         self._shown.pop(view.id, None)
         if followed.status_message is not None and followed.kind != "schedule":
             await self.edit(followed.chat_id, followed.status_message, status_line(view, now))
-        message_id = await self.send(followed.chat_id, words.task_ended(view), "qbot's answer")
-        await self._send_charts(followed.chat_id, view.charts)
-        for video in videos.video_ids(view.answer or ""):
-            # The one link Telegram previews: its address rebuilt by qbot from the video's id.
-            url = videos.video_url(video)
-            await self.send(followed.chat_id, url, "a video's link", preview=url)
+        outcome, message_id = await self._try_send(
+            followed.chat_id, words.task_ended(view), "qbot's answer"
+        )
+        taken = outcome == "sent"
+        if outcome == "refused":
+            said = f"{status_line(view, now)}. {words.IN_CHAT}"
+            outcome, message_id = await self._try_send(
+                followed.chat_id, said, "that an answer is in qbot's own chat"
+            )
+        if outcome != "sent":
+            self._resend_at[view.id] = self._clock() + RESEND_AFTER
+            return
+        self._resend_at.pop(view.id, None)
+        if taken:
+            await self._send_charts(followed.chat_id, view.charts)
+            for video in videos.video_ids(view.answer or ""):
+                # The one link Telegram previews: its address rebuilt by qbot from the video's id.
+                url = videos.video_url(video)
+                await self.send(followed.chat_id, url, "a video's link", preview=url)
 
         def answered(db: sqlite3.Connection) -> None:
             if message_id is not None:
@@ -818,7 +850,8 @@ class TelegramBot:
                 if message_id is not None:
                     await self._db(store.add_message, owner, message_id, run.task_id)
             for followed in await self._db(store.unanswered):
-                self.follow(followed.task_id)
+                if self._resend_at.get(followed.task_id, now) <= now:
+                    self.follow(followed.task_id)
             await self._post_proposals(owner)
             await self._post_offers(owner)
 

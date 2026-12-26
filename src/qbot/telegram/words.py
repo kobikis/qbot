@@ -34,6 +34,7 @@ PAIR_REFUSED = (
 )
 TEXT_ONLY = "I read text, photos, files, audio and video only. Send your request as one of those."
 NEW_CONVERSATION = "New conversation: your next message starts fresh."
+IN_CHAT = "Telegram didn't take the answer: it's in qbot's own chat."
 OWNER_ONLY_BUTTON = "Only qbot's owner can decide that."
 NOT_OURS = "That button isn't one of qbot's."
 HELP = (
