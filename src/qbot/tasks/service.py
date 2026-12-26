@@ -336,7 +336,8 @@ class TaskService:
         queued. `then(db, task_id)` writes what goes with the Task (the Schedule it is a run of,
         say) in the same transaction, so it is there before the Task's run begins.
 
-        `origin` is where it came from: a Schedule's or a Watch's Task runs on the routine model.
+        `origin` is where it came from: a Schedule's or a Watch's Task runs on the routine model,
+        or on `model`, the one the Owner picked for that Schedule.
         The Owner's runs on the Claude model their message names (`opus: …`, taken off its text),
         else on `model` (the Chat page's picker), else on the one the routing question picks."""
         named = model

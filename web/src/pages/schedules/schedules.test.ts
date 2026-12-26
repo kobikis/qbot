@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answersOnChoices, EMPTY_SCHEDULE_DRAFT, scheduleBody, scheduleDraft, type Schedule } from "./schedules";
+import { answersOnChoices, EMPTY_SCHEDULE_DRAFT, modelChoices, scheduleBody, scheduleDraft, type Schedule } from "./schedules";
 
 const schedule: Schedule = {
   number: 3,
@@ -11,6 +11,8 @@ const schedule: Schedule = {
   madeIn: "page",
   answersOn: "slack",
   answersWhere: "answers on Slack",
+  model: "claude-sonnet-5-6",
+  runsOn: "runs on Sonnet 5.6",
   createdAt: "2026-12-03T05:00:00+00:00",
   nextRunAt: "2026-12-04T05:30:00+00:00",
   lastRun: null,
@@ -27,6 +29,7 @@ describe("the Schedules form", () => {
       rule: { kind: "daily", time: "08:00" },
       skipIf: null,
       answersOn: "web",
+      model: null,
     });
     expect(scheduleBody({ ...EMPTY_SCHEDULE_DRAFT, repeat: "once", date: "2026-12-24", time: "09:00" }).rule).toEqual({
       kind: "once",
@@ -43,7 +46,7 @@ describe("the Schedules form", () => {
   it("is filled in with a schedule's values to edit it", () => {
     const draft = scheduleDraft(schedule);
     expect(draft).toMatchObject({ text: "Summarise my mail", repeat: "weekly", days: ["mon", "fri"], time: "07:30", skipFrom: "dana@example.com", skipMatching: "" });
-    expect(scheduleBody(draft)).toEqual({ text: "Summarise my mail", rule: schedule.rule, skipIf: schedule.skipIf, answersOn: "slack" });
+    expect(scheduleBody(draft)).toEqual({ text: "Summarise my mail", rule: schedule.rule, skipIf: schedule.skipIf, answersOn: "slack", model: "claude-sonnet-5-6" });
   });
 });
 
@@ -59,5 +62,18 @@ describe("where a schedule answers", () => {
 
   it("keeps offering where an edited schedule answers now, even once that Surface is gone", () => {
     expect(answersOnChoices([], "telegram").map((choice) => choice.value)).toEqual(["web", "telegram"]);
+  });
+});
+
+describe("which model a schedule runs on", () => {
+  const models = [{ id: "claude-sonnet-5-6", label: "Sonnet 5.6" }];
+
+  it("offers the routine model by its name now, then each model", () => {
+    expect(modelChoices({ models, routineModel: "Haiku 5.5" })).toEqual([{ id: "", label: "Routine model (now Haiku 5.5)" }, ...models]);
+  });
+
+  it("offers nothing on Ollama, or before the list loads", () => {
+    expect(modelChoices({ models: [], routineModel: "Haiku 5.5" })).toEqual([]);
+    expect(modelChoices(undefined)).toEqual([]);
   });
 });

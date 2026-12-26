@@ -599,6 +599,24 @@ class TestEditingASchedule:
         assert view["nextRunAt"] is None
         assert view["lastRun"]["outcome"] == "ran"
 
+    def test_sets_its_model_keeps_it_when_left_out_and_clears_it(self, qbot: Qbot) -> None:
+        made = qbot.create()
+        assert (made["model"], made["runsOn"]) == (None, None)
+
+        picked = _edit(qbot, made["number"], model="claude-sonnet-5-6").json()
+        assert (picked["model"], picked["runsOn"]) == ("claude-sonnet-5-6", "runs on Sonnet 5.6")
+        assert _edit(qbot, made["number"]).json()["model"] == "claude-sonnet-5-6"
+        assert _edit(qbot, made["number"], model=None).json()["model"] is None
+
+    def test_refuses_a_model_that_isnt_one_of_claudes_and_changes_nothing(self, qbot: Qbot) -> None:
+        made = qbot.create()
+
+        refused = _edit(qbot, made["number"], text="Something else", model="gpt-5")
+
+        assert refused.status_code == 400
+        assert "qbot's Claude model is" in refused.json()["detail"]
+        assert qbot.schedule(made["number"])["text"] == made["text"]
+
     def test_clears_the_skip_check_when_the_form_leaves_it_out(self, qbot: Qbot) -> None:
         qbot.create(skipIf={"kind": "unread-mail", "from": "dana"})
         assert _edit(qbot, 1).json()["skipIf"] is None
