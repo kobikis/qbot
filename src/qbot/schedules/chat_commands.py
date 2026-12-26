@@ -1,6 +1,6 @@
 """Schedules in chat, answered by the app with no model: `schedules` lists them,
 `schedule pause|resume|delete <n>` changes one, and `schedule <when> <what>` asks for one, which
-waits for the Owner's approval."""
+waits for the Owner's approval in the Inbox."""
 
 import re
 
@@ -11,7 +11,8 @@ from qbot.time_zone import owner_time_zone
 
 _LIST = re.compile(r"\s*schedules\s*[.?!]?\s*", re.I)
 _CHANGE = re.compile(r"\s*schedule\s+(pause|resume|delete)\s+#?(\d{1,9})\s*[.!]?\s*", re.I)
-PAGE = "/schedules"
+PAGE = service.PAGE
+INBOX = "/inbox"
 
 
 def _schedules(ctx: ChatCommandContext, text: str) -> ChatReply | None:
@@ -29,28 +30,29 @@ def _schedules(ctx: ChatCommandContext, text: str) -> ChatReply | None:
                     text=f"Resumed schedule #{number}. {service.schedule_next_run(resumed)}.",
                     open=PAGE,
                 )
-            service.delete(ctx.db, number)
+            service.delete(ctx.db, ctx.clock(), number)
             return ChatReply(text=f"Deleted schedule #{number}.", open=PAGE)
         words = schedule_words(text)
         if words is None:
             return None
         now, zone = ctx.clock(), owner_time_zone()
         asked = parse_schedule_words(words, now, zone)
-        made = service.create(
+        made = service.ask_for(
             ctx.db,
             now,
             zone,
             text=asked.text,
             rule=asked.rule,
             skip_if=asked.skip_if,
-            made_in="chat",
             thread=ctx.thread,
+            private_thread=ctx.private_thread,
         )
     except ScheduleError as refused:
         raise ChatCommandRefused(str(refused)) from None
     return ChatReply(
-        text=f"Schedule #{made.number} waits for your approval: {service.schedule_when(made)}.",
-        open=PAGE,
+        text=f"Schedule #{made.number} waits for your approval in the Inbox: "
+        f"{service.schedule_when(made)}.",
+        open=INBOX,
     )
 
 

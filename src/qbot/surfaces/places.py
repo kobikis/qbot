@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Literal, cast
 
 from qbot.deps import timestamp
+from qbot.surfaces import owners
 from qbot.surfaces.owners import Surface
 
 type TaskKind = Literal["asked", "schedule", "draft"]
@@ -146,14 +147,33 @@ def task_thread(db: sqlite3.Connection, task_id: str) -> str | None:
     return schedule_thread(row["surface"], place)
 
 
+def private_thread(db: sqlite3.Connection, thread: str | None) -> str | None:
+    """Where only the Owner reads, on the Surface `thread` names: the thread itself, or for a
+    Slack channel, where others read too, the Owner's DM."""
+    found = thread_place(thread)
+    if found is None or found[0] != "slack" or _slack_channel(found[1]).startswith("D"):
+        return thread
+    owner = owners.owner(db, "slack")
+    return None if owner is None else schedule_thread("slack", _slack_place(owner))
+
+
 def slack_schedule_place(place: str) -> str:
     """Where a Schedule asked for at a Slack place answers: a DM's (a channel id starting "D") runs
     each arrive as a new message at its top level; a channel's keep the thread it was asked in."""
+    channel = _slack_channel(place)
+    return _slack_place(channel) if channel.startswith("D") else place
+
+
+def _slack_channel(place: str) -> str:
+    """The channel a Slack place (`qbot.slack.surface.Where.place`) is in; "" if it isn't one."""
     try:
         fields: object = json.loads(place)
     except ValueError:
-        return place
+        return ""
     channel = cast(dict[str, object], fields).get("channel") if isinstance(fields, dict) else None
-    if isinstance(channel, str) and channel.startswith("D"):
-        return json.dumps({"channel": channel}, separators=(",", ":"))
-    return place
+    return channel if isinstance(channel, str) else ""
+
+
+def _slack_place(channel: str) -> str:
+    """The top level of a channel or DM."""
+    return json.dumps({"channel": channel}, separators=(",", ":"))

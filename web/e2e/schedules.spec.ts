@@ -74,14 +74,23 @@ test("a schedule typed in the chat waits for the Owner's approval, and never rea
   await page.getByRole("textbox", { name: "Ask qbot" }).fill(`schedule every day at 9 ${text}`);
   await page.getByRole("button", { name: "Ask", exact: true }).click();
 
+  await expect(page).toHaveURL(/\/inbox$/);
+  await expect(page.getByText(/^Schedule #\d+ waits for your approval in the Inbox: every day at 09:00/)).toBeVisible();
+  const proposal = page.getByRole("list", { name: "Waiting proposals" }).getByRole("listitem").filter({ hasText: text });
+  await expect(proposal.getByTestId("proposal-detail")).toContainText("Runs: every day at 09:00");
+  await proposal.getByRole("link", { name: /^See schedule #\d+ on the Schedules page$/ }).click();
+
   await expect(page).toHaveURL(/\/schedules$/);
-  await expect(page.getByText(/^Schedule #\d+ waits for your approval: every day at 09:00/)).toBeVisible();
   const row = scheduleRow(page, text);
   await expect(row).toContainText("Waiting for approval");
   await expect(row.getByTestId("schedule-runs")).toHaveText("Waits for your approval · Hasn't run yet");
   await expect(row.getByRole("button", { name: /^Pause schedule/ })).toHaveCount(0);
 
-  await row.getByRole("button", { name: /^Approve schedule/ }).click();
+  await row.getByRole("link", { name: "Approve in the Inbox" }).click();
+  await proposal.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("list", { name: "Decided proposals" }).getByRole("listitem").filter({ hasText: text })).toContainText("Approved");
+
+  await page.goto("/schedules");
   await expect(row.getByTestId("schedule-runs")).toHaveText(/^Next run \w{3} \d{1,2} \w{3}, 09:00/);
 
   await page.goto("/chat");

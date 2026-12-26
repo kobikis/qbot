@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from qbot.deps import timestamp
+from qbot.inbox import store as inbox
 from qbot.model.catalog import claude_label, claude_model_problem
 from qbot.schedules.rules import (
     TEXT_LIMIT,
@@ -57,7 +58,12 @@ LATE_AFTER = timedelta(seconds=60)
 RESULT_SHOWN = 120
 
 NO_SUCH_SCHEDULE = "There is no such schedule."
-WAITS = "That schedule waits for your approval."
+WAITS = "That schedule waits for your approval in the Inbox."
+PAGE = "/schedules"
+UNTIL_APPROVED = (
+    "It never runs unless you approve it. Once approved, pause, edit or delete it on the "
+    "Schedules page."
+)
 RAN = "That schedule was a one-off, and it has run."
 PASSED = "That time has already passed."
 # The run a tracked value imported from software-factory (qbot#22) stands for: no Task of qbot's.
@@ -173,7 +179,8 @@ def create(
     thread: str | None = None,
     model: str | None = None,
 ) -> Schedule:
-    """Made on the Schedules page: active at once. Asked for in chat: waiting for approval.
+    """Made on the Schedules page: active at once. In chat: waiting for approval (`ask_for`, or
+    qbot's own Proposal, `gateway_tools.py`).
     `thread` is where its runs answer besides the web: `"<surface>:<place>"`, say
     "telegram:<chat id>" or "slack:<channel and thread>"; each run from now on answers there.
     `model` is as `run_on` takes it."""
@@ -200,6 +207,62 @@ def create(
         ),
     )
     return get(db, cursor.lastrowid or 0)
+
+
+def ask_for(
+    db: sqlite3.Connection,
+    now: datetime,
+    time_zone: str,
+    *,
+    text: str,
+    rule: Rule,
+    skip_if: SkipCheck | None,
+    thread: str | None,
+    private_thread: str | None,
+) -> Schedule:
+    """A Schedule the Owner asked for in chat: it waits for their approval, in the Inbox and at
+    `private_thread` (`ChatCommandContext`)."""
+    made = create(
+        db, now, time_zone, text=text, rule=rule, skip_if=skip_if, made_in="chat", thread=thread
+    )
+    _propose(db, now, made, private_thread)
+    return made
+
+
+def _propose(
+    db: sqlite3.Connection, now: datetime, schedule: Schedule, private_thread: str | None
+) -> None:
+    from qbot.schedules.inbox_kinds import SCHEDULE_KIND
+
+    number = schedule.number
+    inbox.open_app_proposal(
+        db,
+        SCHEDULE_KIND,
+        ref=str(number),
+        title=f"Schedule #{number}: {schedule.text}",
+        detail="\n".join(
+            [
+                f"Runs: {schedule_when(schedule)}",
+                f"Each run asks qbot: {schedule.text}",
+                f"It {ANSWERS_WHERE[answers_on(schedule)]}.",
+                "",
+                UNTIL_APPROVED,
+            ]
+        ),
+        see=inbox.SeeAlso(label=f"See schedule #{number} on the Schedules page", path=PAGE),
+        now=timestamp(now),
+        thread=private_thread,
+    )
+
+
+def propose_waiting(db: sqlite3.Connection, now: datetime) -> None:
+    """Opens the Proposal of each waiting Schedule that has none: those asked for before a
+    Schedule was a Proposal (qbot#153)."""
+    for schedule in all_schedules(db):
+        if schedule.status != "waiting":
+            continue
+        if inbox.waiting_app_proposal(db, "schedule", str(schedule.number)) is None:
+            _propose(db, now, schedule, places.private_thread(db, schedule.thread))
 
 
 def import_paused(
@@ -351,8 +414,10 @@ def resume(db: sqlite3.Connection, now: datetime, number: int) -> Schedule:
     return get(db, number)
 
 
-def delete(db: sqlite3.Connection, number: int) -> None:
+def delete(db: sqlite3.Connection, now: datetime, number: int) -> None:
+    """Gone; one still waiting leaves the Inbox."""
     get(db, number)
+    inbox.withdraw_app_proposals(db, "schedule", str(number), timestamp(now))
     db.execute("DELETE FROM schedules WHERE number = ?", (number,))
 
 
@@ -379,9 +444,13 @@ def approve(db: sqlite3.Connection, now: datetime, number: int) -> Schedule:
     return get(db, number)
 
 
-def reject(db: sqlite3.Connection, number: int) -> None:
-    _waiting(db, number)
-    db.execute("DELETE FROM schedules WHERE number = ?", (number,))
+def decided(db: sqlite3.Connection, number: int, approved: bool, now: datetime) -> None:
+    """The Owner's decision in the Inbox: approve has it run from now on, reject drops it. Raises
+    `ScheduleError` for a one-off whose time has passed."""
+    if approved:
+        approve(db, now, number)
+    else:
+        db.execute("DELETE FROM schedules WHERE number = ? AND status = 'waiting'", (number,))
 
 
 # --- Runs ---

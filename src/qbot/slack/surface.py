@@ -346,6 +346,7 @@ class SlackSurface:
             has_files=bool(files),
             start_new_if_gone=True,
             thread=places.schedule_thread("slack", places.slack_schedule_place(where.place)),
+            private_thread=self._private_thread(where, direct),
             then=self._recorder(where, key),
         )
         happened = await self._intake.take(message)
@@ -357,8 +358,11 @@ class SlackSurface:
         self, happened: Happened, where: Where, *, direct: bool, in_thread: bool
     ) -> None:
         match happened:
-            case NoteSaved(reply) | CommandAnswered(reply) | CommandRefused(reply):
+            case NoteSaved(reply) | CommandRefused(reply):
                 await self._privately(where, direct, render.words(reply))
+            case CommandAnswered(reply):
+                await self._privately(where, direct, render.words(reply))
+                await self.deliver()  # The Proposal it opened (`schedule …`, `watch …`), if any.
             case SkillAsked(asked):
                 await self._save_as_skill(asked, where, in_thread)
             case TodosListed(open_):
@@ -412,6 +416,14 @@ class SlackSurface:
         if refused.code == "missing_scope":
             self.files_problem = slack_files.FILES_NEED_SCOPE
         log.warning("Slack: files weren't read (%s)", refused.code or "not ones qbot takes")
+
+    def _private_thread(self, where: Where, direct: bool) -> str | None:
+        """Where `_privately` replies, for a Proposal the command opens."""
+        owner = self._owner()
+        if not direct and owner is None:
+            return None
+        private = where if direct or owner is None else Where(channel=owner)
+        return places.schedule_thread("slack", private.place)
 
     async def _privately(self, where: Where, direct: bool, rendered: render.Rendered) -> None:
         """A command's reply: where it was asked in a DM, else by DM with a note in the thread,

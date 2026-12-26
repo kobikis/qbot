@@ -1,6 +1,6 @@
-"""The Schedules page's API: list, make (active at once), edit, pause, resume, delete, approve or
-reject one asked for in chat, and delete a tracked value. Every field is checked by
-`qbot.schedules.rules`; a refusal is a 400 in the Owner's words.
+"""The Schedules page's API: list, make (active at once), edit, pause, resume, delete, and
+delete a tracked value. One asked for in chat is approved or rejected in the Inbox. Every field
+is checked by `qbot.schedules.rules`; a refusal is a 400 in the Owner's words.
 
 Where runs answer (qbot#43) is one word, `answersOn`: the web only, or Slack or Telegram once
 the Owner has set it up there. The app works out the place itself (the Owner's Slack DM or
@@ -173,23 +173,10 @@ def resume(number: int, db: DbDep, clock: ClockDep) -> ScheduleView:
         return service.view(db, service.resume(db, clock(), number))
 
 
-@router.post("/{number}/approve")
-def approve(number: int, db: DbDep, clock: ClockDep) -> ScheduleView:
-    with _refusals():
-        return service.view(db, service.approve(db, clock(), number))
-
-
-@router.post("/{number}/reject", status_code=204)
-def reject(number: int, db: DbDep) -> Response:
-    with _refusals():
-        service.reject(db, number)
-    return Response(status_code=204)
-
-
 @router.delete("/{number}", status_code=204)
-def delete(number: int, db: DbDep) -> Response:
+def delete(number: int, db: DbDep, clock: ClockDep) -> Response:
     with _refusals():
-        service.delete(db, number)
+        service.delete(db, clock(), number)
     return Response(status_code=204)
 
 

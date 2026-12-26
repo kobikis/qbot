@@ -1,5 +1,5 @@
 """A watch asked for in chat is an app-made Proposal (`qbot.inbox.store.AppProposalKind`): the
-Owner approves or rejects it in the Inbox, or with the buttons on Telegram."""
+Owner approves or rejects it in the Inbox, or with the buttons on Slack or Telegram."""
 
 import sqlite3
 

@@ -90,7 +90,7 @@ A change takes effect on the next Task.
 
 Schedules run in this Mac's time zone (override with `QBOT_TIME_ZONE`, an IANA name such as
 `Asia/Jerusalem`); qbot checks for due runs every 10 seconds (`QBOT_TIMER_SECONDS`). The morning digest is
-an ordinary Schedule, e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
+an ordinary Schedule (one asked for in chat waits for your approval in the Inbox), e.g. `schedule every weekday at 8:00 send me the morning digest`, using the digest
 Skill. To hold it to a source for every item, fresh news only and a confidence for each claim, and to be warned
 of tomorrow's flights and early starts, add the Skill in `docs/skills/brief/` on the Skills page, and name it in
 the Schedule's words ("… of the last 24 hours, using the digest and brief skills").
@@ -154,7 +154,7 @@ edited as it goes and removed once the answer is there; a reply in the thread ca
 there Slack's own "is working on it…" line shows instead. `note`, `todo`/`todos`, `list`/`lists`,
 `remember`/`facts`, `schedule`/`schedules` and `save as skill` answer with no model; Proposals, Skill offers
 and Lists come with buttons, and each to-do with a menu. What a command shows you is sent to your DM, even when asked in a channel.
-A schedule asked for in Slack answers its runs there.
+A schedule or watch asked for in Slack is approved with buttons in your DM, and answers where you asked.
 
 Day words in to-dos ("todo call the bank friday") are read in this Mac's time zone. To use another, set
 `QBOT_TIME_ZONE` to an IANA name such as `Europe/London`.

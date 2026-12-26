@@ -82,10 +82,6 @@ PROPOSE_DESCRIPTION = (
 )
 
 PROPOSED = "qbot proposes this Schedule, in the words you would type:"
-UNTIL_APPROVED = (
-    "It never runs unless you approve it. Once approved, pause, edit or delete it on the "
-    "Schedules page."
-)
 
 
 class ProposeSchedule(ToolInput):
@@ -163,7 +159,7 @@ def _describe_schedule(ctx: ToolContext, args: ProposeSchedule) -> ProposalText:
         f"Each run asks qbot: {read.asked.text}",
         f"It {service.ANSWERS_WHERE[answers]}.",
         "",
-        UNTIL_APPROVED,
+        service.UNTIL_APPROVED,
     ]
     return ProposalText(title=f"{describe_rule(rule)}: {read.asked.text}", detail="\n".join(lines))
 

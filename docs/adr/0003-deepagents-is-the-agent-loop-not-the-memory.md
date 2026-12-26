@@ -51,6 +51,8 @@ Changed 2026-12-24 (qbot#102): in an upload the Owner reviews on the Skills page
 
 `interrupt_on` stays the only way the **agent** gets anything approved. A watch asked for in chat (`watch mail … then …`) is different: the app reads the Owner's words itself, with no model, and opens an app-made Proposal (`app_proposals`, `qbot.inbox.store.AppProposalKind`) with no Task behind it. The Inbox lists it beside the agent's; Approve or Reject calls the area's `decided` hook in the same transaction, and Telegram's buttons work on it as on any Proposal. Nothing the agent says or reads can open one: only a chat command does.
 
+Changed 2026-12-26 (qbot#153): **a Schedule asked for in chat is one too.** It used to wait on the Schedules page with an Approve of its own, so one typed on a phone couldn't be approved there. Now there is one way to approve anything: a Proposal. Slack shows an app-made Proposal with its buttons where the command's reply goes: the Owner's DM when it was typed in a channel, since others read there. A one-off whose time has passed is refused with the reason and its Proposal goes on waiting until the Owner rejects it; qbot never picks a new time.
+
 ## Amendment (qbot#55): the Owner may edit a Proposal before approving
 
 `interrupt_on` still offers the agent only `approve` and `reject`: deepagents' `edit` decision isn't used, so the model never sees or answers for an edit. Instead a Proposal kind may name one text field of its tool's input as editable (`Editable(field=, label=)`, a capped `str`) and offer a second approve button (`second=`):
