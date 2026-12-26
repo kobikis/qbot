@@ -1,6 +1,7 @@
 """Which Claude model a Task runs on (qbot#37), the rules only:
 
-- **Schedules and Watches** run on the routine model.
+- **Schedules and Watches** run on the routine model, or a Schedule on the one the Owner picked for
+  it on the Schedules page (on Ollama that pick waits, and its runs use the local model).
 - **A request from the Owner** runs on the model the Owner named, if they named one (a message
   starting `haiku:`, `sonnet:` or `opus:`, or the Chat page's picker). Otherwise the app asks the
   routine model one short question about the message (`CLASSIFY_SYSTEM`): an answer of "harder"

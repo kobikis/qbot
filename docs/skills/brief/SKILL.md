@@ -68,6 +68,7 @@ One line or two for each item, ending with its source, date and confidence:
 Then:
 
 - Give every time in the Owner's time zone, also when the source gives it in UTC.
+- Sum up what is only for information. All the merged pull requests of one repository are one item, however many there are: what changed for the Owner, in a sentence, with a link to the most important one or two. Do the same with new issues, and with newsletters. Give an item of its own only to what needs the Owner, such as a failing check on the main branch or a review asked of them.
 - Add no counts, such as "3 action items, 0 decisions", even when another Skill asks for them.
 - If nothing in the window is worth telling, say so in one line. A short brief is a good brief.
 - End with what you couldn't check, such as a source that didn't answer, so silence isn't taken for "nothing new". Say you couldn't do something only if you tried and it failed. If you chose not to, say that you didn't.

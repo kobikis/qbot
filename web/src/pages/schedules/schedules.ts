@@ -66,6 +66,10 @@ export interface Schedule {
   readonly answersOn: AnswersOn;
   /** The server's words, e.g. "answers on Slack". */
   readonly answersWhere: string;
+  /** The Claude model the Owner picked for its runs; null: the routine model. */
+  readonly model: string | null;
+  /** The server's words, e.g. "runs on Sonnet 5.6", when they picked one. */
+  readonly runsOn: string | null;
   readonly createdAt: string;
   readonly nextRunAt: string | null;
   readonly lastRun: { readonly at: string; readonly outcome: "ran" | "skipped" } | null;
@@ -82,6 +86,21 @@ export interface ScheduleList {
   readonly surfaces: readonly Surface[];
   /** Where a new schedule answers unless the Owner picks: their one Surface, else the web. */
   readonly defaultAnswersOn: AnswersOn;
+  /** The routine model's name, e.g. "Haiku 5.5". */
+  readonly routineModel: string;
+  /** The models a schedule may be given; none while qbot runs on Ollama. */
+  readonly models: readonly ModelOption[];
+}
+
+export interface ModelOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** What the form's "Model" offers: the routine model ("" in the form), then each Claude model. */
+export function modelChoices(list: Pick<ScheduleList, "models" | "routineModel"> | undefined): readonly ModelOption[] {
+  if (list === undefined || list.models.length === 0) return [];
+  return [{ id: "", label: `Routine model (now ${list.routineModel})` }, ...list.models];
 }
 
 /** What the Schedules form holds while the Owner fills it in. */
@@ -99,6 +118,8 @@ export interface ScheduleDraft {
   readonly skipFrom: string;
   readonly skipMatching: string;
   readonly answersOn: AnswersOn;
+  /** A Claude model's id, or "" for the routine model. */
+  readonly model: string;
 }
 
 export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
@@ -111,6 +132,7 @@ export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
   skipFrom: "",
   skipMatching: "",
   answersOn: "web",
+  model: "",
 };
 
 function rule(draft: ScheduleDraft): ScheduleRule {
@@ -133,6 +155,7 @@ export function scheduleBody(draft: ScheduleDraft): {
   rule: ScheduleRule;
   skipIf: SkipCheck | null;
   answersOn: AnswersOn;
+  model: string | null;
 } {
   const from = draft.skipFrom.trim();
   const matching = draft.skipMatching.trim();
@@ -144,6 +167,7 @@ export function scheduleBody(draft: ScheduleDraft): {
         ? null
         : { kind: "unread-mail", ...(from !== "" && { from }), ...(matching !== "" && { matching }) },
     answersOn: draft.answersOn,
+    model: draft.model === "" ? null : draft.model,
   };
 }
 
@@ -161,5 +185,6 @@ export function scheduleDraft(schedule: Schedule): ScheduleDraft {
     skipFrom: schedule.skipIf?.from ?? "",
     skipMatching: schedule.skipIf?.matching ?? "",
     answersOn: schedule.answersOn,
+    model: schedule.model ?? "",
   };
 }
