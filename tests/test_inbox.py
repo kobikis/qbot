@@ -536,6 +536,37 @@ def test_a_decision_while_the_agent_is_down_queues_the_task(
     assert SENT == ["Dana: Running late."]
 
 
+def test_a_task_whose_agent_comes_back_as_the_owner_decides_isnt_left_queued(
+    dying: tuple[TestClient, Script, list[DyingAgent]],
+) -> None:
+    client, script, [agent] = dying
+    script.die_at = set()
+    script.messages.append("Done too.")
+    task = _settled(client, _ask(client)["id"])
+    [proposal] = _inbox(client)
+    agent.down = "Docker Desktop isn't running."
+    other = _until(client, _ask(client, "Anything new?")["id"], "queued")
+    state, portal = _app(client).state, client.portal
+    assert portal is not None
+
+    # The decision is still being saved when the agent is found to be back.
+    with state.database.connect() as db:
+        inbox_store.decide(db, proposal["id"], approve=True, now="2026-12-19T09:00:00+00:00")
+        going_on = portal.start_task_soon(state.tasks.after_decision, task["id"])
+        portal.call(asyncio.sleep, 0)  # It has started, and waits for the database.
+        agent.down = None
+        deadline = time.monotonic() + 5
+        while state.tasks.agent_status().state != "up" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert state.tasks.agent_status().state == "up"
+        assert not going_on.done()
+
+    assert going_on.result(5) is True
+    _until(client, task["id"], "done")
+    _until(client, other["id"], "done")
+    assert SENT == ["Dana: Running late."]
+
+
 @pytest.mark.parametrize("name", ["flaky_send_async", "flaky_send_sync"])
 def test_an_approved_call_that_fails_can_run_again_in_its_task(
     settings: Settings, authenticator: SoftAuthenticator, name: str
