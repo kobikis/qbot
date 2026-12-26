@@ -41,11 +41,9 @@ def test_todo_adds_a_to_do_reading_day_words_in_the_owners_time_zone(owner: Test
 def test_todo_says_why_one_isnt_added(owner: TestClient) -> None:
     _say(owner, "todo buy milk")
 
-    empty = owner.post("/api/tasks", json={"text": "todo"})
     again = owner.post("/api/tasks", json={"text": "todo Buy milk."})
 
-    assert (empty.status_code, again.status_code) == (400, 400)
-    assert empty.json()["detail"] == "Couldn't add that to-do: A to-do needs some words."
+    assert again.status_code == 400
     assert again.json()["detail"] == (
         "Couldn't add that to-do: That's already on your to-do list (#1)."
     )
@@ -67,6 +65,13 @@ def test_todos_lists_the_open_ones_overdue_first_without_the_snoozed(owner: Test
             "#1 no date",
         ]
     )
+
+
+def test_todo_on_its_own_lists_them_too(owner: TestClient) -> None:
+    assert _say(owner, "Todo") == 'No open to-dos. Send "todo" and what to do to add one.'
+    _say(owner, "todo buy milk")
+
+    assert _say(owner, "todo") == _say(owner, "todos") == "To-dos (1 open):\n#1 buy milk"
 
 
 def test_todos_lists_at_most_20(owner: TestClient) -> None:

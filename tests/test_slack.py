@@ -850,7 +850,7 @@ class TestCommands:
     def test_a_todos_menu_changes_it(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(dm("todo pay rent", "1.0"))
-        slack_app.send(dm("todos", "2.0"))
+        slack_app.send(dm("Todo", "2.0"))  # On its own it is `todos`.
         listed = slack_app.slack.messages[-1]
         slack_app.press(pick(listed, 0, "Next week"))
         assert slack_app.slack.messages[-1].words == "Snoozed until 2026-12-21: pay rent"
