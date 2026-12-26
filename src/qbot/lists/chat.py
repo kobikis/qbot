@@ -5,7 +5,7 @@ mail through qbot.
 - `list groceries: milk, eggs` makes the List or adds to it ("groceries: added 2 (2 open)");
   `list phones: kobi: 054…, bub: 1234` adds entries, and a key given again changes its value
   ("phones: bub changed from 1234 to 0521112233").
-- `list groceries` shows it (`shown`: Slack and Telegram put a tick button under each plain
+- `list groceries` shows it (`whole`: Slack and Telegram put a tick button under each plain
   item, and call `store.change(…, Toggle(item_id))`); `list phones bub` shows one entry;
   `lists` shows them all.
 - `list groceries remove eggs`, `list clear groceries` (the ticked ones).

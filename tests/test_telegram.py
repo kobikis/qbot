@@ -400,6 +400,18 @@ class TestConversations:
             phone, "Best ramen in Tel Aviv?"
         )
 
+    def test_slash_new_in_a_reply_still_starts_a_fresh_conversation(self, phone: Phone) -> None:
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+
+        phone.telegram.reply(OWNER, "/new Flights to Rome?", phone.last().message_id)
+        eventually(
+            lambda: any(t.startswith("Answer to Flights to Rome?") for t in phone.to_owner())
+        )
+
+        assert self._conversation(phone, "Flights to Rome?") != self._conversation(
+            phone, "Best ramen in Tel Aviv?"
+        )
+
     def test_a_photo_captioned_slash_new_starts_a_fresh_conversation(self, phone: Phone) -> None:
         self._exchange(phone, "Best ramen in Tel Aviv?")
 

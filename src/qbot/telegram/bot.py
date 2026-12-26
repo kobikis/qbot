@@ -411,7 +411,8 @@ class TelegramBot:
         message = OwnerMessage(
             text=text,
             surface="telegram",
-            sent=_FromTelegram(self, chat_id, files, reply_to),
+            # `/new` in the same message wins over what it replies to.
+            sent=_FromTelegram(self, chat_id, files, reply_to if fresh is None else None),
             has_files=bool(files),
             start_new_if_gone=True,
             thread=place(chat_id),
