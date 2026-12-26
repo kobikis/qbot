@@ -277,7 +277,7 @@ async def run_task(
             Skills middleware has a name of its own, so deepagents keeps it here, before the
             Facts. The private-read middleware's note comes before both. The tool search comes
             first, so the private-read middleware still takes closed tools out of what it adds."""
-            search = tool_search(found.tools, found.searchable, found.closed)
+            search = tool_search(found.tools, found.searchable, found.closed, found.needs_approval)
             return [
                 *([search] if search is not None else []),
                 cast(

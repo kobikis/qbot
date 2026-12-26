@@ -4,7 +4,7 @@ description: Rules for a morning brief, a daily or weekly digest, or a news roun
 ---
 # Brief
 
-A brief that cites nothing, or brings back old news as new, does more harm than good. These rules say what may go in one. The request, or another Skill for the digest, says what to cover and how to lay it out. Where another Skill differs on sources, dates or confidence, follow these rules.
+A brief that cites nothing, or brings back old news as new, does more harm than good. These rules say what may go in one. The request, or another Skill for the digest, says what to cover and how to lay it out. Where another Skill differs from these rules, follow these rules.
 
 ## Gather
 
@@ -16,6 +16,9 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 
   It is never more than 7 days, unless the request says so.
 - **News first.** If the brief needs the web, do all of that before you read mail, the calendar, GitHub, Notes or earlier Tasks. Reading those closes the web for the rest of the Task.
+- **Every calendar.** List the Owner's calendars first, then read the same hours in each one that holds people's plans, such as a partner's or the family's, not only the main one. Holiday and birthday calendars can wait. "No events" is true only of the calendars you read: name them.
+- **All the mail.** If an answer was cut, or says there are more pages, get the rest of the window with the next page or a narrower search before you write.
+- **Open what may need the Owner.** Before you list a mail as something to do, open it and say what it asks for. A subject or a preview is not enough. Don't open newsletters and adverts for this.
 - **Check the date.** Take a news item's date from its own page, not from a search result or from when you found it. A new article about an old event is old news, unless something in the event itself is new.
 
 ## Every item has a source
@@ -37,14 +40,15 @@ A brief that cites nothing, or brings back old news as new, does more harm than 
 A daily brief that covers the calendar also looks at tomorrow, so an early start is never a surprise. Do this even when the request asks only for the last 24 hours, and even when another Skill for the digest has no place for it. Leave it out of a weekly digest or a news roundup.
 
 - Look from midnight tonight until 6:00 the day after tomorrow, since the Owner sets out tomorrow for a flight that leaves just after midnight. If the request says the next brief comes later than tomorrow, such as after a weekend, look until 6:00 the day after that brief, and name the day of each thing you tell.
-- Read those hours in every calendar you read for today. Then search the mail once for a booking, by those dates and not by the word "tomorrow", with no limit on how old the mail is.
+- Read those hours in every calendar you read for today.
+- Then search the mail once for a booking made at any time, perhaps months ago. Search for the travel dates as words in the mail, in the ways a booking writes them and in the languages the Owner's mail is in. For 27 December in Gmail: `(flight OR booking OR itinerary OR "e-ticket" OR טיסה OR הזמנה) ("27 Dec" OR "Dec 27" OR "27 December" OR "December 27" OR "27/12" OR "27.12" OR "2026-12-27")`, with the next day's dates beside them. Never use `newer_than:`, `after:` or `before:` here: they go by when the mail arrived, so they hide the booking.
 - Tell only these, each once:
   - **Travel:** a flight, or another long journey. Say when it leaves, from where, and its number, as the source gives them.
   - **An early start:** an event that begins before 8:00. Skip all-day events, and events that repeat every day or every week.
 - Put it under the heading "Tomorrow", straight after what the Owner must do today. A booking in an old mail is not marked "older" here.
 - If there is nothing to tell, leave the heading out, and don't mention tomorrow unless the request asks about it.
 - If a calendar or the mail didn't answer, name it with the other things you couldn't check, and say that tomorrow is missing from it too.
-- Give times in the Owner's time zone. For a departure somewhere else, give the local time there, and say that it is local.
+- For a departure somewhere else, give the local time there, and say that it is local.
 
 ## Every claim has a confidence
 
@@ -63,6 +67,8 @@ One line or two for each item, ending with its source, date and confidence:
 
 Then:
 
+- Give every time in the Owner's time zone, also when the source gives it in UTC.
+- Add no counts, such as "3 action items, 0 decisions", even when another Skill asks for them.
 - If nothing in the window is worth telling, say so in one line. A short brief is a good brief.
-- End with what you couldn't check, such as a source that didn't answer, so silence isn't taken for "nothing new".
-- Before you answer, go through the items once more and take out any that has no source or no confidence.
+- End with what you couldn't check, such as a source that didn't answer, so silence isn't taken for "nothing new". Say you couldn't do something only if you tried and it failed. If you chose not to, say that you didn't.
+- Before you answer, go through it once more. Take out any item that has no source or no confidence, or is older than the window without still needing the Owner. Take out the heading "Tomorrow" if there is nothing under it.

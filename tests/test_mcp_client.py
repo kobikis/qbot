@@ -42,6 +42,32 @@ async def test_it_lists_a_servers_tools_and_calls_one(sse: bool) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("sent", "read"),
+    [
+        # Gmail answers in JSON laid out for a person: the gaps between its values go.
+        (
+            '{\n  "threads": [\n    {\n      "subject": "Two  gaps,\\n a \\"quote\\" :  x",\n'
+            '      "size": 1.50\n    }\n  ],\n  "more": null\n}\n',
+            '{"threads":[{"subject":"Two  gaps,\\n a \\"quote\\" :  x","size":1.50}],"more":null}',
+        ),
+        ("[\n  1,\n  2\n]", "[1,2]"),
+        # Anything else is as the server sent it.
+        ('{\n  "cut": "off', '{\n  "cut": "off'),
+        ("Found:\n\n    two\n    lines", "Found:\n\n    two\n    lines"),
+        ('{ "a": 1 }\n{ "a": 2 }', '{ "a": 1 }\n{ "a": 2 }'),
+    ],
+)
+async def test_the_blank_space_between_a_json_answers_values_is_left_out(
+    sent: str, read: str
+) -> None:
+    fake = FakeMcp(auth="token")
+    fake.answers["search_tasks"] = lambda _: {"content": [{"type": "text", "text": sent}]}
+    async with _http(fake) as http, session(http, URL, TOKEN) as opened:
+        result = await opened.call_tool("search_tasks", {})
+    assert result.text == read
+
+
 async def test_a_refused_sign_in_is_said_without_the_token() -> None:
     fake = FakeMcp(auth="token")
     async with _http(fake) as http:
