@@ -23,14 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from qbot.mcp.definitions import Kind, Switch
 from qbot.mcp.official import OFFICIAL_SERVERS, OfficialServer
+from qbot.mcp.refused import McpRefused
 from qbot.mcp.scopes import Access
-from qbot.mcp.service import (
-    ConnectionView,
-    McpConnections,
-    McpRefused,
-    SignInChoice,
-    SignInFinished,
-)
+from qbot.mcp.service import ConnectionView, McpConnections, SignInChoice
+from qbot.mcp.sign_in import SignInFinished
 
 router = APIRouter(prefix="/mcp")
 

@@ -34,15 +34,12 @@ again until the Owner reviews it.
 """
 
 import asyncio
-import json
 import logging
 import secrets as random
 import threading
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -51,13 +48,12 @@ from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.gateway.operators import mcp_operator
 from qbot.gateway.tools import GatewayTool, ToolContext, ToolRefused, ToolResult
-from qbot.mcp import confirmations, oauth, store
-from qbot.mcp.client import CallResult, ConfirmationNeeded, McpFailure, Session, session
+from qbot.mcp import confirmations, store
+from qbot.mcp.client import CallResult, ConfirmationNeeded, McpFailure, Session
 from qbot.mcp.definitions import (
     Definition,
     Kind,
     Switch,
-    canonical,
     connection_name_problem,
     model_name,
     name_problem,
@@ -65,22 +61,19 @@ from qbot.mcp.definitions import (
     schema_problem,
     version,
 )
-from qbot.mcp.net import SharedTransport, checked_transport, url_problem
-from qbot.mcp.scopes import Access, Choice, access_given, beyond_reading, choice
+from qbot.mcp.net import SharedTransport, checked_transport, url_host, url_problem
+from qbot.mcp.refused import McpRefused
+from qbot.mcp.scopes import Access, Choice, beyond_reading
+from qbot.mcp.sign_in import SignInFinished, SignIns, check_client, check_token, header_problem
 from qbot.mcp.tools import McpArguments, gateway_tool
-from qbot.secret_store import SecretError, SecretStore, secret_value_problem
+from qbot.secret_store import SecretStore
 from qbot.tasks import external_reads
 
 log = logging.getLogger("qbot.mcp")
 
 type SignIn = Literal["none", "header-token", "oauth"]
 
-# The page an authorization server sends the Owner's browser back to (a page of the UI, which
-# hands the code to `POST /api/mcp/sign-in/finish` with the Owner's session).
-MCP_SIGNED_IN_PATH = "/settings/connections/signed-in"
-SIGN_IN_SECONDS = 10 * 60
 TASKS_REMEMBERED = 100
-MAX_ATTEMPTS = 5
 # What the model is told to do when a tool can't be used now. The others it finds are ones the
 # Owner allows, each at its own switch.
 TRY_ANOTHER = (
@@ -88,8 +81,6 @@ TRY_ANOTHER = (
     "answer without it, and say so."
 )
 
-# A connection added with no sign-in whose server asks for OAuth (qbot#78).
-NEEDS_OAUTH = "This server needs an OAuth sign-in. Remove it and add it again with Sign-in: OAuth."
 # What the model reads when a server asks the Owner to confirm a call (qbot#121).
 ASKS_OWNER = (
     "Not done yet: {name} itself asks the Owner to confirm {tool} before it does it. Call "
@@ -107,41 +98,10 @@ ANSWER_LOST = (
 # Failures after which the server may still have made the call.
 UNSURE = ("timeout", "unreachable", "server-error")
 MAYBE_DONE = " It may have been done all the same: check in {name} before trying again."
-NO_READ_ONLY = (
-    "{name}'s server offers no read-only access qbot can tell apart, so it can only be signed in "
-    "to with full access."
-)
 NEEDS_FULL_ACCESS = (
     "{tool} needs more than the read-only access qbot has to {name}. Sign in to {name} again with "
     "full access, then set it. If it only reads, treat it as a read instead."
 )
-TOKEN_LIMIT = 4096
-CLIENT_LIMIT = 1024
-EXPIRY_MARGIN = 60.0
-HEADER_LIMIT = 64
-RESERVED_HEADERS = frozenset(
-    {
-        "accept",
-        "accept-encoding",
-        "connection",
-        "content-encoding",
-        "content-length",
-        "content-type",
-        "cookie",
-        "expect",
-        "host",
-        "keep-alive",
-        "mcp-protocol-version",
-        "mcp-session-id",
-        "proxy-authorization",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-        "user-agent",
-    }
-)
-
 ACTION_ON_WARNING = (
     "{tool} is an action: it can send, change or delete things, and a sent email or a deleted "
     "row can't be undone. Switched On, qbot calls it without asking you, so a message or page "
@@ -154,40 +114,9 @@ NOT_ALWAYS = (
 )
 
 
-class McpRefused(Exception):
-    """What the Owner asked can't be done: the words say why, `status` is the HTTP status."""
-
-    def __init__(self, words: str, status: int = 400) -> None:
-        super().__init__(words)
-        self.words = words
-        self.status = status
-
-
 class ActionOnNeedsConfirming(McpRefused):
     def __init__(self, tool: str) -> None:
         super().__init__(ACTION_ON_WARNING.format(tool=tool), 409)
-
-
-def _secret(name: str, kind: str) -> str:
-    return f"mcp-{name}-{kind}"
-
-
-SECRET_KINDS = ("token", "oauth-pasted", "oauth-grant", "oauth-refresh")
-
-
-def header_problem(header: str) -> str | None:
-    if not header or len(header) > HEADER_LIMIT or not all(c.isalnum() or c == "-" for c in header):
-        return (
-            "A header's name may hold only letters, digits and - (such as X-Api-Key), at most "
-            f"{HEADER_LIMIT} characters."
-        )
-    if not header.isascii():
-        return "A header's name must be plain ASCII."
-    if header.lower() in RESERVED_HEADERS:
-        return (
-            f"{header} is a header qbot sets itself: name the one your server reads its token from."
-        )
-    return None
 
 
 @dataclass(frozen=True)
@@ -276,10 +205,6 @@ def _definition_view(definition: Definition) -> ToolDefinitionView:
     )
 
 
-def _host(url: str) -> str:
-    return urlsplit(url).netloc
-
-
 def _unusable(connection: store.Connection, tool: store.Tool) -> str | None:
     return name_problem(connection.name, tool.name) or schema_problem(tool.shown)
 
@@ -293,26 +218,6 @@ def _review_problem(connection: store.Connection) -> str | None:
         f"The server changed or added {names} since you reviewed its tools. Review them below: "
         "until then qbot doesn't use them."
     )
-
-
-def _check_token(token: str | None) -> None:
-    if not token:
-        raise McpRefused("Paste the token the MCP server gave you.")
-    if len(token) > TOKEN_LIMIT:
-        raise McpRefused(f"A token can be at most {TOKEN_LIMIT} characters.")
-    if (value_problem := secret_value_problem(token)) is not None:
-        raise McpRefused(value_problem)
-
-
-def _check_client(client_id: str | None, client_secret: str | None) -> None:
-    if client_secret and not client_id:
-        raise McpRefused("Paste the client ID with its secret.")
-    for value in (client_id, client_secret):
-        if value:
-            if len(value) > CLIENT_LIMIT:
-                raise McpRefused(f"A client ID or secret can be at most {CLIENT_LIMIT} characters.")
-            if (value_problem := secret_value_problem(value)) is not None:
-                raise McpRefused(value_problem)
 
 
 @dataclass(frozen=True)
@@ -336,7 +241,7 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
     return ConnectionView(
         name=connection.name,
         url=connection.url,
-        host=_host(connection.url),
+        host=url_host(connection.url),
         signIn=connection.sign_in,
         header=connection.header,
         operator=operator,
@@ -385,35 +290,6 @@ def view(connection: store.Connection, everyone: list[store.Connection]) -> Conn
     )
 
 
-@dataclass(frozen=True)
-class _Attempt:
-    name: str
-    url: str
-    verifier: str
-    redirect_uri: str
-    discovery: oauth.Discovery
-    client: oauth.Client
-    access: Access
-    scopes: tuple[str, ...]
-    expires: float
-
-
-@dataclass
-class _AccessToken:
-    refresh_token: str
-    token: str
-    expires_at: float
-
-
-type SignInOutcome = Literal["connected", "denied", "expired", "failed"]
-
-
-class SignInFinished(BaseModel):
-    name: str | None
-    outcome: SignInOutcome
-    words: str
-
-
 class McpConnections:
     def __init__(
         self,
@@ -425,7 +301,6 @@ class McpConnections:
         network: McpNetwork | None = None,
     ) -> None:
         self.database = database
-        self.secret_store = secret_store
         self.clock = clock
         self.redirect_uri = redirect_uri
         self.network = network if network is not None else McpNetwork()
@@ -435,11 +310,17 @@ class McpConnections:
         self._lock = threading.Lock()
         self._tools: list[GatewayTool[Any]] = []
         self._connections: dict[str, store.Connection] = {}
-        self._attempts: dict[str, _Attempt] = {}
-        self._access_tokens: dict[str, _AccessToken] = {}
-        self._refreshing: dict[tuple[int, str], asyncio.Lock] = {}
         # The tools that hung in each Task, for the latest Tasks (`_hung`).
         self._timed_out: dict[str, set[tuple[str, str]]] = {}
+        self._sign_in = SignIns(
+            secret_store=secret_store,
+            clock=clock,
+            redirect_uri=redirect_uri,
+            http=self.http,
+            browser_url=self.network.browser_url,
+            find=self._connection_now,
+            write=self._write,
+        )
         with database.read() as db:
             self._reload(db)
 
@@ -469,15 +350,13 @@ class McpConnections:
             if not connection.signed_in or connection.listed_at is None:
                 continue
             for tool in connection.tools:
-                if tool.switch == "off" or tool.review is not None or tool.pinned is None:
-                    continue
-                if _unusable(connection, tool) is not None:
+                if (pinned := tool.usable) is None or _unusable(connection, tool) is not None:
                     continue
                 name = model_name(connection.name, tool.name)
                 if name in names:
                     continue
                 names.add(name)
-                built.append(self._gateway_tool(connection, tool, tool.pinned))
+                built.append(self._gateway_tool(connection, tool, pinned))
         with self._lock:
             self._connections = {c.name: c for c in found}
             self._tools = built
@@ -496,7 +375,7 @@ class McpConnections:
 
         return gateway_tool(
             connection=name,
-            host=_host(connection.url),
+            host=url_host(connection.url),
             operator=mcp_operator(connection.url),
             may_receive_reads=connection.may_receive_reads,
             public_answers=connection.public_answers,
@@ -517,22 +396,15 @@ class McpConnections:
         with self._lock:
             return list(self._connections.values())
 
-    def _unusable_now(self, name: str, tool: str, pinned_version: str) -> str | None:
+    def _connection_now(self, name: str) -> store.Connection | None:
         with self._lock:
-            connection = self._connections.get(name)
-        found = (
-            next((t for t in connection.tools if t.name == tool), None)
-            if connection is not None
-            else None
-        )
-        if (
-            connection is None
-            or found is None
-            or found.switch == "off"
-            or found.review is not None
-            or found.pinned is None
-            or version(found.pinned) != pinned_version
-        ):
+            return self._connections.get(name)
+
+    def _unusable_now(self, name: str, tool: str, pinned_version: str) -> str | None:
+        connection = self._connection_now(name)
+        found = None if connection is None else connection.tool(tool)
+        pinned = None if found is None else found.usable
+        if pinned is None or version(pinned) != pinned_version:
             return (
                 f"{tool} on {name} isn't available now: the Owner changed its setting, or the "
                 f"server changed it since the Owner reviewed it. {TRY_ANOTHER}"
@@ -548,29 +420,6 @@ class McpConnections:
 
         return await asyncio.to_thread(run)
 
-    async def _secret(self, name: str, kind: str) -> str | None:
-        try:
-            return await asyncio.to_thread(self.secret_store.read, _secret(name, kind))
-        except SecretError:
-            return None
-
-    async def _keep(self, name: str, kind: str, value: str) -> None:
-        try:
-            await asyncio.to_thread(self.secret_store.write, _secret(name, kind), value)
-        except SecretError as error:
-            raise McpRefused(f"qbot couldn't keep it in the Keychain: {error}", 502) from None
-
-    async def _forget_secrets(self, name: str) -> None:
-        for kind in SECRET_KINDS:
-            try:
-                await asyncio.to_thread(self.secret_store.delete, _secret(name, kind))
-            except SecretError as error:
-                raise McpRefused(
-                    f"qbot couldn't delete the connection's secrets from the Keychain: {error}",
-                    502,
-                ) from None
-        self._access_tokens.pop(name, None)
-
     # --- Views ---
 
     async def views(self) -> list[ConnectionView]:
@@ -585,8 +434,7 @@ class McpConnections:
         return view(found, everyone)
 
     def _found(self, name: str) -> store.Connection:
-        with self._lock:
-            found = self._connections.get(name)
+        found = self._connection_now(name)
         if found is None:
             raise McpRefused(f"There's no connection named {one_line(name, 40)}.", 404)
         return found
@@ -611,21 +459,20 @@ class McpConnections:
         if sign_in == "header-token":
             if header is not None and (header_problem(header) is not None):
                 raise McpRefused(header_problem(header) or "")
-            _check_token(token)
+            check_token(token)
         elif header is not None or token:
             raise McpRefused("Only a header-token connection takes a header and a token.")
         if sign_in != "oauth" and (client_id or client_secret):
             raise McpRefused("Only an OAuth connection takes a client ID and secret.")
-        _check_client(client_id, client_secret)
+        check_client(client_id, client_secret)
         if name in {c.name for c in self.connections()}:
             raise McpRefused(f"There is already a connection named {name}.", 409)
         # Anything left in the Keychain under this name (an old connection's) goes first.
-        await self._forget_secrets(name)
+        await self._sign_in.forget(name)
         if token:
-            await self._keep(name, "token", token)
+            await self._sign_in.keep_token(name, token)
         if client_id:
-            pasted = canonical({"clientId": client_id, "clientSecret": client_secret or None})
-            await self._keep(name, "oauth-pasted", pasted)
+            await self._sign_in.keep_client(name, client_id, client_secret)
         now = timestamp(self.clock())
         await self._write(
             lambda db: store.add(
@@ -658,26 +505,20 @@ class McpConnections:
         if connection.sign_in == "header-token":
             if client_id or client_secret:
                 raise McpRefused("Only an OAuth connection takes a client ID and secret.")
-            _check_token(token)
-            await self._keep(name, "token", token or "")
+            await self._sign_in.keep_token(name, token)
             return await self.check(name)
         if connection.sign_in == "oauth":
             if token:
                 raise McpRefused("Only a header-token connection takes a token.")
             if not client_id:
                 raise McpRefused("Paste the client ID (and its secret, if it has one).")
-            _check_client(client_id, client_secret)
-            pasted = canonical({"clientId": client_id, "clientSecret": client_secret or None})
-            await self._keep(name, "oauth-pasted", pasted)
+            await self._sign_in.keep_client(name, client_id, client_secret)
             return await self.view_of(name)
         raise McpRefused(f"{name} signs in with nothing, so it takes no token.")
 
     async def remove(self, name: str) -> None:
         self._found(name)
-        await self._forget_secrets(name)
-        for state, attempt in list(self._attempts.items()):
-            if attempt.name == name:
-                del self._attempts[state]
+        await self._sign_in.forget(name)
         await self._write(lambda db: store.remove(db, name))
 
     async def check(self, name: str) -> ConnectionView:
@@ -687,7 +528,7 @@ class McpConnections:
         if not connection.signed_in:
             raise McpRefused(f"Connect {name} first: it signs in with OAuth.", 409)
         try:
-            listed = await self._in_session(connection, lambda opened: opened.list_tools())
+            listed = await self._sign_in.session(connection, lambda opened: opened.list_tools())
         except McpFailure as failure:
             words = failure.words
             await self._write(lambda db: store.set_problem(db, name, words))
@@ -704,7 +545,7 @@ class McpConnections:
 
     def _tool(self, name: str, tool: str) -> tuple[store.Connection, store.Tool]:
         connection = self._found(name)
-        found = next((t for t in connection.tools if t.name == tool), None)
+        found = connection.tool(tool)
         if found is None:
             raise McpRefused(f"{name} has no tool named {one_line(tool, 64)}.", 404)
         return connection, found
@@ -824,83 +665,15 @@ class McpConnections:
         await self._write(lambda db: store.set_public_answers(db, name, public))
         return await self.view_of(name)
 
-    # --- OAuth sign-in ---
-
-    def _oauth_connection(self, name: str) -> store.Connection:
-        connection = self._found(name)
-        if connection.sign_in != "oauth":
-            raise McpRefused(f"{name} doesn't sign in with OAuth.")
-        return connection
-
-    async def _sign_in_failed(self, name: str, problem: oauth.OAuthProblem) -> McpRefused:
-        words = str(problem)
-        await self._write(lambda db: store.sign_in_failed(db, name, words))
-        return McpRefused(words)
+    # --- OAuth sign-in (`qbot.mcp.sign_in`) ---
 
     async def sign_in_choice(self, name: str) -> Choice:
         """What the Owner may let qbot sign in to `name` with, as its server offers now."""
-        connection = self._oauth_connection(name)
-        try:
-            async with self.http() as http:
-                discovery = await oauth.discover(http, connection.url)
-        except oauth.OAuthProblem as problem:
-            raise await self._sign_in_failed(name, problem) from None
-        return choice(discovery.scopes)
+        return await self._sign_in.choice(self._found(name))
 
     async def start_sign_in(self, name: str, access: Access) -> str:
-        """Where to send the Owner's browser to consent to `access`. The attempt (state, PKCE
-        verifier) waits in memory for `finish_sign_in`, ten minutes at most."""
-        connection = self._oauth_connection(name)
-        try:
-            async with self.http() as http:
-                discovery = await oauth.discover(http, connection.url)
-                offered = choice(discovery.scopes)
-                scopes = offered.read_only if access == "read-only" else offered.full
-                if scopes is None:
-                    raise McpRefused(NO_READ_ONLY.format(name=name))
-                pasted = await self._secret(name, "oauth-pasted")
-                held = oauth.Grant.from_text(await self._secret(name, "oauth-grant"))
-                if pasted is not None:
-                    value: dict[str, Any] = json.loads(pasted)
-                    client = oauth.pasted_client(
-                        str(value["clientId"]), value.get("clientSecret"), discovery
-                    )
-                elif (
-                    held is not None
-                    and held.client.registered
-                    and held.issuer == discovery.issuer
-                    and held.redirect_uri == self.redirect_uri
-                ):
-                    client = held.client
-                else:
-                    client = await oauth.register(http, discovery, self.redirect_uri)
-        except oauth.OAuthProblem as problem:
-            raise await self._sign_in_failed(name, problem) from None
-        state = oauth.random_value()
-        verifier = oauth.random_value()
-        self._attempts[state] = _Attempt(
-            name=name,
-            url=connection.url,
-            verifier=verifier,
-            redirect_uri=self.redirect_uri,
-            discovery=discovery,
-            client=client,
-            access=access,
-            scopes=scopes,
-            expires=time.monotonic() + SIGN_IN_SECONDS,
-        )
-        while len(self._attempts) > MAX_ATTEMPTS:
-            del self._attempts[next(iter(self._attempts))]
-        return self.network.browser_url(
-            oauth.authorization_url(
-                discovery,
-                client,
-                scopes=scopes,
-                redirect_uri=self.redirect_uri,
-                state=state,
-                verifier=verifier,
-            )
-        )
+        """Where to send the Owner's browser to consent to `access`."""
+        return await self._sign_in.start(self._found(name), access)
 
     async def finish_sign_in(
         self,
@@ -911,165 +684,20 @@ class McpConnections:
         error_description: str | None,
         issuer: str | None,
     ) -> SignInFinished:
-        """The authorization server sent the Owner's browser back: one use of the attempt,
-        within ten minutes, from the issuer it went to. The code is traded for a refresh token,
-        kept in the Keychain; then the tools are listed."""
-        attempt = self._attempts.pop(state, None)
-        if attempt is None:
-            return SignInFinished(
-                name=None,
-                outcome="expired",
-                words="That sign-in had expired or was already used. Press Connect to try again.",
-            )
-        name = attempt.name
-
-        async def failed(outcome: SignInOutcome, words: str) -> SignInFinished:
-            if self._connections.get(name) is not None:
-                await self._write(lambda db: store.sign_in_failed(db, name, words))
-            return SignInFinished(name=name, outcome=outcome, words=words)
-
-        if time.monotonic() > attempt.expires:
-            return await failed(
-                "expired",
-                "The sign-in took longer than ten minutes, so it was dropped. Press Connect to "
-                "try again.",
-            )
-        issuer_host = _host(attempt.discovery.issuer)
-        if error is not None:
-            if error == "access_denied":
-                return await failed("denied", f"You didn't let qbot sign in to {name}.")
-            said = one_line(f"{error} {error_description or ''}", 200)
-            return await failed("failed", f"{issuer_host} didn't sign qbot in: {said}.")
-        if issuer is not None and issuer.rstrip("/") != attempt.discovery.issuer.rstrip("/"):
-            return await failed(
-                "failed",
-                "The sign-in came back from another authorization server than the one qbot sent "
-                "you to, so it was dropped.",
-            )
-        if not code:
-            return await failed(
-                "failed", f"{issuer_host} sent no authorization code back. Press Connect again."
-            )
-        current = self._connections.get(name)
-        if current is None or current.url != attempt.url or current.sign_in != "oauth":
-            return SignInFinished(
-                name=name,
-                outcome="failed",
-                words=f"{name} changed while you signed in, so the sign-in was dropped.",
-            )
-        grant = oauth.Grant(
-            client=attempt.client,
-            issuer=attempt.discovery.issuer,
-            token_endpoint=attempt.discovery.token_endpoint,
-            resource=attempt.discovery.resource,
-            redirect_uri=attempt.redirect_uri,
+        """The authorization server sent the Owner's browser back. Once signed in, the
+        connection's tools are listed."""
+        finished = await self._sign_in.finish(
+            state=state,
+            code=code,
+            error=error,
+            error_description=error_description,
+            issuer=issuer,
         )
-        try:
-            async with self.http() as http:
-                redeemed = await oauth.redeem(http, grant, code=code, verifier=attempt.verifier)
-        except oauth.OAuthProblem as problem:
-            return await failed("failed", str(problem))
-        await self._keep(name, "oauth-grant", grant.to_text())
-        await self._keep(name, "oauth-refresh", redeemed.refresh_token)
-        self._access_tokens.pop(name, None)
-        now = timestamp(self.clock())
-        granted = attempt.scopes if redeemed.granted is None else redeemed.granted
-        access = access_given(attempt.access, asked=attempt.scopes, granted=granted)
-        await self._write(
-            lambda db: store.signed_in(
-                db, name, issuer=grant.issuer, access=access, granted=granted, now=now
-            )
-        )
-        await self.check(name)
-        return SignInFinished(
-            name=name,
-            outcome="connected",
-            words=f"Signed in to {name}. qbot lists its tools now.",
-        )
+        if finished.outcome == "connected" and finished.name is not None:
+            await self.check(finished.name)
+        return finished
 
     # --- Calls ---
-
-    async def _headers(self, connection: store.Connection, *, fresh: bool) -> dict[str, str]:
-        """The connection's credential, as headers. Never logged, never in words."""
-        name = connection.name
-        if connection.sign_in == "none":
-            return {}
-        if connection.sign_in == "header-token":
-            token = await self._secret(name, "token")
-            if token is None:
-                raise McpFailure(
-                    "server-refused",
-                    f"qbot has no token for {name} in the Keychain. Paste its token on its card "
-                    "in Settings → Connections.",
-                )
-            if connection.header is None:
-                return {"authorization": f"Bearer {token}"}
-            return {connection.header: token}
-        return {"authorization": f"Bearer {await self._access_token(connection, fresh=fresh)}"}
-
-    async def _access_token(self, connection: store.Connection, *, fresh: bool) -> str:
-        name = connection.name
-        # One refresh at a time per connection (a rotated refresh token is spent once). Keyed by
-        # the loop too: tests run the gateway on a loop of its own.
-        key = (id(asyncio.get_running_loop()), name)
-        lock = self._refreshing.setdefault(key, asyncio.Lock())
-        async with lock:
-            held = self._access_tokens.get(name)
-            if (
-                not fresh
-                and held is not None
-                and held.expires_at - EXPIRY_MARGIN > time.monotonic()
-            ):
-                return held.token
-            refresh_token = await self._secret(name, "oauth-refresh")
-            grant = oauth.Grant.from_text(await self._secret(name, "oauth-grant"))
-            if refresh_token is None or grant is None:
-                raise McpFailure(
-                    "server-refused",
-                    f"qbot has no sign-in for {name} in the Keychain. Press Connect to sign in.",
-                )
-            try:
-                async with self.http() as http:
-                    access = await oauth.refresh(http, grant, refresh_token)
-            except oauth.SignInExpired as expired:
-                words = str(expired)
-                await self._write(lambda db: store.signed_out(db, name, words))
-                raise McpFailure("server-refused", words) from None
-            except oauth.OAuthProblem as problem:
-                raise McpFailure("unreachable", str(problem)) from None
-            if access.rotated is not None:
-                refresh_token = access.rotated
-                await self._keep(name, "oauth-refresh", access.rotated)
-            self._access_tokens[name] = _AccessToken(
-                refresh_token=refresh_token,
-                token=access.token,
-                expires_at=time.monotonic() + access.expires_in,
-            )
-            return access.token
-
-    async def _in_session[T](
-        self, connection: store.Connection, work: Callable[[Session], Awaitable[T]]
-    ) -> T:
-        """Runs `work` in a session with the connection's server, signed in. An OAuth access
-        token the server refuses is refreshed once."""
-        for attempt in range(2):
-            fresh = attempt == 1
-            headers = await self._headers(connection, fresh=fresh)
-            try:
-                async with self.http() as http, session(http, connection.url, headers) as opened:
-                    return await work(opened)
-            except McpFailure as failure:
-                if (
-                    failure.refusal == "server-refused"
-                    and connection.sign_in == "oauth"
-                    and not fresh
-                ):
-                    self._access_tokens.pop(connection.name, None)
-                    continue
-                if failure.offers_oauth and connection.sign_in == "none":
-                    raise McpFailure("server-refused", NEEDS_OAUTH) from None
-                raise
-        raise AssertionError("unreachable")
 
     async def _call(
         self,
@@ -1090,7 +718,7 @@ class McpConnections:
             made = opened.call_tool(tool, arguments) if make is None else make(opened)
             return await made, None, False
 
-        result, now, _ = await self._in_session(connection, work)
+        result, now, _ = await self._sign_in.session(connection, work)
         return result, now
 
     async def _task_call(
@@ -1183,7 +811,7 @@ class McpConnections:
     def host_of(self, name: str) -> str:
         """The host the connection talks to; empty when there's no such connection."""
         connection = self._connections.get(name)
-        return "" if connection is None else _host(connection.url)
+        return "" if connection is None else url_host(connection.url)
 
     def confirmable(self, asked: confirmations.Confirmation) -> str | None:
         """Why the call a server asked about can't be made now, if it can't."""
@@ -1362,26 +990,13 @@ class McpConnections:
         `host` is signed in but `tool` is Off, waits for review or isn't listed."""
         found_host = False
         for connection in self.connections():
-            if _host(connection.url) != host or not connection.signed_in:
+            if url_host(connection.url) != host or not connection.signed_in:
                 continue
             found_host = True
-            if self._usable_tool(connection, tool, ("ask", "on")) is not None:
+            found = connection.tool(tool)
+            if found is not None and found.usable is not None:
                 return "yes"
         return "off" if found_host else "not-connected"
-
-    @staticmethod
-    def _usable_tool(
-        connection: store.Connection, tool: str, switches: tuple[Switch, ...]
-    ) -> store.Tool | None:
-        found = next((t for t in connection.tools if t.name == tool), None)
-        if (
-            found is None
-            or found.switch not in switches
-            or found.review is not None
-            or found.pinned is None
-        ):
-            return None
-        return found
 
     def _first(
         self, host: str, tool: str, switches: tuple[Switch, ...]
@@ -1389,11 +1004,13 @@ class McpConnections:
         """The first signed-in connection on `host` where `tool` is usable at one of `switches`,
         and the version of the definition the Owner reviewed."""
         for connection in self.connections():
-            if _host(connection.url) != host or not connection.signed_in:
+            if url_host(connection.url) != host or not connection.signed_in:
                 continue
-            found = self._usable_tool(connection, tool, switches)
-            if found is not None and found.pinned is not None:
-                return connection, version(found.pinned)
+            found = connection.tool(tool)
+            if found is None or found.switch not in switches:
+                continue
+            if (pinned := found.usable) is not None:
+                return connection, version(pinned)
         return None
 
     async def _as_reviewed(

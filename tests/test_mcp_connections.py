@@ -856,6 +856,24 @@ def test_an_expired_access_token_is_refreshed(connected: Setup) -> None:
     assert "search_tasks got" in response.json()["content"][0]["text"]
 
 
+def test_an_access_token_is_used_until_shortly_before_it_expires(connected: Setup) -> None:
+    connected.switch("search_tasks", "on")
+    connected.fake.revoke_access()
+    task = connected.task()
+    _call(connected, task, "tasks__search_tasks", {"query": "a"})
+    [held] = connected.fake.access_tokens
+
+    _call(connected, task, "tasks__search_tasks", {"query": "b"})
+    assert connected.fake.access_tokens == {held}
+
+    # The next one it gets expires within the margin, so every call after it gets another.
+    connected.fake.expires_in = 30
+    connected.fake.revoke_access()
+    _call(connected, task, "tasks__search_tasks", {"query": "c"})
+    _call(connected, task, "tasks__search_tasks", {"query": "d"})
+    assert len(connected.fake.access_tokens) == 2
+
+
 def test_a_rotated_refresh_token_is_kept(connected: Setup) -> None:
     connected.switch("search_tasks", "on")
     connected.fake.rotate = True
@@ -873,8 +891,6 @@ def test_a_refused_refresh_signs_the_connection_out(connected: Setup) -> None:
     connected.switch("search_tasks", "on")
     connected.fake.revoke_access()
     connected.fake.revoke_refresh()
-    # A fresh app process: no access token held.
-    connected.app.state.mcp._access_tokens.clear()  # pyright: ignore[reportPrivateUsage]
 
     checked = connected.client.post("/api/mcp/tasks/check").json()
 

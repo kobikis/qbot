@@ -61,6 +61,11 @@ def host_problem(host: str) -> str | None:
     return None if could_be_public(host) else f"{host} {NOT_PUBLIC}"
 
 
+def url_host(url: str) -> str:
+    """The host (and port, if it names one) `url` is on."""
+    return urlsplit(url).netloc
+
+
 def url_problem(url: str, what: str = "The connection's address") -> str | None:
     """Why `url` can't be reached by qbot's MCP client by its text, if it can't."""
     try:

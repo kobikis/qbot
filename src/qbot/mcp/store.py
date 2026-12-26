@@ -58,6 +58,13 @@ class Tool:
         return None
 
     @property
+    def usable(self) -> Definition | None:
+        """The definition qbot may use the tool by now, the one the Owner reviewed; None when it
+        is Off, waits for the Owner's review or is gone. The one rule for it: whether the model
+        can be offered it, and whether its connection is signed in, are separate questions."""
+        return self.pinned if self.switch != "off" and self.review is None else None
+
+    @property
     def shown(self) -> Definition:
         """The definition the card shows: as listed, or as pinned once it's gone."""
         found = self.listed or self.pinned
@@ -94,6 +101,9 @@ class Connection:
     @property
     def signed_in(self) -> bool:
         return self.sign_in != "oauth" or self.signed_in_at is not None
+
+    def tool(self, name: str) -> Tool | None:
+        return next((t for t in self.tools if t.name == name), None)
 
 
 def _tool(row: sqlite3.Row, access: Access | None) -> Tool:
