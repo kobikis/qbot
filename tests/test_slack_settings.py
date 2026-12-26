@@ -3,9 +3,7 @@ never sent back), claiming it, and the app running over Socket Mode. Slack is a 
 is an httpx transport and Socket Mode a fake WebSocket."""
 
 import json
-import time
-from collections.abc import Callable, Iterator
-from typing import Any
+from collections.abc import Iterator
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -29,6 +27,7 @@ from support.fake_slack import (
     web_transport,
 )
 from support.fakes import MemorySecretStore
+from support.waiting import until
 
 TOKENS = {"botToken": BOT_TOKEN, "appToken": APP_TOKEN}
 
@@ -37,16 +36,6 @@ def _service(client: TestClient) -> SlackService:
     app = client.app
     assert isinstance(app, FastAPI)
     return app.state.slack
-
-
-def until(check: Callable[[], Any], what: str) -> Any:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        found = check()
-        if found:
-            return found
-        time.sleep(0.02)
-    raise AssertionError(f"Timed out waiting for {what}")
 
 
 class Slack:

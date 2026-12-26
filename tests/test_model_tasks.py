@@ -3,7 +3,6 @@ in-process, call the gateway (no socket), which forwards to fake Anthropic and O
 counts what each call used, and stops a Task at its budget."""
 
 import json
-import time
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
@@ -33,6 +32,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.fake_anthropic import FakeAnthropic
 from support.fake_ollama import FakeOllama
 from support.fakes import MemorySecretStore
+from support.waiting import ended
 
 OWNER_KEY = "sk-ant-api03-the-owners-key"
 
@@ -74,18 +74,8 @@ def _ask(client: TestClient, text: str, **body: Any) -> dict[str, Any]:
     return response.json()
 
 
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] in {"done", "failed"}:
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task didn't end.")
-
-
 def _run(client: TestClient, text: str = "Does the gateway work?", **body: Any) -> dict[str, Any]:
-    return _ended(client, _ask(client, text, **body)["id"])
+    return ended(client, _ask(client, text, **body)["id"])
 
 
 # The routing question on Haiku 5.5: 20 tokens in and 1 out ($0.10 and $0.50 a million).
@@ -341,7 +331,7 @@ def test_a_scheduled_task_runs_on_the_routine_model_without_the_question(
     assert owner_on_fakes.portal is not None
     owner_on_fakes.portal.call(app.state.timer.tick)
     [task] = owner_on_fakes.get("/api/tasks").json()
-    view = _ended(owner_on_fakes, task["id"])
+    view = ended(owner_on_fakes, task["id"])
 
     assert view["status"] == "done", view["failure"]
     assert view["model"] == "Haiku 5.5"
@@ -359,7 +349,7 @@ def _scheduled_run(client: TestClient, **fields: Any) -> dict[str, Any]:
     app.state.clock.advance(timedelta(days=1))
     assert client.portal is not None
     client.portal.call(app.state.timer.tick)
-    return _ended(client, client.get("/api/tasks").json()[-1]["id"])
+    return ended(client, client.get("/api/tasks").json()[-1]["id"])
 
 
 def test_a_schedule_runs_on_the_model_the_owner_picked_for_it(

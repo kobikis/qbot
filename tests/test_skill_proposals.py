@@ -4,7 +4,6 @@ draft strictly and shows it whole in the Inbox; Approve adds it, enabled. A Sche
 answered run that used no Skill offers once to save it as a Skill, and once that Skill is added,
 offers to switch the Schedule to it. The agent runs in-process on fake models."""
 
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +26,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.closing_area.connections.gateway_tools import CALLS
 from support.proposing_model import ProposingChatModel
 from support.skill_model import DRAFTING, answers, drafted_skill, drafting_model, propose_call
+from support.waiting import settled
 
 DAY = timedelta(days=1)
 FARES = "Check TLV–BKK fares for June"
@@ -64,13 +64,7 @@ class Qbot:
         return self.settled(response.json()["id"])
 
     def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] not in ("working", "queued"):
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
+        return settled(self.client, task_id)
 
     def save(self, task_id: str, name: str | None = None) -> dict[str, Any]:
         body = {"taskId": task_id} | ({} if name is None else {"name": name})

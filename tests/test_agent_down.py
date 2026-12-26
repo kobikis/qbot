@@ -33,6 +33,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner, sign_in
 from support.fake_ollama import FakeOllama
 from support.gateway import MODEL
+from support.waiting import ended, task_at, until
 
 QUESTION = "Plan my Lisbon trip"
 FAST_RETRY = 0.02
@@ -83,23 +84,6 @@ def _ask(client: TestClient, text: str = QUESTION) -> dict[str, Any]:
     return response.json()
 
 
-def _until(
-    client: TestClient, task_id: str, done: Callable[[dict[str, Any]], bool]
-) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    view: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if done(view):
-            return view
-        time.sleep(0.01)
-    raise AssertionError(f"The Task never got there: {view}")
-
-
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
-    return _until(client, task_id, lambda view: view["status"] in {"done", "failed"})
-
-
 def _agent_status(client: TestClient) -> dict[str, Any]:
     response = client.get("/api/agent")
     assert response.status_code == 200, response.text
@@ -111,7 +95,7 @@ def test_a_task_whose_agent_dies_resumes_once_from_its_last_checkpoint(
 ) -> None:
     script = _script(die_at=(2,))
     with _qbot(settings, authenticator, script) as (client, agent):
-        view = _ended(client, _ask(client)["id"])
+        view = ended(client, _ask(client)["id"])
 
     assert view["status"] == "done"
     assert view["answer"] == "Fly Tuesday, stay in Alfama."
@@ -132,7 +116,7 @@ def test_a_task_whose_agent_dies_twice_fails_saying_so(
     settings: Settings, authenticator: SoftAuthenticator
 ) -> None:
     with _qbot(settings, authenticator, _script(die_at=(2, 3))) as (client, agent):
-        view = _ended(client, _ask(client)["id"])
+        view = ended(client, _ask(client)["id"])
 
     assert view["status"] == "failed"
     assert view["failure"] == STOPPED_TWICE
@@ -175,7 +159,7 @@ def test_a_resumed_task_keeps_its_answers_lines_and_its_count_of_tool_calls(
 ) -> None:
     script = Script(_pack("c1"), _pack("c2"), "All packed.", die_at=(2,))
     with _qbot(settings, authenticator, script, gateway_tools=_once_a_task()) as (client, agent):
-        view = _ended(client, _ask(client)["id"])
+        view = ended(client, _ask(client)["id"])
 
     assert [request.resume for request in agent.requests] == [False, True]
     assert view["answer"] == "All packed."
@@ -194,7 +178,7 @@ def test_while_the_agent_cant_start_tasks_queue_then_run_in_order_once_its_back(
     with _qbot(settings, authenticator, script) as (client, agent):
         agent.down = DOCKER_NOT_RUNNING
         first = _ask(client, "first")
-        waiting = _until(client, first["id"], lambda view: view["status"] == "queued")
+        waiting = task_at(client, first["id"], "queued")
         second = _ask(client, "second")
         third = _ask(client, "third")
 
@@ -213,7 +197,7 @@ def test_while_the_agent_cant_start_tasks_queue_then_run_in_order_once_its_back(
         assert agent.requests == []
 
         agent.down = None
-        views = [_ended(client, task["id"]) for task in (first, second, third)]
+        views = [ended(client, task["id"]) for task in (first, second, third)]
         status = _agent_status(client)
 
     assert [request.text for request in agent.requests] == ["first", "second", "third"]
@@ -246,7 +230,7 @@ def test_a_task_in_flight_when_docker_stops_waits_then_resumes_before_the_queue(
 
         agent.run = run_then_docker_stops  # type: ignore[method-assign]
         in_flight = _ask(client)
-        _until(client, in_flight["id"], lambda view: view["status"] == "queued")
+        task_at(client, in_flight["id"], "queued")
         later = _ask(client, "later")
 
         assert _agent_status(client)["state"] == "down"
@@ -254,7 +238,7 @@ def test_a_task_in_flight_when_docker_stops_waits_then_resumes_before_the_queue(
 
         agent.down = None
         agent.run = original  # type: ignore[method-assign]
-        resumed, after = _ended(client, in_flight["id"]), _ended(client, later["id"])
+        resumed, after = ended(client, in_flight["id"]), ended(client, later["id"])
 
     assert [(r.text, r.resume) for r in agent.requests] == [
         (QUESTION, False),
@@ -328,16 +312,16 @@ def test_an_agent_gone_again_while_the_queue_drains_is_retried_until_the_queue_r
         assert chose.status_code == 200, chose.text
         agent.down = DOCKER_NOT_RUNNING
         first = _ask(client, "first")
-        _until(client, first["id"], lambda view: view["status"] == "queued")
+        task_at(client, first["id"], "queued")
         second = _ask(client, "second")
 
         # Back: the queue drains, "first" finds it gone again while "second" is still starting.
         agent.fail_once = {"first"}
         ollama.hold = lambda: tasks.agent_status().state != "down"
         agent.down = None
-        after = _ended(client, second["id"])
+        after = ended(client, second["id"])
         ollama.hold = lambda: False
-        before = _ended(client, first["id"])
+        before = ended(client, first["id"])
 
     assert (before["answer"], after["answer"]) == ("Answered first.", "Answered second.")
 
@@ -365,24 +349,21 @@ def test_tasks_still_queued_when_qbot_stops_mid_drain_arent_charged_a_stop(
         _choose_ollama(client)
         agent.down = DOCKER_NOT_RUNNING
         zero = _ask(client, "zero")
-        _until(client, zero["id"], lambda view: view["status"] == "queued")
+        task_at(client, zero["id"], "queued")
         _ask(client, "first")
         second = _ask(client, "second")
 
         # Back: the queue drains, and qbot stops while "first" is still starting.
         ollama.hold = lambda: True
         agent.down = None
-        _ended(client, zero["id"])
-        deadline = time.monotonic() + 5
-        while not ollama.holding and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ollama.holding
+        ended(client, zero["id"])
+        until(lambda: ollama.holding, "the first Task to be starting")
 
     with local_client(
         settings, agent_runner=lambda _: agent, ollama_transport=SlowShow()
     ) as client:
         sign_in(client, authenticator)
-        after = _ended(client, second["id"])
+        after = ended(client, second["id"])
 
     # "second" never ran before qbot stopped: its first run isn't a resume.
     assert after["answer"] == "Answered second."
@@ -423,7 +404,7 @@ def test_a_task_running_when_qbot_shuts_down_resumes_and_isnt_charged_a_stop(
 
     with local_client(settings, agent_runner=lambda _: agent) as client:
         sign_in(client, authenticator)
-        view = _ended(client, task["id"])
+        view = ended(client, task["id"])
 
     # The agent stopped under it once since, which it may: qbot's own restart wasn't the first.
     assert (view["status"], view["answer"]) == ("done", "Fly Tuesday.")
@@ -447,7 +428,7 @@ def test_while_qbot_starts_with_tasks_left_the_agent_is_restarting_and_new_ones_
         assert (new["status"], new["notice"]) == ("queued", WAITING)
 
         agent.ready.set()
-        first, second = _ended(client, left["id"]), _ended(client, new["id"])
+        first, second = ended(client, left["id"]), ended(client, new["id"])
 
     assert (first["answer"], second["answer"]) == ("First answer.", "Second answer.")
 
@@ -466,11 +447,11 @@ def test_a_task_left_working_when_qbot_stopped_resumes_when_it_starts(
     settings: Settings, authenticator: SoftAuthenticator
 ) -> None:
     with _qbot(settings, authenticator, Script("Before.")) as (client, _):
-        task = _ended(client, _ask(client)["id"])
+        task = ended(client, _ask(client)["id"])
         _leave_working(client, task["id"], stops=0)
 
     with _qbot(settings, authenticator, Script("After."), register=False) as (client, agent):
-        view = _until(client, task["id"], lambda view: view["status"] == "done")
+        view = task_at(client, task["id"], "done")
 
     assert view["answer"] == "After."
     [request] = agent.requests
@@ -481,7 +462,7 @@ def test_a_task_that_already_resumed_and_is_left_working_fails_when_qbot_starts(
     settings: Settings, authenticator: SoftAuthenticator
 ) -> None:
     with _qbot(settings, authenticator, Script("Before.")) as (client, _):
-        task = _ended(client, _ask(client)["id"])
+        task = ended(client, _ask(client)["id"])
         _leave_working(client, task["id"], stops=1)
 
     with _qbot(settings, authenticator, Script(), register=False) as (client, agent):

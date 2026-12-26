@@ -2,7 +2,6 @@
 the database file, what the Owner got out of it stays, and what it cost still counts."""
 
 import json
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from qbot.tasks.runner import InProcessAgentRunner
 from support.agents import TalkingModels
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
+from support.waiting import task_at
 
 
 @pytest.fixture
@@ -53,18 +53,8 @@ def ask(client: TestClient, text: str, conversation: str | None = None) -> dict[
     return response.json()
 
 
-def until(client: TestClient, task_id: str, *statuses: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] in statuses:
-            return view
-        time.sleep(0.02)
-    raise AssertionError(f"The Task was never {statuses}.")
-
-
 def answered(client: TestClient, text: str, conversation: str | None = None) -> dict[str, Any]:
-    return until(client, ask(client, text, conversation)["id"], "done")
+    return task_at(client, ask(client, text, conversation)["id"], "done")
 
 
 def in_the_files(path: Path, word: str) -> bool:
@@ -117,7 +107,7 @@ def test_a_conversation_at_work_isnt_deleted_until_its_done(
     assert (refused.status_code, refused.json()["detail"]) == (409, BUSY)
 
     gate.set()
-    until(chat, task["id"], "done")
+    task_at(chat, task["id"], "done")
     assert chat.delete(path).status_code == 204
 
 

@@ -1,11 +1,9 @@
 """qbot's `add_todo` tool: it adds to the Owner's list directly, capped (200 characters, 10 per
 Task, 200 open) and deduped over 7 days, and says so in a line under the answer."""
 
-import time
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
@@ -22,6 +20,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
+from support.waiting import settled
 
 
 @pytest.fixture(autouse=True)
@@ -227,20 +226,10 @@ def test_a_task_adds_a_to_do_that_names_its_task(
 
     with local_client(settings, agent_runner=runner) as client:
         register_owner(client, authenticator)
-        task = _ended(client, client.post("/api/tasks", json={"text": "Remind me"}).json()["id"])
+        task = settled(client, client.post("/api/tasks", json={"text": "Remind me"}).json()["id"])
         [todo] = client.get("/api/todos").json()["open"]
 
     assert task["lines"] == ["Added 1 to-do (due 2027-01-15)."]
     assert [step["text"] for step in task["steps"]] == ["Adding a to-do"]
     assert todo["text"] == "Renew the passport"
     assert (todo["source"], todo["taskId"], todo["taskText"]) == ("qbot", task["id"], "Remind me")
-
-
-def _ended(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task didn't end.")

@@ -3,7 +3,6 @@ best matches, with images as image content and audio and video by name and capti
 reading a Note is marked a private read (ADR-0004, closed on by #14)."""
 
 import base64
-import time
 from typing import Any
 
 import pytest
@@ -20,6 +19,7 @@ from support.fakes import MemorySecretStore
 from support.gateway import agent_client, make_gateway, open_task
 from support.media import JPEG, MP4, OGG, PNG
 from support.recall_model import recall_or
+from support.waiting import settled
 
 
 @pytest.fixture
@@ -169,10 +169,7 @@ def test_a_task_recalls_a_note_with_its_image(
         )
 
         task = owner.post("/api/tasks", json={"text": "recall notes: cabin"}).json()
-        deadline = time.monotonic() + 10
-        while (view := owner.get(f"/api/tasks/{task['id']}").json())["status"] == "working":
-            assert time.monotonic() < deadline
-            time.sleep(0.02)
+        view = settled(owner, task["id"])
 
     assert view["status"] == "done", view["failure"]
     assert view["answer"].startswith("From your Notes (1 image seen):")

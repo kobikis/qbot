@@ -2,7 +2,6 @@
 in-process on the scripted fake model, through the gateway."""
 
 import json
-import time
 from typing import Any
 
 import pytest
@@ -18,6 +17,7 @@ from qbot.tasks.service import STOPPED_TWICE, WAITING
 from support.agents import LinesRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
+from support.waiting import settled, task_at
 
 
 def _ask(client: TestClient, text: str = "What should I pack for Lisbon?") -> dict[str, Any]:
@@ -36,19 +36,6 @@ def _follow(client: TestClient, task_id: str) -> list[dict[str, Any]]:
             if line.startswith("data: "):
                 views.append(json.loads(line.removeprefix("data: ")))
     return views
-
-
-def _ended(
-    client: TestClient, task_id: str, *, settled: tuple[str, ...] = ("queued", "done", "failed")
-) -> dict[str, Any]:
-    """The Task once its status is one of `settled` (by default: no longer working)."""
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] in settled:
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task didn't end.")
 
 
 @pytest.fixture
@@ -84,9 +71,9 @@ def test_a_question_shows_the_plan_and_steps_live_then_the_answer(owner: TestCli
 
 def test_the_latest_tasks_are_listed_oldest_first(owner: TestClient) -> None:
     first = _ask(owner, "one")
-    _ended(owner, first["id"])
+    settled(owner, first["id"])
     second = _ask(owner, "two")
-    _ended(owner, second["id"])
+    settled(owner, second["id"])
 
     assert [task["text"] for task in owner.get("/api/tasks").json()] == ["one", "two"]
 
@@ -143,7 +130,7 @@ def test_what_the_agent_reports_is_checked_and_capped(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, _ = lines_owner
-    view = _ended(client, _ask(client)["id"])
+    view = settled(client, _ask(client)["id"])
 
     assert [step["text"] for step in view["steps"]] == ["Using a tool", "Using its scratch space"]
     [item] = view["plan"]
@@ -160,7 +147,7 @@ def test_an_agent_that_stops_without_an_answer_is_run_once_more_then_fails(
 ) -> None:
     client, runner = lines_owner
     # It waits in the queue between its two runs.
-    view = _ended(client, _ask(client)["id"], settled=("done", "failed"))
+    view = settled(client, _ask(client)["id"])
 
     assert view["status"] == "failed"
     assert view["failure"] == STOPPED_TWICE
@@ -177,7 +164,7 @@ def test_an_agent_failure_is_shown_in_one_line(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, _ = lines_owner
-    view = _ended(client, _ask(client)["id"])
+    view = settled(client, _ask(client)["id"])
 
     assert view["failure"] == "qbot's agent failed: boom"
 
@@ -191,7 +178,7 @@ def test_when_the_agent_cant_start_the_task_waits_and_qbot_says_why(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, _ = lines_owner
-    view = _ended(client, _ask(client)["id"])
+    view = task_at(client, _ask(client)["id"], "queued")
 
     assert (view["status"], view["notice"], view["failure"]) == ("queued", WAITING, None)
     status = client.get("/api/agent").json()
@@ -205,8 +192,8 @@ def test_each_task_gets_its_own_gateway_key_which_ends_with_it(
     lines_owner: tuple[TestClient, LinesRunner],
 ) -> None:
     client, runner = lines_owner
-    _ended(client, _ask(client)["id"])
-    _ended(client, _ask(client)["id"])
+    settled(client, _ask(client)["id"])
+    settled(client, _ask(client)["id"])
 
     first, second = runner.requests
     assert isinstance(first, TaskRequest)

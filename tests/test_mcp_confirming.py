@@ -3,7 +3,6 @@ before mail goes out: the Owner sees its question and only their tap answers it.
 `create_app()` with a scripted model and the fake server's `confirms` (`support.fake_mcp`)."""
 
 import json
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -26,6 +25,7 @@ from support.clients import local_client, register_owner
 from support.confirming_model import ConfirmingChatModel
 from support.fake_mcp import FakeMcp, gmail_tools, tool
 from support.proposing_model import searching
+from support.waiting import settled
 
 TOKEN = "fake-header-token"  # noqa: S105 - the fake MCP server's
 ASKS = "Send **this** email to dana@x.com?"
@@ -58,13 +58,7 @@ class App:
         return self.settled(response.json()["id"])
 
     def settled(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] != "working":
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task kept working.")
+        return settled(self.client, task_id)
 
     def waiting(self) -> dict[str, Any]:
         listed = self.client.get("/api/inbox").json()["proposals"]

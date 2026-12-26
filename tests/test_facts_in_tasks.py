@@ -3,7 +3,6 @@ middleware adds them on every run, fresh from the gateway, rather than deepagent
 MemoryMiddleware (ADR-0003), which keeps what it loaded in the thread's state and goes stale on a
 checkpointed Conversation (deepagents #6122)."""
 
-import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, override
 
@@ -28,6 +27,7 @@ from support.clients import FakeClock, local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, agent_client, make_gateway, open_task
 from support.proposing_model import send_call
+from support.waiting import settled
 
 pytestmark = pytest.mark.anyio
 
@@ -80,16 +80,6 @@ def remembering(
     return lambda _: Remembering(prompts=prompts, calls=list(calls))
 
 
-def _settled(client: TestClient, task_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] != "working":
-            return view
-        time.sleep(0.02)
-    raise AssertionError("The Task kept working.")
-
-
 @pytest.fixture
 def prompts() -> list[str]:
     return []
@@ -123,7 +113,7 @@ def owner_with(
 def _ask(client: TestClient, text: str = "Where is the cabin?") -> dict[str, Any]:
     response = client.post("/api/tasks", json={"text": text})
     assert response.status_code == 201, response.text
-    return _settled(client, response.json()["id"])
+    return settled(client, response.json()["id"])
 
 
 def test_every_task_gets_the_facts_last_in_its_system_prompt_in_the_owners_order(
@@ -164,7 +154,7 @@ def test_a_fact_edited_while_a_task_waits_shows_when_it_carries_on(
     [proposal] = client.get("/api/inbox").json()["proposals"]
     client.post(f"/api/inbox/{proposal['id']}/approve")
 
-    assert _settled(client, task["id"])["answer"] == "Noted."
+    assert settled(client, task["id"])["answer"] == "Noted."
     assert prompts[0].endswith("\n1. My manager is Dana")
     assert prompts[-1].endswith("\n1. My manager is Dana Levi")
 

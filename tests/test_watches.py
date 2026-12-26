@@ -6,7 +6,6 @@ The clock is fake: each test moves it and ticks the timer itself. A watch is che
 after it is approved or resumed, then every 30 minutes.
 """
 
-import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -31,6 +30,7 @@ from support.fake_github import FakeGitHub
 from support.fake_mcp import FakeMcp, tool
 from support.fakes import MemorySecretStore
 from support.schedule_agent import RecordingModel
+from support.waiting import ended, task_at
 
 TZ = "Asia/Jerusalem"
 MINUTES_30 = timedelta(minutes=30)
@@ -192,23 +192,7 @@ class Qbot:
         return [t for t in self.tasks() if not t["plain"]]
 
     def ended(self, task_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            view = self.client.get(f"/api/tasks/{task_id}").json()
-            if view["status"] in ("done", "failed"):
-                return view
-            time.sleep(0.02)
-        raise AssertionError("The Task didn't end.")
-
-    def queued(self, task_id: str) -> bool:
-        """Whether the Task comes to wait in the queue: it's "working" until its launch has found
-        the agent down, on the app's own loop."""
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if self.client.get(f"/api/tasks/{task_id}").json()["status"] == "queued":
-                return True
-            time.sleep(0.02)
-        return False
+        return ended(self.client, task_id)
 
 
 def _connect(client: TestClient, name: str, url: str, tool_name: str) -> None:
@@ -697,7 +681,7 @@ class TestWhileTheAgentIsDown:
 
         assert qbot.notices() == ["Watch 'GitHub mention': Ping from octo-org/widgets"]
         [task] = qbot.asked()
-        assert qbot.queued(task["id"])
+        task_at(qbot.client, task["id"], "queued")
         assert qbot.watch(ask)["lastFired"]["taskId"] == task["id"]
 
         qbot.tick(MINUTES_30)

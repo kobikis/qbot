@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from qbot.agent.protocol import ModelChoice, TaskRequest
 from qbot.container.code_hash import CODE_LABEL, agent_code_hash, image_files
@@ -39,6 +38,7 @@ from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
 from support.fakes import MemorySecretStore
 from support.gateway import make_gateway
+from support.waiting import task_at
 
 REPO = Path(__file__).resolve().parents[1]
 PLANTED = "sk-ant-planted-secret-4242"
@@ -118,20 +118,6 @@ class Containers:
         )
 
 
-def _ended(
-    client: TestClient, task_id: str, settled: tuple[str, ...] = ("queued", "done", "failed")
-) -> dict[str, object]:
-    """The Task once its status is one of `settled`."""
-    for _ in range(500):
-        view = client.get(f"/api/tasks/{task_id}").json()
-        if view["status"] in settled:
-            return view
-        import time
-
-        time.sleep(0.01)
-    raise AssertionError(f"The Task didn't get to {settled}.")
-
-
 def _task(
     settings: Settings,
     authenticator: SoftAuthenticator,
@@ -155,7 +141,7 @@ def _task_and_agent(
     ) as client:
         register_owner(client, authenticator)
         asked = client.post("/api/tasks", json={"text": "What's on today?"}).json()
-        return _ended(client, asked["id"], settled), client.get("/api/agent").json()
+        return task_at(client, asked["id"], *settled), client.get("/api/agent").json()
 
 
 def test_the_agent_process_has_no_secret_in_its_env_arguments_or_files(
