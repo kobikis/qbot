@@ -11,4 +11,4 @@ Slack and Telegram each worked out what to send (answers, Proposals, Skill offer
 - *Never send twice:* rejected. A message that timed out may have arrived, so sending again can show it twice. A rare duplicate costs the Owner less than an answer or a Proposal that never comes. Deciding a Proposal twice does nothing the second time.
 - *Give up after a while:* rejected. A Mac that was offline overnight would lose the morning digest.
 
-**Consequences.** Telegram's earlier rows were copied (migration `0029`); a run that had already ended by then and that Telegram never sent counts as sent, so the upgrade sends no old ones. `telegram_tasks` and `telegram_posts` stay, unused, until qbot#154 drops them.
+**Consequences.** Telegram's earlier rows were copied (migration `0029`); a run that had already ended by then and that Telegram never sent counts as sent, so the upgrade sends no old ones. The old tables, `telegram_tasks` and `telegram_posts`, are gone (migration `0031`, qbot#154).

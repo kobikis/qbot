@@ -306,9 +306,11 @@ def before(tmp_path: Path) -> tuple[Database, Path]:
 
 
 def _upgrade(database: Database, folder: Path) -> None:
-    source = files("qbot").joinpath("migrations", THE_MOVE)
-    (folder / THE_MOVE).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-    assert database.migrate() == [THE_MOVE]
+    """Every migration since, as an install that skipped some versions runs them."""
+    for source in files("qbot").joinpath("migrations").iterdir():
+        if source.name.endswith(".sql") and source.name >= THE_MOVE:
+            (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    assert database.migrate()[0] == THE_MOVE
 
 
 def _insert(db: sqlite3.Connection, table: str, **values: Any) -> None:
@@ -397,4 +399,10 @@ def test_the_upgrade_carries_over_what_telegram_sent(before: tuple[Database, Pat
             "p-done": ("10", "approved"),
             "p-lost": ("", "waiting"),
         }
-        assert db.execute("SELECT count(*) FROM telegram_tasks").fetchone()[0] == 2
+        # Their old tables are gone (qbot#154); a reply to a message still finds its Task.
+        left = db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'telegram%'").fetchall()
+        assert {row["name"] for row in left} == {
+            "telegram_chats",
+            "telegram_messages",
+            "telegram_status",
+        }
