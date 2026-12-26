@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from qbot.notes.files import MAX_BYTES, plain_name
 from qbot.slack.api import SlackApi, SlackApiError
+from qbot.surfaces.intake import CantRead
 from qbot.tasks.files import MAX_FILES, TOO_LARGE, TOO_MANY
 
 NO_SCOPE_HERE = (
@@ -28,7 +29,7 @@ _TYPE = re.compile(r"[a-z]+/[A-Za-z0-9.+-]{1,100}")
 _WORD = re.compile(r"[a-z0-9_]{1,60}")
 
 
-class FileRefused(Exception):
+class FileRefused(CantRead):
     """Why a message's files can't be read, in the Owner's words. `code` is Slack's error, if it
     was Slack that refused."""
 
@@ -110,20 +111,14 @@ async def described(api: SlackApi, sent: list[dict[str, Any]]) -> list[SlackFile
     return files
 
 
-async def download(api: SlackApi, files: list[SlackFile]) -> list[tuple[SlackFile, bytes]]:
-    """The files' bytes, at most 25 MB together. Raises `FileRefused` if any can't be read."""
-    read: list[tuple[SlackFile, bytes]] = []
-    left = MAX_BYTES
-    for file in files:
-        try:
-            data = await api.download(file.url or "", left)
-        except SlackApiError as error:
-            if error.code == "too_large":
-                raise FileRefused(TOO_LARGE) from None
-            raise _unread(file, await _why(api, file, error.code)) from None
-        left -= len(data)
-        read.append((file, data))
-    return read
+async def download(api: SlackApi, file: SlackFile, left: int) -> bytes:
+    """The file's bytes, at most `left`. Raises `FileRefused` if it can't be read."""
+    try:
+        return await api.download(file.url or "", left)
+    except SlackApiError as error:
+        if error.code == "too_large":
+            raise FileRefused(TOO_LARGE) from None
+        raise _unread(file, await _why(api, file, error.code)) from None
 
 
 async def _why(api: SlackApi, file: SlackFile, code: str) -> str:

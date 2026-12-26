@@ -8,21 +8,39 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 
-from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
-from qbot.inbox.store import DecisionRefused
+from qbot.lists.web_reply import page_of
 from qbot.model.catalog import claude_model_problem
-from qbot.questions.answers import answer_message
-from qbot.tasks.files import SentFile, message_files
+from qbot.surfaces.intake import (
+    AnswerRefused,
+    CommandAnswered,
+    CommandRefused,
+    ConversationGone,
+    FileOnMessage,
+    FilesNotTaken,
+    Happened,
+    InConversation,
+    Intake,
+    ListAnswered,
+    OwnerMessage,
+    QuestionAnswered,
+    SkillAsked,
+    TaskStarted,
+    TodosListed,
+)
+from qbot.tasks.files import FileBytes, SentFile, decoded
 from qbot.tasks.service import TaskService, TaskView, UnknownConversation
+from qbot.todos.chat_commands import PAGE as TODOS
+from qbot.todos.chat_commands import list_words
 
 router = APIRouter(prefix="/tasks")
 
 MAX_QUESTION = 20_000
 EMPTY = "Ask qbot something first."
 NO_SUCH_TASK = "There's no such Task."
+# `save as skill` typed here: the web saves an answer with the button under it.
+SAVE_AS_SKILL = "To save an answer as a Skill, press Save as skill under it."
 
 
 def get_tasks(request: Request) -> TaskService:
@@ -53,6 +71,31 @@ class CommandReply(BaseModel):
     open: str | None
 
 
+class _FromWeb:
+    """A message from the Chat page (`qbot.surfaces.intake.Sent`), whose files came with it. Its
+    Record button puts words in the box, so no file is a recording."""
+
+    def __init__(self, files: list[FileBytes], conversation: str | None) -> None:
+        self._files = files
+        self._conversation = conversation
+
+    async def files(self) -> list[FileOnMessage]:
+        def on_message(file: FileBytes) -> FileOnMessage:
+            async def read(_: int) -> bytes:
+                return file.data
+
+            return FileOnMessage(file.name, file.mime_type, read)
+
+        return [on_message(file) for file in self._files]
+
+    async def listening(self) -> None: ...
+
+    async def heard(self, words: str) -> None: ...
+
+    async def conversation(self) -> InConversation:
+        return InConversation(self._conversation)
+
+
 @router.post("", status_code=201)
 async def ask(
     body: Ask, tasks: TasksDep, request: Request, response: Response
@@ -66,43 +109,61 @@ async def ask(
     picked = None if body.model in (None, "auto") else body.model
     if picked is not None and (refused := claude_model_problem(picked)) is not None:
         raise HTTPException(status_code=400, detail=refused)
-    files = message_files(body.files)
+    files = decoded(body.files)
     state = request.app.state
-    try:
-        # In a worker thread: a chat command's writes may wait for SQLite's lock (`qbot.db`).
-        command = await run_in_threadpool(run_chat_command, state.database, state.clock, text)
-    except ChatCommandRefused as refused:
-        raise HTTPException(status_code=400, detail=str(refused)) from None
-    if command is not None:
-        response.status_code = 200
-        return CommandReply(reply=command.text, open=command.open)
-    if not files:
-        try:
-            answered = await answer_message(
-                state.database, tasks, state.clock, body.conversation, text
-            )
-        except DecisionRefused as refused:
-            raise HTTPException(status_code=400, detail=str(refused)) from None
-        view = None if answered is None else tasks.get(answered.task_id)
-        if view is not None:
-            response.status_code = 200
-            return view
 
     def remember(db: sqlite3.Connection, task_id: str) -> None:
         conversation_id = conversations.of_task(db, task_id)
         if conversation_id is not None:
             conversations.remember_model_choice(db, conversation_id, picked)
 
-    try:
-        return await tasks.start(
-            text,
-            conversation_id=body.conversation,
-            files=files,
+    intake = Intake(
+        database=state.database,
+        tasks=tasks,
+        clock=state.clock,
+        hearing=state.hearing,
+        data_dir=state.settings.data_dir,
+    )
+    happened = await intake.take(
+        OwnerMessage(
+            text=text,
+            surface="web",
+            sent=_FromWeb(files, body.conversation),
+            has_files=bool(files),
+            start_new_if_gone=False,
             model=picked,
             then=None if body.model is None else remember,
         )
-    except UnknownConversation as unknown:
-        raise HTTPException(status_code=404, detail=str(unknown)) from None
+    )
+    if isinstance(happened, TaskStarted):
+        return happened.task
+    response.status_code = 200
+    if isinstance(happened, QuestionAnswered):
+        return existing_task(happened.task_id, tasks)
+    return _reply(happened)
+
+
+def _reply(happened: Happened) -> CommandReply:
+    """What the app answers itself, or the refusal, in words."""
+    match happened:
+        case CommandAnswered(words, page):
+            return CommandReply(reply=words, open=page)
+        case TodosListed(open_):
+            return CommandReply(reply=list_words(open_), open=TODOS)
+        case ListAnswered(_, reply) if not reply.refused:
+            return CommandReply(reply=reply.text, open=page_of(reply))
+        case SkillAsked():
+            return CommandReply(reply=SAVE_AS_SKILL, open=None)
+        case ListAnswered(_, reply):
+            raise HTTPException(status_code=400, detail=reply.text)
+        case CommandRefused(words) | AnswerRefused(words):
+            raise HTTPException(status_code=400, detail=words)
+        case FilesNotTaken(words, _, status):
+            raise HTTPException(status_code=status, detail=words)
+        case ConversationGone(words):
+            raise HTTPException(status_code=404, detail=words)
+        case _:
+            raise AssertionError(f"The web chat has no words for {happened!r}")
 
 
 @router.get("")

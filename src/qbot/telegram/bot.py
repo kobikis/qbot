@@ -13,7 +13,6 @@ across a restart (which of its messages is about which Task, which Tasks still n
 what it posted with buttons) is in the database (`qbot.telegram.store`)."""
 
 import asyncio
-import base64
 import logging
 import re
 import sqlite3
@@ -22,15 +21,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Concatenate
 
-from fastapi import HTTPException
-
 from qbot.charts import picture
 from qbot.charts.store import Chart
-from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
-from qbot.hearing.hearing import CantHear, Ears
+from qbot.hearing.hearing import Ears
 from qbot.inbox import store as inbox
 from qbot.lists import chat as list_chat
 from qbot.lists import store as lists
@@ -40,24 +36,36 @@ from qbot.lists.items import (
     ShowList,
     Toggle,
     list_lines,
-    parse_list_command,
 )
-from qbot.questions.answers import answer_message
 from qbot.skills import proposals as skills
-from qbot.skills.drafts import parse_save_as_skill
-from qbot.surfaces import actions, videos
+from qbot.skills.drafts import SaveAsSkill
+from qbot.surfaces import videos
+from qbot.surfaces.intake import (
+    AnswerRefused,
+    CantRead,
+    CommandAnswered,
+    CommandRefused,
+    ConversationGone,
+    FileOnMessage,
+    FilesNotTaken,
+    InConversation,
+    Intake,
+    ListAnswered,
+    NoSuchCommand,
+    NoteSaved,
+    NotHeard,
+    OwnerMessage,
+    QuestionAnswered,
+    SkillAsked,
+    TaskStarted,
+    TodosListed,
+)
 from qbot.surfaces.words import (
-    FILES_ONLY,
     LISTENING,
     STATUS_EDIT_EVERY,
-    audio_only,
-    heard_words,
-    parse_chat_note,
-    spoken_message,
     status_line,
 )
-from qbot.tasks.files import SentFile, message_files
-from qbot.tasks.service import QUEUED, TaskService, TaskView, UnknownConversation
+from qbot.tasks.service import QUEUED, TaskService, TaskView
 from qbot.telegram import store, words
 from qbot.telegram.api import (
     DOWNLOAD_MAX_BYTES,
@@ -67,7 +75,6 @@ from qbot.telegram.api import (
     without_tokens,
 )
 from qbot.todos import store as todos
-from qbot.todos.words import is_todo_list
 
 log = logging.getLogger("qbot.telegram")
 
@@ -145,6 +152,40 @@ def sent_file(message: dict[str, Any]) -> SentFileRef | None:
     return None
 
 
+class _FromTelegram:
+    """One of the Owner's messages (`qbot.surfaces.intake.Sent`)."""
+
+    def __init__(
+        self, bot: TelegramBot, chat_id: int, files: list[SentFileRef], reply_to: int | None
+    ) -> None:
+        self._bot = bot
+        self._chat_id = chat_id
+        self._files = files
+        self._reply_to = reply_to
+        self._listening: int | None = None
+
+    async def files(self) -> list[FileOnMessage]:
+        def on_message(file: SentFileRef) -> FileOnMessage:
+            async def read(_: int) -> bytes:
+                return await self._bot.download(file)
+
+            return FileOnMessage(file.name, file.mime_type, read, recorded=file.recorded)
+
+        return [on_message(file) for file in self._files]
+
+    async def listening(self) -> None:
+        self._listening = await self._bot.send(self._chat_id, LISTENING, '"listening"')
+
+    async def heard(self, words: str) -> None:
+        if self._listening is None:
+            await self._bot.send(self._chat_id, words, "what qbot heard")
+        else:
+            await self._bot.edit(self._chat_id, self._listening, words)
+
+    async def conversation(self) -> InConversation:
+        return await self._bot.conversation(self._chat_id, self._reply_to)
+
+
 class TelegramBot:
     def __init__(
         self,
@@ -165,12 +206,13 @@ class TelegramBot:
         self._database = database
         self._clock = clock
         self._tasks = tasks
-        self._data_dir = data_dir
         self._owner = owner
         self._pair = pair
         # Where the web UI is (`Settings.origin`), for a link to a page of it.
         self._origin = origin
-        self._hearing = hearing
+        self._intake = Intake(
+            database=database, tasks=tasks, clock=clock, hearing=hearing, data_dir=data_dir
+        )
         self._album_wait = album_wait
         self._retry_delay = retry_delay
         self._stopped = False
@@ -361,82 +403,84 @@ class TelegramBot:
         if text.strip().lower() in ("start", "help"):
             await self.send(chat_id, words.HELP, "the help reply")
             return
-        note = parse_chat_note(text, "Telegram", self._clock())
-        if note is not None:
-            await self._save_note(chat_id, note, files)
-            return
-        recorded = any(f.recorded for f in files)
-        cant = None if recorded else audio_only(text, [f.mime_type for f in files])
-        if cant is not None:
-            await self.send(chat_id, cant, "the can't-listen reply")
-            return
-        if await self._commands(chat_id, text, reply_to):
-            return
-        if said.startswith("/"):
-            await self.send(chat_id, words.HELP, "the help reply")
-            return
-        if recorded:
-            heard = await self._listen(chat_id, [f for f in files if f.recorded])
-            if heard is None:
-                return
-            text = spoken_message(text, heard)
-            files = [f for f in files if not f.recorded]
-        await self._ask(chat_id, text or FILES_ONLY, files, reply_to)
-
-    async def _listen(self, chat_id: int, recordings: list[SentFileRef]) -> list[str] | None:
-        """What the Owner's voice messages say (`qbot.hearing`, qbot#96), shown in the chat: they
-        are the question, never a command, since a word heard wrong mustn't change anything by
-        itself. None when one can't be heard, which is said instead."""
-        message_id = await self.send(chat_id, LISTENING, '"listening"')
-
-        async def say(text: str) -> None:
-            if message_id is None:
-                await self.send(chat_id, text, "what qbot heard")
-            else:
-                await self.edit(chat_id, message_id, text)
-
-        heard: list[str] = []
-        for recording in recordings:
-            data = await self._download(recording)
-            if isinstance(data, str):
-                await say(data)
-                return None
-            try:
-                heard.append((await self._hearing.hear(data)).text)
-            except CantHear as why:
-                await say(str(why))
-                return None
-        await say(heard_words("\n\n".join(heard)))
-        return heard
-
-    async def _commands(self, chat_id: int, text: str, reply_to: int | None) -> bool:
-        """Answers the words when they are a chat command, with buttons where it has them."""
-        if parse_save_as_skill(text) is not None:
-            await self._save_as_skill(chat_id, text, reply_to)
-            return True
         now = self._clock()
-        if is_todo_list(text):
-            listing = await self._db(lambda db: todos.listing(db, now).open)
-            shown, keyboard = words.todos(listing)
-            await self.send(chat_id, shown, "the list of to-dos", keyboard)
-            return True
-        listed = await self._db(lambda db: list_chat.reply(db, now, text))
-        if listed is not None:
-            await self._list_reply(chat_id, text, listed)
-            return True
-        try:
-            command = await asyncio.to_thread(
-                run_chat_command, self._database, self._clock, text, "telegram", place(chat_id)
-            )
-        except ChatCommandRefused as refused:
-            await self.send(chat_id, str(refused), "why a command couldn't be done")
-            return True
-        if command is None:
-            return False
-        await self.send(chat_id, command.text, "a command's reply")
-        return True
 
-    async def _list_reply(self, chat_id: int, text: str, reply: list_chat.ListReply) -> None:
+        def followed(db: sqlite3.Connection, task_id: str) -> None:
+            store.add_task(db, task_id, chat_id, "asked", now)
+
+        happened = await self._intake.take(
+            OwnerMessage(
+                text=text,
+                surface="telegram",
+                sent=_FromTelegram(self, chat_id, files, reply_to),
+                has_files=bool(files),
+                start_new_if_gone=True,
+                thread=place(chat_id),
+                only_a_command=said.startswith("/"),
+                then=followed,
+            )
+        )
+        match happened:
+            case NoteSaved(reply):
+                await self.send(chat_id, reply, "how a note was saved")
+            case SkillAsked(asked):
+                await self._save_as_skill(chat_id, asked, reply_to)
+            case TodosListed(open_):
+                shown, keyboard = words.todos(open_)
+                await self.send(chat_id, shown, "the list of to-dos", keyboard)
+            case ListAnswered(command, reply):
+                asked_to_show = isinstance(command, ShowList)
+                await self._list_reply(chat_id, reply, asked_to_show=asked_to_show)
+            case CommandAnswered(reply):
+                await self.send(chat_id, reply, "a command's reply")
+            case CommandRefused(why):
+                await self.send(chat_id, why, "why a command couldn't be done")
+            case NoSuchCommand():
+                await self.send(chat_id, words.HELP, "the help reply")
+            case FilesNotTaken(why, kind):
+                why = words.couldnt_ask(why) if kind == "unfit" else why
+                await self.send(chat_id, why, "why files couldn't go")
+            case AnswerRefused(why):
+                await self.send(chat_id, why, "why an answer couldn't be taken")
+            case QuestionAnswered(task_id):
+                self._spawn(self.sweep())  # The question's message says how it was answered.
+                self.follow(task_id)
+            case TaskStarted(task):
+                await self._status_message(chat_id, task)
+            case NotHeard():
+                pass  # Said where "Listening…" was.
+            case ConversationGone(why):  # Never here: a new one is started.
+                await self.send(chat_id, why, "that a conversation is gone")
+
+    async def conversation(self, chat_id: int, reply_to: int | None) -> InConversation:
+        """The Conversation a message is in: that of the bot's message it replies to; else, unless
+        `/new` came before it, the last one asked here within 30 minutes; else a new one. And the
+        Question it replies to, if it replies to one."""
+        now = self._clock()
+
+        def find(db: sqlite3.Connection) -> InConversation:
+            replied = None if reply_to is None else store.task_of_message(db, chat_id, reply_to)
+            fresh = store.fresh(db, chat_id)
+            store.set_fresh(db, chat_id, False)
+            if replied is not None:
+                conversation = conversations.of_task(db, replied)
+            else:
+                conversation = None if fresh else store.continued(db, chat_id, now)
+            question = next(
+                (
+                    ref
+                    for ref, (chat, message, _) in store.posted(db, "proposal").items()
+                    if (chat, message) == (chat_id, reply_to)
+                ),
+                None,
+            )
+            return InConversation(conversation, question)
+
+        return await self._db(find)
+
+    async def _list_reply(
+        self, chat_id: int, reply: list_chat.ListReply, *, asked_to_show: bool
+    ) -> None:
         if reply.confirm_delete is not None:
             keyboard = words.delete_buttons(reply.confirm_delete.list_id, list_chat.DELETE_BUTTONS)
             await self.send(chat_id, reply.text, "a list's delete question", keyboard)
@@ -444,7 +488,7 @@ class TelegramBot:
         shown = reply.shown
         whole = (
             shown is not None
-            and isinstance(parse_list_command(text), ShowList)
+            and asked_to_show
             and reply.text == "\n".join(list_lines(shown.title, shown.items or ()))
         )
         if whole and shown is not None:
@@ -453,129 +497,33 @@ class TelegramBot:
             return
         await self.send(chat_id, reply.text, "a reply about a list")
 
-    async def _save_note(
-        self, chat_id: int, note: tuple[str, str], files: list[SentFileRef]
-    ) -> None:
-        """`note …` saves a Note with the message's files, and starts no Task. A file that
-        can't be read stops the whole message."""
-        read: list[tuple[str, str, bytes]] = []
-        for file in files:
-            got = await self._download(file)
-            if isinstance(got, str):
-                await self.send(chat_id, got, "why a file couldn't be read")
-                return
-            read.append((file.name, file.mime_type, got))
-        reply = await actions.save_note(self._database, self._data_dir, self._clock, note, read)
-        await self.send(chat_id, reply, "how a note was saved")
-
-    async def _download(self, file: SentFileRef) -> bytes | str:
-        """A file's bytes, or what to tell the Owner instead."""
+    async def download(self, file: SentFileRef) -> bytes:
+        """A file's bytes. Raises `CantRead` with what to tell the Owner instead."""
         if file.size > DOWNLOAD_MAX_BYTES:
-            return words.FILE_TOO_BIG
+            raise CantRead(words.FILE_TOO_BIG)
         try:
             found = await self._client.get_file(file.file_id)
         except TelegramUnreachable as unreachable:
-            return f"Couldn't read {file.name} from Telegram: {unreachable}"
+            raise CantRead(f"Couldn't read {file.name} from Telegram: {unreachable}") from None
         if not found.get("ok"):
             description = str(found.get("description") or "no reason given")
             if "too big" in description.lower():
-                return words.FILE_TOO_BIG
-            return f"Couldn't read {file.name} from Telegram: {without_tokens(description)}"
+                raise CantRead(words.FILE_TOO_BIG)
+            raise CantRead(
+                f"Couldn't read {file.name} from Telegram: {without_tokens(description)}"
+            )
         result = _dict(found.get("result"))
         if (_int(result.get("file_size")) or 0) > DOWNLOAD_MAX_BYTES:
-            return words.FILE_TOO_BIG
+            raise CantRead(words.FILE_TOO_BIG)
         path = result.get("file_path")
         if not isinstance(path, str):
-            return f"Couldn't read {file.name} from Telegram: it gave no file to download."
+            raise CantRead(f"Couldn't read {file.name} from Telegram: it gave no file to download.")
         try:
             return await self._client.download(path)
         except Exception as error:
-            return f"Couldn't read {file.name} from Telegram: {without_tokens(str(error))}"
-
-    async def _ask(
-        self, chat_id: int, text: str, files: list[SentFileRef], reply_to: int | None
-    ) -> None:
-        """Starts a Task: in the Conversation of the bot's message it replies to; else, unless
-        `/new` came before it, in the last one asked here within 30 minutes; else a new one. When
-        that Conversation's Task waits on a Question, a message with no files answers it."""
-        sent: list[SentFile] = []
-        for file in files:
-            got = await self._download(file)
-            if isinstance(got, str):
-                await self.send(chat_id, got, "why a file couldn't be read")
-                return
-            sent.append(
-                SentFile(
-                    name=file.name, mimeType=file.mime_type, data=base64.b64encode(got).decode()
-                )
-            )
-        try:
-            checked = message_files(sent)
-        except HTTPException as refused:
-            await self.send(
-                chat_id, words.couldnt_ask(str(refused.detail)), "why files couldn't go"
-            )
-            return
-        now = self._clock()
-
-        def conversation(db: sqlite3.Connection) -> str | None:
-            replied = None if reply_to is None else store.task_of_message(db, chat_id, reply_to)
-            fresh = store.fresh(db, chat_id)
-            store.set_fresh(db, chat_id, False)
-            if replied is not None:
-                return conversations.of_task(db, replied)
-            return None if fresh else store.continued(db, chat_id, now)
-
-        conversation_id = await self._db(conversation)
-        if not checked and await self._answer(chat_id, conversation_id, text, reply_to):
-            return
-
-        def followed(db: sqlite3.Connection, task_id: str) -> None:
-            store.add_task(db, task_id, chat_id, "asked", now)
-
-        try:
-            view = await self._tasks.start(
-                text, checked, conversation_id=conversation_id, then=followed
-            )
-        except UnknownConversation:
-            view = await self._tasks.start(text, checked, then=followed)
-        await self._status_message(chat_id, view)
-
-    async def _answer(
-        self, chat_id: int, conversation_id: str | None, text: str, reply_to: int | None
-    ) -> bool:
-        """The message as the answer to the Question its Conversation waits on: the one it
-        replies to, else the oldest. False when none waits."""
-
-        def replied(db: sqlite3.Connection) -> str | None:
-            posted = store.posted(db, "proposal").items()
-            return next(
-                (
-                    ref
-                    for ref, (chat, message, _) in posted
-                    if (chat, message) == (chat_id, reply_to)
-                ),
-                None,
-            )
-
-        question_id = None if reply_to is None else await self._db(replied)
-        try:
-            answered = await answer_message(
-                self._database,
-                self._tasks,
-                self._clock,
-                conversation_id,
-                text,
-                question_id=question_id,
-            )
-        except inbox.DecisionRefused as refused:
-            await self.send(chat_id, str(refused), "why an answer couldn't be taken")
-            return True
-        if answered is None:
-            return False
-        self._spawn(self.sweep())  # The question's message says how it was answered.
-        self.follow(answered.task_id)
-        return True
+            raise CantRead(
+                f"Couldn't read {file.name} from Telegram: {without_tokens(str(error))}"
+            ) from None
 
     async def _status_message(self, chat_id: int, view: TaskView) -> None:
         """The Task's "working on it" message (or "Queued: …"), then followed until it ends."""
@@ -586,12 +534,11 @@ class TelegramBot:
             self._shown[view.id] = (said, view.status, self._clock())
         self.follow(view.id)
 
-    async def _save_as_skill(self, chat_id: int, text: str, reply_to: int | None) -> None:
+    async def _save_as_skill(self, chat_id: int, asked: SaveAsSkill, reply_to: int | None) -> None:
         """`save as skill [name]`: a Task drafts a Skill from the answer replied to, or else the
         latest one here; the draft then waits for the Owner's approval."""
-        parsed = parse_save_as_skill(text)
-        if parsed is not None and parsed.error is not None:
-            await self.send(chat_id, words.save_refused(parsed.error), "why it couldn't be saved")
+        if asked.error is not None:
+            await self.send(chat_id, words.save_refused(asked.error), "why it couldn't be saved")
             return
 
         def source(db: sqlite3.Connection) -> str | None:
@@ -604,7 +551,7 @@ class TelegramBot:
             return
         try:
             draft = await skills.save_as_skill(
-                self._database, self._tasks, task_id=task_id, name=parsed.name if parsed else None
+                self._database, self._tasks, task_id=task_id, name=asked.name
             )
         except skills.SaveRefused as refused:
             await self.send(chat_id, words.save_refused(str(refused)), "why it couldn't be saved")

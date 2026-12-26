@@ -31,7 +31,6 @@ software-factory's slack-surface.ts).
 """
 
 import asyncio
-import base64
 import json
 import logging
 import re
@@ -42,22 +41,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import HTTPException
-
-from qbot.agent.protocol import MessageFile
 from qbot.charts import picture
 from qbot.charts.store import Chart
-from qbot.chat_commands import ChatCommandRefused, run_chat_command
 from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
-from qbot.hearing.hearing import CantHear, Ears
-from qbot.inbox.store import DecisionRefused
-from qbot.lists import chat as list_chat
-from qbot.lists.items import ShowList, parse_list_command
-from qbot.notes.files import type_problem
-from qbot.questions.answers import answer_message
-from qbot.skills.drafts import parse_save_as_skill
+from qbot.hearing.hearing import Ears
+from qbot.lists.items import ShowList
+from qbot.skills.drafts import SaveAsSkill
 from qbot.slack import files as slack_files
 from qbot.slack import render
 from qbot.slack.api import (
@@ -72,23 +63,36 @@ from qbot.slack.files import FileRefused, SlackFile
 from qbot.surfaces import actions, owners, places, videos
 from qbot.surfaces.actions import ActionRefused
 from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing
+from qbot.surfaces.intake import (
+    AnswerRefused,
+    CommandAnswered,
+    CommandRefused,
+    ConversationGone,
+    FileOnMessage,
+    FilesNotTaken,
+    Happened,
+    InConversation,
+    Intake,
+    ListAnswered,
+    NoSuchCommand,
+    NoteSaved,
+    NotHeard,
+    OwnerMessage,
+    QuestionAnswered,
+    SkillAsked,
+    TaskStarted,
+    TodosListed,
+)
 from qbot.surfaces.owners import OneTimeCode
 from qbot.surfaces.words import (
-    FILES_ONLY,
     LISTENING,
     OWNER_ONLY,
     STATUS_EDIT_EVERY,
     WORKING,
-    audio_only,
-    heard_words,
-    parse_chat_note,
-    spoken_message,
     status_line,
     working_on,
 )
-from qbot.tasks.files import SentFile, message_files
-from qbot.tasks.service import TaskService, TaskView, UnknownConversation
-from qbot.todos.words import is_todo_list
+from qbot.tasks.service import TaskService, TaskView
 
 log = logging.getLogger("qbot.slack")
 
@@ -160,6 +164,31 @@ def _thread_key(channel: str, thread_ts: str) -> str:
     return f"{channel}:{thread_ts}"
 
 
+class _FromSlack:
+    """One of the Owner's messages (`qbot.surfaces.intake.Sent`), in the thread `key` names."""
+
+    def __init__(
+        self, surface: SlackSurface, files: list[dict[str, Any]], where: Where, key: str
+    ) -> None:
+        self._surface = surface
+        self._files = files
+        self._where = where
+        self._key = key
+        self._listening: Posted | None = None
+
+    async def files(self) -> list[FileOnMessage]:
+        return await self._surface.files_on(self._files)
+
+    async def listening(self) -> None:
+        self._listening = await self._surface.post(self._where, LISTENING)
+
+    async def heard(self, words: str) -> None:
+        await self._surface.replace_or_post(self._listening, self._where, render.words(words))
+
+    async def conversation(self) -> InConversation:
+        return InConversation(self._surface.conversation_in(self._key))
+
+
 class SlackSurface:
     def __init__(
         self,
@@ -177,9 +206,10 @@ class SlackSurface:
         self._database = database
         # Where the web UI is (`Settings.origin`), for Edit…'s link to a Proposal's page.
         self._origin = origin
-        self._hearing = hearing
+        self._intake = Intake(
+            database=database, tasks=tasks, clock=clock, hearing=hearing, data_dir=data_dir
+        )
         self._mcp = mcp
-        self._data_dir = data_dir
         self._tasks = tasks
         self._clock = clock
         self._slack = with_rich_text(api)
@@ -243,13 +273,7 @@ class SlackSurface:
             await self._post(where, render.words(OWNER_ONLY if owner else render.NO_OWNER))
             return
         in_thread = thread_ts is not None
-        try:
-            await self._from_owner(said, files, where, direct=direct, in_thread=in_thread)
-        except FileRefused as refused:
-            if refused.code == "missing_scope":
-                self.files_problem = slack_files.FILES_NEED_SCOPE
-            log.warning("Slack: files weren't read (%s)", refused.code or "not ones qbot takes")
-            await self._post(where, render.words(str(refused)))
+        await self._from_owner(said, files, where, direct=direct, in_thread=in_thread)
 
     async def _first_time(self, channel: str, ts: str) -> bool:
         """Whether this message is new: Slack may deliver one more than once (its retries, or a
@@ -301,67 +325,86 @@ class SlackSurface:
         direct: bool,
         in_thread: bool,
     ) -> None:
-        """Raises `FileRefused` when the message's files can't be read: then nothing is done."""
         if not text and not files:
             await self._post(where, render.words(render.NO_WORDS))
             return
-        if (note := parse_chat_note(text, "Slack", self._clock())) is not None:
-            read = await self._read(await slack_files.described(self._slack, files))
-            held = [(file.name, file.mime_type, data) for file, data in read]
-            saved = await actions.save_note(self._database, self._data_dir, self._clock, note, held)
-            await self._privately(where, direct, render.words(saved))
-            return
-        if await self._command(text, where, direct=direct, in_thread=in_thread):
-            if files:
-                await self._post(where, render.mrkdwn(render.FILES_UNUSED))
-            return
-        await self._ask(text, files, where, in_thread=in_thread)
-
-    async def _read(self, files: list[SlackFile]) -> list[tuple[SlackFile, bytes]]:
-        read = await slack_files.download(self._slack, files)
-        if read:
-            self.files_problem = None
-        return read
-
-    async def _command(self, text: str, where: Where, *, direct: bool, in_thread: bool) -> bool:
-        """Answers the words when they are a chat command."""
-        if (asked := parse_save_as_skill(text)) is not None:
-            await self._save_as_skill(asked, where, in_thread)
-            return True
-        if is_todo_list(text):
-            open_ = await actions.open_todos(self._database, self._clock)
-            await self._privately(where, direct, render.todos(open_))
-            return True
-        if (command := parse_list_command(text)) is not None:
-            reply = await asyncio.to_thread(self._list_reply, command)
-            if reply.confirm_delete is not None:
-                rendered = render.confirm_delete(reply.text, reply.confirm_delete.list_id)
-            elif reply.shown is not None and isinstance(command, ShowList):
-                rendered = render.a_list(reply.shown)
-            else:
-                rendered = render.words(reply.text)
-            await self._privately(where, direct, rendered)
-            return True
-        try:
-            reply = await asyncio.to_thread(
-                run_chat_command,
-                self._database,
-                self._clock,
-                text,
-                "slack",
-                places.schedule_thread("slack", self._schedule_place(where, direct).place),
+        key = _thread_key(where.channel, where.thread_ts or "")
+        happened = await self._intake.take(
+            OwnerMessage(
+                text=text,
+                surface="slack",
+                sent=_FromSlack(self, files, where, key),
+                has_files=bool(files),
+                start_new_if_gone=True,
+                thread=places.schedule_thread("slack", self._schedule_place(where, direct).place),
+                then=self._recorder(where, key),
             )
-        except ChatCommandRefused as refused:
-            await self._privately(where, direct, render.words(str(refused)))
-            return True
-        if reply is not None:
-            await self._privately(where, direct, render.words(reply.text))
-            return True
-        return False
+        )
+        await self._say_what_happened(happened, where, direct=direct, in_thread=in_thread)
+        if files and isinstance(
+            happened, SkillAsked | TodosListed | ListAnswered | CommandAnswered | CommandRefused
+        ):
+            await self._post(where, render.mrkdwn(render.FILES_UNUSED))
 
-    def _list_reply(self, command: Any) -> list_chat.ListReply:
-        with self._database.connect() as db:
-            return list_chat.answer(db, self._clock(), command)
+    async def _say_what_happened(
+        self, happened: Happened, where: Where, *, direct: bool, in_thread: bool
+    ) -> None:
+        match happened:
+            case NoteSaved(reply) | CommandAnswered(reply) | CommandRefused(reply):
+                await self._privately(where, direct, render.words(reply))
+            case SkillAsked(asked):
+                await self._save_as_skill(asked, where, in_thread)
+            case TodosListed(open_):
+                await self._privately(where, direct, render.todos(open_))
+            case ListAnswered(command, reply):
+                if reply.confirm_delete is not None:
+                    rendered = render.confirm_delete(reply.text, reply.confirm_delete.list_id)
+                elif reply.shown is not None and isinstance(command, ShowList):
+                    rendered = render.a_list(reply.shown)
+                else:
+                    rendered = render.words(reply.text)
+                await self._privately(where, direct, rendered)
+            case FilesNotTaken(why):
+                await self._post(where, render.words(why))
+            case AnswerRefused(why) | ConversationGone(why):
+                await self._post(where, render.words(why))
+            case QuestionAnswered():
+                await self.deliver()  # The question's message says how it was answered.
+            case TaskStarted(task):
+                await self._follow(task, where, in_thread=in_thread)
+            case NotHeard() | NoSuchCommand():
+                pass  # Said where "Listening…" was; never asked for here.
+
+    async def files_on(self, sent: list[dict[str, Any]]) -> list[FileOnMessage]:
+        """The files on the Owner's message, each read only when asked."""
+        owner = self._owner()
+
+        def on_message(file: SlackFile) -> FileOnMessage:
+            async def read(left: int) -> bytes:
+                try:
+                    data = await slack_files.download(self._slack, file, left)
+                except FileRefused as refused:
+                    self._files_refused(refused)
+                    raise
+                self.files_problem = None
+                return data
+
+            recorded = file.recorded_by(owner)
+            return FileOnMessage(file.name, file.mime_type, read, recorded=recorded)
+
+        try:
+            described = await slack_files.described(self._slack, sent)
+        except FileRefused as refused:
+            self._files_refused(refused)
+            raise
+        kinds = ", ".join(f"{file.mime_type} {file.subtype}".strip() for file in described)
+        log.info("Slack: files on a message: %s", kinds)
+        return [on_message(file) for file in described]
+
+    def _files_refused(self, refused: FileRefused) -> None:
+        if refused.code == "missing_scope":
+            self.files_problem = slack_files.FILES_NEED_SCOPE
+        log.warning("Slack: files weren't read (%s)", refused.code or "not ones qbot takes")
 
     @staticmethod
     def _schedule_place(where: Where, direct: bool) -> Where:
@@ -383,66 +426,7 @@ class SlackSurface:
 
     # --- Tasks ---
 
-    async def _ask(
-        self, text: str, files: list[dict[str, Any]], where: Where, *, in_thread: bool
-    ) -> None:
-        """A Task for the Owner's message and its files; `where` is always in a thread (the
-        message's own). With no files, in a thread whose Task waits on a Question, it is the
-        answer instead."""
-        sent: list[MessageFile] = []
-        if files:
-            owner = self._owner()
-            described = await slack_files.described(self._slack, files)
-            clips = [file for file in described if file.recorded_by(owner)]
-            rest = [file for file in described if not file.recorded_by(owner)]
-            sent = await self._message_files(text, rest, alone=not clips)
-            if clips:
-                heard = await self._listen(clips, where)
-                if heard is None:
-                    return
-                text = spoken_message(text, heard)
-            text = text or FILES_ONLY
-        key = _thread_key(where.channel, where.thread_ts or "")
-        with self._database.read() as db:
-            conversation = places.conversation_for(db, "slack", key)
-        if not sent:
-            try:
-                answered = await answer_message(
-                    self._database, self._tasks, self._clock, conversation, text
-                )
-            except DecisionRefused as refused:
-                await self._post(where, render.words(str(refused)))
-                return
-            if answered is not None:
-                await self.deliver()  # The question's message says how it was answered.
-                return
-        record = self._recorder(where, key)
-        try:
-            view = await self._tasks.start(text, sent, conversation_id=conversation, then=record)
-        except UnknownConversation:
-            view = await self._tasks.start(text, sent, then=record)
-        await self._follow(view, where, in_thread=in_thread)
-
-    async def _listen(self, clips: list[SlackFile], where: Where) -> list[str] | None:
-        """What the Owner's recordings say, shown in the thread; None when one can't be heard,
-        which is said there instead."""
-        read = await self._read(clips)
-        posted = await self._post(where, render.words(LISTENING))
-        heard: list[str] = []
-        shown = ""
-        try:
-            for _, data in read:
-                heard.append((await self._hearing.hear(data)).text)
-            shown = heard_words("\n\n".join(heard))
-        except CantHear as why:
-            shown = str(why)
-            return None
-        finally:
-            if shown:
-                await self._replace_or_post(posted, where, render.words(shown))
-        return heard
-
-    async def _replace_or_post(
+    async def replace_or_post(
         self, posted: Posted | None, where: Where, rendered: render.Rendered
     ) -> None:
         if posted is not None:
@@ -456,38 +440,12 @@ class SlackSurface:
                 log.exception("Slack couldn't update what qbot heard")
         await self._post(where, rendered)
 
-    async def _message_files(
-        self, text: str, files: list[SlackFile], *, alone: bool
-    ) -> list[MessageFile]:
-        """The message's files, checked, as its Task's agent gets them. `alone`: no recording
-        came with them."""
-        cant = audio_only(text, [file.mime_type for file in files]) if alone else None
-        if cant is not None:
-            kinds = ", ".join(f"{file.mime_type} {file.subtype}".strip() for file in files)
-            log.warning("Slack: audio with no words: %s", kinds)
-            raise FileRefused(cant)
-        for file in files:
-            # Refused by its type before it is downloaded.
-            if (refusal := type_problem(file.name, file.mime_type, file.size)) is not None:
-                raise FileRefused(refusal)
-        read = await self._read(files)
+    async def post(self, where: Where, words: str) -> Posted | None:
+        return await self._post(where, render.words(words))
 
-        def check() -> list[MessageFile]:
-            return message_files(
-                [
-                    SentFile(
-                        name=file.name,
-                        mimeType=file.mime_type,
-                        data=base64.b64encode(data).decode(),
-                    )
-                    for file, data in read
-                ]
-            )
-
-        try:
-            return await asyncio.to_thread(check)
-        except HTTPException as refused:
-            raise FileRefused(str(refused.detail)) from None
+    def conversation_in(self, key: str) -> str | None:
+        with self._database.read() as db:
+            return places.conversation_for(db, "slack", key)
 
     def _recorder(self, where: Where, key: str | None) -> Callable[[sqlite3.Connection, str], None]:
         """What a Task started here writes with it: where it answers, and (asked in a thread)
@@ -687,7 +645,7 @@ class SlackSurface:
 
     # --- Save as skill ---
 
-    async def _save_as_skill(self, asked: Any, where: Where, in_thread: bool) -> None:
+    async def _save_as_skill(self, asked: SaveAsSkill, where: Where, in_thread: bool) -> None:
         conversation = self._latest_conversation(where, in_thread)
         try:
             draft = await actions.save_as_skill(self._database, self._tasks, conversation, asked)
