@@ -805,18 +805,12 @@ class TaskService:
             unavailable = str(error)
         except asyncio.CancelledError:
             # The app is shutting down: the Task waits for its next start, its stop not counted.
-            self._gateway.close(grant)
-            await self._keep_private_read(conversation_id, grant.read_private)
-            await self._update(task_id, "cost = ?", (_cost(grant),))
-            await self._requeue(task_id, ran=True, stopped=False, lines=list(grant.answer_lines))
+            lines = await self._settle(task_id, conversation_id, grant)
+            await self._requeue(task_id, ran=True, stopped=False, lines=lines)
             raise
         except Exception:
             log.exception("Task %s: the agent's run failed", task_id)
-        self._gateway.close(grant)
-        await self._keep_private_read(conversation_id, grant.read_private)
-        self._calls[task_id] = grant.calls
-        await self._update(task_id, "cost = ?", (_cost(grant),))
-        lines = list(grant.answer_lines)
+        lines = await self._settle(task_id, conversation_id, grant)
         if answer is None and grant.budget_stopped and grant.monthly_limit_usd is not None:
             failure = monthly.limit_stop(
                 grant.monthly_limit_usd, grant.usage.usd, self._clock(), owner_zone()
@@ -844,8 +838,14 @@ class TaskService:
             await self._requeue(task_id, ran=True, stopped=True, lines=lines)
             self._agent_stopped()
 
-    async def _keep_private_read(self, conversation_id: str | None, read_private: bool) -> None:
-        """A Task that read something private marks its Conversation, for the Tasks after it."""
-        if conversation_id is not None and read_private:
+    async def _settle(self, task_id: str, conversation_id: str | None, grant: Grant) -> list[str]:
+        """What every run leaves behind, however it stopped: its key works no more, a Task that
+        read something private has marked its Conversation, for the Tasks after it, and its calls
+        and cost are kept for the Task's next run. Returns the lines under the answer so far."""
+        self._gateway.close(grant)
+        if conversation_id is not None and grant.read_private:
             async with self._database.transaction() as db:
                 conversations.mark_read_private(db, conversation_id)
+        self._calls[task_id] = grant.calls
+        await self._update(task_id, "cost = ?", (_cost(grant),))
+        return list(grant.answer_lines)
