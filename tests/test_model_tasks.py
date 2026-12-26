@@ -644,7 +644,7 @@ def test_a_resumed_task_runs_on_the_model_it_started_on(
 
     with local_client(settings, agent_runner=runner) as client:
         app: Any = client.app
-        app.state.tasks.retry_every = 0.02
+        app.state.tasks.agent.retry_every = 0.02
         register_owner(client, authenticator)
         view = _run(client, "Plan my Lisbon trip")
         later = _run(client, "And now?")

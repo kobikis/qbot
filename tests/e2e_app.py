@@ -291,5 +291,5 @@ def create_e2e_app() -> FastAPI:
     )
     # Ahead of the UI, which answers every other path.
     app.router.routes.insert(0, Mount("/fake-mcp", app=_BrowserWay(fake_mcp)))
-    app.state.tasks.retry_every = RETRY_EVERY
+    app.state.tasks.agent.retry_every = RETRY_EVERY
     return app

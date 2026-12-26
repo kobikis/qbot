@@ -491,7 +491,7 @@ def dying(
 
     with local_client(settings, agent_runner=runner, gateway_tools=_tools()) as client:
         register_owner(client, authenticator)
-        _app(client).state.tasks.retry_every = 0.05
+        _app(client).state.tasks.agent.retry_every = 0.05
         yield client, script, agents
 
 
