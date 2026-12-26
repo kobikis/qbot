@@ -2,12 +2,14 @@
 `interrupt_on` (ADR-0003); the Proposal waits in the Inbox; Approve runs the tool once and Reject
 tells the model it was refused. The agent runs in-process on a fake model, through the gateway."""
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,8 +19,9 @@ import support.approval_area
 import support.flaky_approval_area
 import support.flaky_approval_area.flaky_send.gateway_tools as flaky
 from qbot.agent.fake_model import scripted
-from qbot.agent.protocol import Decision, TaskRequest
+from qbot.agent.protocol import GATEWAY_URL, Decision, TaskRequest
 from qbot.gateway import Gateway
+from qbot.gateway.grants import Grant
 from qbot.gateway.tools import Approved, ToolRegistry, discover_tools
 from qbot.inbox import store as inbox_store
 from qbot.settings import Settings
@@ -562,6 +565,48 @@ def test_an_approved_call_that_fails_can_run_again_in_its_task(
     assert third.status_code in (403, 429)
     sent = [f"{name}: Dana"]
     assert sent == flaky.SENT
+
+
+def test_an_approved_call_cancelled_midway_never_runs_twice(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    # Whether it acted isn't known (here it did), so its approval stays used.
+    flaky.SENT.clear()
+    runner = RunsRunner([_paused(("slow_send", {"to": "Dana"}))], [ANSWER])
+    tools = discover_tools(support.flaky_approval_area)
+    call = {"name": "slow_send", "arguments": {"to": "Dana"}}
+
+    async def cancelled(gateway: Gateway, grant: Grant) -> None:
+        transport = httpx.ASGITransport(app=gateway.app, client=("127.0.0.1", 40000))
+        headers = {"authorization": f"Bearer {grant.key}"}
+        async with httpx.AsyncClient(
+            transport=transport, base_url=GATEWAY_URL, headers=headers
+        ) as agent:
+            sending = asyncio.create_task(agent.post("/tools/call", json=call))
+            async with asyncio.timeout(5):
+                while not flaky.SENT:
+                    await asyncio.sleep(0.01)
+            sending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sending
+            await asyncio.sleep(0.1)  # Time for anything it would still undo.
+
+    with local_client(settings, agent_runner=lambda _: runner, gateway_tools=tools) as client:
+        register_owner(client, authenticator)
+        task = _settled(client, _ask(client)["id"])
+        [proposal] = _inbox(client)
+        _decide(client, proposal["id"], "approve")
+        _until(client, task["id"], "done")
+
+        gateway = _app(client).state.gateway
+        asyncio.run(cancelled(gateway, gateway.open(task["id"], task["conversationId"], MODEL)))
+        # The Task resumes with a new grant, and its agent makes the same call again.
+        resumed = gateway.open(task["id"], task["conversationId"], MODEL)
+        with agent_client(gateway, resumed) as agent:
+            again = agent.post("/tools/call", json=call)
+
+    assert again.status_code == 403
+    assert flaky.SENT == ["slow_send: Dana"]
 
 
 # --- A Proposal the Owner may edit, with a second approve button (qbot#55) ---
