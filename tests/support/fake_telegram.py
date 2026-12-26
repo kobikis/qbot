@@ -81,6 +81,7 @@ class _State:
     unreachable_sends: list[Literal["network", "timeout"]] = field(
         default_factory=list[Literal["network", "timeout"]]
     )
+    refused_sends: int = 0
     polls: int = 0
     next_update: int = 5000
     next_message: int = 100
@@ -209,6 +210,10 @@ class FakeTelegram:
         with self._lock:
             self._s.unreachable_sends.extend(why for _ in range(count))
 
+    def refuse_sends(self, count: int) -> None:
+        with self._lock:
+            self._s.refused_sends += count
+
     # --- What tests read ---
 
     def messages(self, chat_id: int | None = None) -> list[Sent]:
@@ -270,6 +275,9 @@ class FakeTelegram:
             if method == "sendMessage":
                 if self._s.unreachable_sends:
                     raise TelegramUnreachable(self._s.unreachable_sends.pop(0))
+                if self._s.refused_sends:
+                    self._s.refused_sends -= 1
+                    return _bad("message is not one Telegram takes")
                 return self._send(params)
             if method == "editMessageText":
                 return self._edit(params)

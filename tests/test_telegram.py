@@ -21,7 +21,7 @@ from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
 from qbot.telegram.service import OWNER_SECRET, TOKEN_SECRET
-from qbot.telegram.words import HELP
+from qbot.telegram.words import HELP, IN_CHAT
 from support.agents import TalkingModels
 from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
@@ -888,6 +888,54 @@ class TestWhenTelegramDoesntAnswer:
 
         eventually(lambda: len(phone.to_owner()) == 2)
         assert phone.to_owner()[1].startswith("Answer to Anything urgent?")
+
+    def test_an_answer_that_couldnt_be_sent_comes_at_a_later_tick(
+        self, phone: Phone, models: TalkingModels
+    ) -> None:
+        self._answered_while(phone, models, lambda: phone.telegram.fail_sends(2))
+        eventually(lambda: phone.to_owner() == ["Done in 0s"])
+        # Not again at once, however often the timer ticks.
+        self._nothing_more_comes(phone, 1)
+
+        phone.clock.advance(timedelta(minutes=1))
+        phone.sweep()
+        eventually(lambda: len(phone.to_owner()) == 2)
+        assert phone.to_owner()[1].startswith("Answer to Anything urgent?")
+        self._nothing_more_comes(phone, 2)
+
+    def test_an_answer_telegram_refuses_is_said_to_be_in_qbots_own_chat(
+        self, phone: Phone, models: TalkingModels
+    ) -> None:
+        self._answered_while(phone, models, lambda: phone.telegram.refuse_sends(1))
+
+        eventually(lambda: phone.to_owner() == ["Done in 0s", f"Done in 0s. {IN_CHAT}"])
+        self._nothing_more_comes(phone, 2)
+
+    def test_an_answer_not_sent_before_qbot_stops_comes_when_it_starts(
+        self, phone: Phone, models: TalkingModels
+    ) -> None:
+        self._answered_while(phone, models, lambda: phone.telegram.fail_sends(2))
+        eventually(lambda: phone.to_owner() == ["Done in 0s"])
+
+        phone.restart()
+        phone.sweep()
+
+        eventually(lambda: len(phone.to_owner()) == 2)
+        assert phone.to_owner()[1].startswith("Answer to Anything urgent?")
+
+    @staticmethod
+    def _answered_while(phone: Phone, models: TalkingModels, broken: Callable[[], None]) -> None:
+        gate = models.hold("Anything urgent?")
+        phone.telegram.message(OWNER, "Anything urgent?")
+        eventually(lambda: phone.to_owner() == [WORKING])
+        broken()
+        gate.set()
+
+    @staticmethod
+    def _nothing_more_comes(phone: Phone, count: int) -> None:
+        phone.sweep()
+        time.sleep(0.1)
+        assert len(phone.to_owner()) == count
 
 
 def test_stopping_the_app_stops_long_polling(phone: Phone) -> None:
