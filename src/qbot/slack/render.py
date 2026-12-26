@@ -3,7 +3,7 @@ render-todos.ts, render-lists.ts, remember-proposals.ts and skill-offers.ts, wit
 now qbot).
 
 Words that may come from outside (a to-do or List item from mail, a Proposal's title, the
-model's answer) go in `plain_text` blocks or as rich text read from Markdown, never as mrkdwn a
+model's answer) go as plain words (`_plain`) or as rich text read from Markdown, never as mrkdwn a
 link or mention could hide in; the message's `text` (the notification) has them escaped.
 """
 
@@ -120,7 +120,10 @@ def _cut(text: str, limit: int) -> str:
 
 
 def _plain(text: str) -> Block:
-    return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
+    """Words shown as they are, line breaks too, which Slack runs together in a section's
+    `plain_text`. A rich text block's `text` is never read as formatting, a link or a mention."""
+    section = {"type": "rich_text_section", "elements": [{"type": "text", "text": text}]}
+    return {"type": "rich_text", "elements": [section]}
 
 
 def _reading(text: str) -> str:
@@ -353,8 +356,15 @@ def todos(open_: list[TodoView]) -> Rendered:
     more = [f"…and {len(open_) - LISTED} more on the To-dos page."] if len(open_) > LISTED else []
     blocks: list[Block] = [{"type": "section", "text": {"type": "mrkdwn", "text": heading}}]
     for todo in listed:
-        line = _plain(_reading(_cut(todo_line(todo), SECTION_LENGTH)))
-        blocks.append({**line, "block_id": f"todo:{todo.id}", "accessory": _todo_menu(todo.id)})
+        line = _reading(_cut(todo_line(todo), SECTION_LENGTH))
+        blocks.append(
+            {
+                "type": "section",  # The only block with room for a menu.
+                "block_id": f"todo:{todo.id}",
+                "text": {"type": "plain_text", "text": line, "emoji": False},
+                "accessory": _todo_menu(todo.id),
+            }
+        )
     blocks.extend({"type": "context", "elements": [{"type": "mrkdwn", "text": m}]} for m in more)
     text = "\n".join([heading, *(f"• {escape(todo_line(t))}" for t in listed), *more])
     return text, blocks

@@ -22,6 +22,7 @@ from qbot.gateway.tools import discover_tools
 from qbot.inbox.store import EditView, ProposalView
 from qbot.settings import Settings
 from qbot.slack import render
+from qbot.slack.rich_text import rich_text_plain
 from qbot.slack.service import SlackService
 from qbot.surfaces.owners import SIX_DIGITS, OneTimeCode
 from qbot.tasks.external_reads import PROPOSED_AFTER
@@ -1109,6 +1110,8 @@ class TestWhatIsAskedForInChatIsDecidedThere:
     ) -> None:
         skills_app.send(dm(words, "1.0"))
         proposal = skills_app.message(heading)
+        lines = proposal.words.splitlines()  # Each on its own line, as it was written.
+        assert {"schedules": "It answers on Slack.", "watches": "Then: tell me"}[page] in lines
         reply = skills_app.slack.messages[-2]
         assert (proposal.channel, proposal.thread_ts) == (reply.channel, reply.thread_ts)
 
@@ -1195,7 +1198,9 @@ class TestWatchesOnSlack:
             notice = app.message("Watch 'GitHub mention'")
             assert notice.channel == f"D{OWNER}"
             assert notice.words == "Watch 'GitHub mention': [Pay](https://x.example) from o/w"
-            assert all(block["type"] == "section" for block in notice.blocks or [])
+            [block] = notice.blocks or []
+            [section] = block["elements"]
+            assert [each["type"] for each in section["elements"]] == ["text"]  # No link in it.
             client.portal.call(app.surface.aclose)  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -1247,7 +1252,7 @@ def test_a_proposal_too_long_to_show_whole_gets_no_approve_button() -> None:
             "edit": EditView(label="Body", agentText="תשע בערב.", maxLength=200, ownerText=None),
         }
     )
-    shown = [b["text"]["text"] for b in render.proposal(hebrew, "")[1] if b["type"] == "section"]
+    shown = [rich_text_plain(b) for b in render.proposal(hebrew, "")[1] if b["type"] == "rich_text"]
     assert shown[1:] == ["אל: דנה", "\u200f\u2067Body:\u2069\n\u200f\u2067תשע בערב.\u2069"]
 
 
