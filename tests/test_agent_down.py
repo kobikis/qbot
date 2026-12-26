@@ -56,7 +56,7 @@ def _qbot(
         return made[0]
 
     with local_client(settings, agent_runner=runner) as client:
-        _app(client).state.tasks.retry_every = FAST_RETRY
+        _app(client).state.tasks.agent.retry_every = FAST_RETRY
         if register:
             register_owner(client, authenticator)
         else:
@@ -262,7 +262,7 @@ def test_an_agent_gone_again_while_the_queue_drains_is_retried_until_the_queue_r
     ollama = SlowShow()
     with local_client(settings, agent_runner=lambda _: agent, ollama_transport=ollama) as client:
         tasks = _app(client).state.tasks
-        tasks.retry_every = FAST_RETRY
+        tasks.agent.retry_every = FAST_RETRY
         register_owner(client, authenticator)
         chose = client.put(
             "/api/model",
@@ -307,7 +307,7 @@ def test_tasks_still_queued_when_qbot_stops_mid_drain_arent_charged_a_stop(
     agent = FlappingAgent()
     ollama = SlowShow()
     with local_client(settings, agent_runner=lambda _: agent, ollama_transport=ollama) as client:
-        _app(client).state.tasks.retry_every = FAST_RETRY
+        _app(client).state.tasks.agent.retry_every = FAST_RETRY
         register_owner(client, authenticator)
         _choose_ollama(client)
         agent.down = DOCKER_NOT_RUNNING

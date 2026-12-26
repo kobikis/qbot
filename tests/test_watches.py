@@ -275,7 +275,7 @@ def qbot(
         _connect(client, "calendar", "https://calendarmcp.googleapis.com/mcp", "list_events")
         app = client.app
         assert isinstance(app, FastAPI)
-        app.state.tasks.retry_every = 0.05
+        app.state.tasks.agent.retry_every = 0.05
         yield Qbot(client, clock, model, google, github, mcp, agents, secrets)
 
 

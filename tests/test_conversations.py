@@ -425,7 +425,7 @@ def test_while_the_agent_is_down_a_follow_up_waits_behind_its_conversations_task
         register_owner(client, authenticator)
         app = client.app
         assert isinstance(app, FastAPI)
-        app.state.tasks.retry_every = 0.02
+        app.state.tasks.agent.retry_every = 0.02
         agents[0].down = "Docker isn't running."
         first = _ask(client, "Find my flight")
         _wait_until(lambda: client.get(f"/api/tasks/{first['id']}").json()["notice"] == WAITING)

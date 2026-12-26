@@ -2,7 +2,8 @@
 
 from fastapi import APIRouter, Request
 
-from qbot.tasks.service import AgentStatus, TaskService
+from qbot.tasks.agent_queue import AgentStatus
+from qbot.tasks.service import TaskService
 
 router = APIRouter(prefix="/agent")
 

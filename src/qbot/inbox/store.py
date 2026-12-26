@@ -788,6 +788,16 @@ def approved(db: sqlite3.Connection, proposal_id: str) -> Approved | None:
     return None if row is None else _approved(row)
 
 
+def reject_waiting(db: sqlite3.Connection, task_id: str, now: str) -> int:
+    """Rejects what a Task still asks the Owner, for the app and not as the Owner's own Reject
+    (`decided_by`): its Schedule's next run replaced it (qbot#44). Returns how many waited."""
+    return db.execute(
+        "UPDATE proposals SET status = 'rejected', decided_at = ?, decided_by = 'app' "
+        "WHERE task_id = ? AND status = 'waiting'",
+        (now, task_id),
+    ).rowcount
+
+
 @dataclass(frozen=True)
 class Taken:
     """An approval the gateway took: how it was approved, and the arguments to run (canonical
