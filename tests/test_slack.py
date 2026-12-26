@@ -850,7 +850,7 @@ class TestCommands:
     def test_a_todos_menu_changes_it(self, slack_app: SlackApp) -> None:
         slack_app.claim()
         slack_app.send(dm("todo pay rent", "1.0"))
-        slack_app.send(dm("todos", "2.0"))
+        slack_app.send(dm("Todo", "2.0"))  # On its own it is `todos`.
         listed = slack_app.slack.messages[-1]
         slack_app.press(pick(listed, 0, "Next week"))
         assert slack_app.slack.messages[-1].words == "Snoozed until 2026-12-21: pay rent"
@@ -889,6 +889,23 @@ class TestCommands:
         slack_app.press(click(shown, "☐ eggs"))
         assert shown.words == "groceries (1 open)\n☐ milk\n☑ eggs"
         assert [b["text"]["text"] for b in shown.buttons()] == ["☐ milk", "☑ eggs"]
+
+    def test_a_list_command_about_one_item_is_answered_in_words(self, slack_app: SlackApp) -> None:
+        slack_app.claim()
+        slack_app.send(dm("list groceries: milk, eggs", "1.0"))
+        slack_app.send(dm("list phones: kobi: 054, bub: 1234", "2.0"))
+        for at, (said, reply) in enumerate(
+            [
+                ("list groceries remove eggs", "groceries: removed eggs (1 open)"),
+                ("list groceries remove bread", 'groceries has no "bread".'),
+                ("list phones bub", "bub: 1234"),
+                ("list phones dana", 'phones has no key "dana".'),
+            ],
+            start=3,
+        ):
+            slack_app.send(dm(said, f"{at}.0"))
+            answered = slack_app.slack.messages[-1]
+            assert (answered.words, answered.buttons()) == (reply, [])
 
     def test_list_delete_asks_first(self, slack_app: SlackApp) -> None:
         slack_app.claim()

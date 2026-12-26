@@ -47,7 +47,7 @@ _TRAILING_DAY = re.compile(
     re.I | re.S,
 )
 _TODO = re.compile(r"\s*/?todo(?:@\w+)?(?:[\s:,-]+(.*))?", re.I | re.S)
-_TODO_LIST = re.compile(r"\s*/?(?:todos|todo\s+list|to-dos|list\s+todos)(?:@\w+)?\s*\??\s*", re.I)
+_TODO_LIST = re.compile(r"\s*/?(?:to-?dos?|todo\s+list|list\s+todos)(?:@\w+)?[\s:,.?!-]*", re.I)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -62,9 +62,10 @@ class TodoWords:
 def todo_words(message: str) -> TodoWords | None:
     """The Owner's `todo <text>`: the words after `todo`, with day words at the end taken as when
     it's due (read them with `due_day`). Only when a word is left before them, so `todo friday` is
-    the to-do "friday". None when the message isn't one; `todos` (the list) isn't one."""
+    the to-do "friday". None when the message isn't one; `todos` (the list) isn't one, nor is
+    `todo` with nothing after it."""
     match = _TODO.fullmatch(message)
-    if match is None:
+    if match is None or is_todo_list(message):
         return None
     words = (match[1] or "").strip()
     when = _TRAILING_DAY.fullmatch(words)
@@ -77,7 +78,8 @@ def todo_words(message: str) -> TodoWords | None:
 
 
 def is_todo_list(message: str) -> bool:
-    """The Owner's `todos` (or `/todos`, `todo list`): list the open to-dos."""
+    """The Owner's `todos` (or `/todos`, `todo list`, or `todo` on its own): list the open
+    to-dos."""
     return _TODO_LIST.fullmatch(message) is not None
 
 

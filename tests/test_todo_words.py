@@ -19,7 +19,6 @@ def test_reads_todo_text_with_an_optional_due_date_at_the_end() -> None:
     assert todo_words("todo Buy milk") == TodoWords("Buy milk")
     assert todo_words("  TODO: pay rent due 2026-12-31") == TodoWords("pay rent", "2026-12-31")
     assert todo_words("/todo@qbot_bot call mum") == TodoWords("call mum")
-    assert todo_words("todo") == TodoWords("")
 
 
 @pytest.mark.parametrize(
@@ -91,6 +90,14 @@ def test_isnt_fooled_by_other_words_that_start_the_same() -> None:
     assert is_todo_list("todo list")
     assert is_todo_list("To-dos?")
     assert not is_todo_list("todo buy milk")
+
+
+@pytest.mark.parametrize(
+    "message", ["todo", "Todo", " /todo ", "/todo@qbot_bot", "todo:", "todo?", "to-do", "Todos."]
+)
+def test_todo_with_nothing_after_it_asks_for_the_list(message: str) -> None:
+    assert is_todo_list(message)
+    assert todo_words(message) is None
 
 
 # Friday 18 December 2026.
