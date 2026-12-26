@@ -19,11 +19,11 @@ from qbot.agent.run import run_task
 from qbot.agent.tool_search import SEARCH_TOOL
 from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
-from qbot.gateway.tools import discover_tools
+from qbot.gateway.tools import ToolRegistry, discover_tools
 from qbot.settings import Settings
 from support.fakes import MemorySecretStore
 from support.gateway import MODEL, make_gateway, open_task
-from support.searchable_area.charts.gateway_tools import CALLS
+from support.searchable_area.charts.gateway_tools import ASKS, CALLS, CHARTS, fake_tool
 
 pytestmark = pytest.mark.anyio
 
@@ -122,8 +122,75 @@ async def test_the_search_names_every_tool_it_can_find(gateway: Gateway) -> None
     await _run(gateway, open_task(gateway), "Hello.")
 
     description = Watching.descriptions[SEARCH_TOOL]
-    assert f"{QUOTE}, {RATING}." in description
+    assert f"{QUOTE}. Each call to these waits for the Owner's approval: {RATING}." in description
     assert "read_notes" not in description
+
+
+async def test_the_search_says_which_tools_wait_for_the_owner_and_lists_them_last(
+    gateway: Gateway,
+) -> None:
+    await _run(
+        gateway,
+        open_task(gateway),
+        # The rating is the better match, and waits for the Owner.
+        _call(SEARCH_TOOL, "s1", query="analysts rating share"),
+        "Found both.",
+    )
+
+    found = str(Watching.seen[1][-1].content)
+    assert f"- {QUOTE}: The current price" in found
+    assert f"- {RATING} (each call waits for the Owner's approval): Analysts'" in found
+    assert found.index(QUOTE) < found.index(RATING)
+
+
+@pytest.fixture
+def crowded(settings: Settings, secret_store: MemorySecretStore) -> Gateway:
+    """A connection whose best matches for "scrape page" all wait for the Owner, as Firecrawl's
+    did, with four that don't matching less well, and one that doesn't match."""
+    asks = [
+        fake_tool(f"web__job_{n}", "Scrape page.", outbound=CHARTS, searchable=True, proposal=ASKS)
+        for n in range(6)
+    ]
+    plain = [
+        fake_tool(
+            f"web__read_{n}",
+            "Gives the text of one page on the web, as Markdown, by its address." + " More." * n,
+            outbound=CHARTS,
+            searchable=True,
+        )
+        for n in range(4)
+    ]
+    other = fake_tool("web__credits", "What is left to use.", outbound=CHARTS, searchable=True)
+    return make_gateway(settings, secret_store, tools=ToolRegistry([*asks, *plain, other]))
+
+
+async def test_a_search_whose_best_matches_all_wait_also_finds_ones_that_dont(
+    crowded: Gateway,
+) -> None:
+    await _run(
+        crowded, open_task(crowded), _call(SEARCH_TOOL, "s1", query="scrape page"), "Found some."
+    )
+
+    # The five best stay found; the next three that need no approval come with them.
+    loaded = [name for name in Watching.tools[1] if name.startswith("web__")]
+    assert sorted(loaded) == [
+        *(f"web__job_{n}" for n in range(5)),
+        *(f"web__read_{n}" for n in range(3)),
+    ]
+
+
+async def test_a_search_by_a_tools_exact_name_adds_no_others_for_approvals_sake(
+    crowded: Gateway,
+) -> None:
+    await _run(
+        crowded, open_task(crowded), _call("web__job_5", "c1", text="qbot.example"), "Found it."
+    )
+
+    found = Watching.seen[1][-1]
+    assert isinstance(found, ToolMessage)
+    assert "web__job_5 (each call waits" in str(found.content)
+    assert found.artifact[0] == "web__job_5"
+    assert len(found.artifact) <= 5
 
 
 async def test_a_found_tool_that_needs_approval_still_waits_for_the_owner(

@@ -659,6 +659,7 @@ class TestTrackedValues:
         qbot.create(text="track: TLV–BKK June = 650 $")
         qbot.run(HOUR)
         assert "This Schedule has tracked no values yet." in qbot.model.requests[0].system_prompt
+        assert "This is a scheduled run" in qbot.model.requests[0].system_prompt
 
         _edit(qbot, 1, text="track: TLV–BKK June = 612 $")
         task = qbot.run(DAY)
@@ -738,6 +739,7 @@ class TestTrackedValues:
         assert task["status"] == "done"
         assert task["lines"] == []
         assert "track_value" not in qbot.model.requests[0].system_prompt
+        assert "This is a scheduled run" not in qbot.model.requests[0].system_prompt
 
     def test_are_deleted_by_the_owner_one_series_at_a_time(self, qbot: Qbot) -> None:
         qbot.create(text="track: fare = 650 $; hotel = 80 USD")
