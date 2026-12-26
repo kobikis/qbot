@@ -10,6 +10,7 @@ import httpx
 from qbot.app import create_app
 from qbot.serve import server
 from qbot.settings import Settings
+from support.agents import LinesRunner
 from support.fake_anthropic import free_port
 from support.fakes import MemorySecretStore
 
@@ -25,7 +26,10 @@ class _Lines(logging.Handler):
 
 def test_a_requests_query_is_never_logged(settings: Settings) -> None:
     port, gateway_port = free_port(), free_port()
-    app = create_app(settings, secret_store=MemorySecretStore())
+    # A fake agent: the service's own runner would replace the live agent's relay in Docker.
+    app = create_app(
+        settings, secret_store=MemorySecretStore(), agent_runner=lambda _: LinesRunner()
+    )
     served, sockets = server(app, port=port, gateway_port=gateway_port)
     log, kept = logging.getLogger("uvicorn.access"), _Lines()
     log.addHandler(kept)
