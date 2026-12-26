@@ -5,7 +5,7 @@ mail through qbot.
 - `list groceries: milk, eggs` makes the List or adds to it ("groceries: added 2 (2 open)");
   `list phones: kobi: 054…, bub: 1234` adds entries, and a key given again changes its value
   ("phones: bub changed from 1234 to 0521112233").
-- `list groceries` shows it (`shown`: Slack and Telegram put a tick button under each plain
+- `list groceries` shows it (`whole`: Slack and Telegram put a tick button under each plain
   item, and call `store.change(…, Toggle(item_id))`); `list phones bub` shows one entry;
   `lists` shows them all.
 - `list groceries remove eggs`, `list clear groceries` (the ticked ones).
@@ -57,6 +57,9 @@ class ListReply:
     """The List shown or changed (with its items)."""
     confirm_delete: ConfirmDelete | None = None
     """`list delete`: ask Delete / Keep before deleting."""
+    whole: bool = False
+    """The List was asked for by its name alone: `text` is all of `shown`, which a Surface may
+    show with its tick buttons instead."""
     refused: bool = False
     """The command couldn't be done: `text` says why."""
 
@@ -136,7 +139,7 @@ def _on(
             shown=after,
         )
     if not rest:
-        return ListReply("\n".join(list_lines(title, items)), shown=found)
+        return ListReply("\n".join(list_lines(title, items)), shown=found, whole=True)
     verb, _, words = rest.partition(" ")
     if verb.lower() == "remove" and words.strip():
         words = words.strip()

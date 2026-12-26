@@ -33,9 +33,7 @@ from qbot.lists import store as lists
 from qbot.lists.items import (
     ListRefused,
     PlainItem,
-    ShowList,
     Toggle,
-    list_lines,
 )
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import SaveAsSkill
@@ -411,13 +409,13 @@ class TelegramBot:
             await self.send(chat_id, words.TEXT_ONLY, "the text-only reply")
             return
         fresh = _NEW.fullmatch(said)
-        text = said if fresh is None else (fresh[1] or "").strip()
+        typed = said if fresh is None else (fresh[1] or "").strip()
         if fresh is not None:
             await self._db(lambda db: store.set_fresh(db, chat_id, True))
-            if not text and not files:
+            if not typed and not files:
                 await self.send(chat_id, words.NEW_CONVERSATION, "the new-conversation reply")
                 return
-        text = as_words(text)
+        text = as_words(typed)
         if text.strip().lower() in ("start", "help"):
             await self.send(chat_id, words.HELP, "the help reply")
             return
@@ -429,11 +427,12 @@ class TelegramBot:
         message = OwnerMessage(
             text=text,
             surface="telegram",
-            sent=_FromTelegram(self, chat_id, files, reply_to),
+            # `/new` in the same message wins over what it replies to.
+            sent=_FromTelegram(self, chat_id, files, reply_to if fresh is None else None),
             has_files=bool(files),
             start_new_if_gone=True,
             thread=place(chat_id),
-            only_a_command=said.startswith("/"),
+            only_a_command=typed.startswith("/"),
             then=followed,
         )
         happened = await self._intake.take(message)
@@ -445,9 +444,8 @@ class TelegramBot:
             case TodosListed(open_):
                 shown, keyboard = words.todos(open_)
                 await self.send(chat_id, shown, "the list of to-dos", keyboard)
-            case ListAnswered(command, reply):
-                asked_to_show = isinstance(command, ShowList)
-                await self._list_reply(chat_id, reply, asked_to_show=asked_to_show)
+            case ListAnswered(reply):
+                await self._list_reply(chat_id, reply)
             case CommandAnswered(reply):
                 await self.send(chat_id, reply, "a command's reply")
             case CommandRefused(why):
@@ -497,21 +495,13 @@ class TelegramBot:
 
         return await self._db(find)
 
-    async def _list_reply(
-        self, chat_id: int, reply: list_chat.ListReply, *, asked_to_show: bool
-    ) -> None:
+    async def _list_reply(self, chat_id: int, reply: list_chat.ListReply) -> None:
         if reply.confirm_delete is not None:
             keyboard = words.delete_buttons(reply.confirm_delete.list_id, list_chat.DELETE_BUTTONS)
             await self.send(chat_id, reply.text, "a list's delete question", keyboard)
             return
-        shown = reply.shown
-        whole = (
-            shown is not None
-            and asked_to_show
-            and reply.text == "\n".join(list_lines(shown.title, shown.items or ()))
-        )
-        if whole and shown is not None:
-            listed, keyboard = words.shown_list(shown)
+        if reply.whole and reply.shown is not None:
+            listed, keyboard = words.shown_list(reply.shown)
             await self.send(chat_id, listed, "a list", keyboard)
             return
         await self.send(chat_id, reply.text, "a reply about a list")

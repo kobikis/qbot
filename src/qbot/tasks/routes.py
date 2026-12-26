@@ -159,14 +159,14 @@ def _reply(happened: Happened) -> CommandReply:
             return CommandReply(reply=words, open=page)
         case TodosListed(open_):
             return CommandReply(reply=list_words(open_), open=TODOS)
-        case ListAnswered(_, reply) if not reply.refused:
+        case ListAnswered(reply) if not reply.refused:
             return CommandReply(reply=reply.text, open=page_of(reply))
         case NoteSaved(words, note_id) if note_id is not None:
             saved, _, not_held = words.partition("\n")
             return CommandReply(reply=saved, open=note_page(note_id), notice=not_held or None)
         case SkillAsked():
             return CommandReply(reply=SAVE_AS_SKILL, open=None)
-        case ListAnswered(_, reply):
+        case ListAnswered(reply):
             raise HTTPException(status_code=400, detail=reply.text)
         case NoteSaved(words) | CommandRefused(words) | AnswerRefused(words):
             raise HTTPException(status_code=400, detail=words)
