@@ -36,11 +36,13 @@ test("the Owner schedules a Task on the Schedules page, and pauses, resumes and 
   await form.getByLabel("Time").fill("07:30");
   await form.getByLabel("Only if there's unread mail from").fill("dana@example.com");
   await form.getByLabel("Answers on").selectOption("web");
+  await form.getByLabel("Model").selectOption({ label: "Sonnet 5.6" });
   await form.getByRole("button", { name: "Add schedule" }).click();
 
   const row = scheduleRow(page, text);
   await expect(row).toContainText("every Monday and Friday at 07:30");
   await expect(row.getByTestId("schedule-answers")).toHaveText("· answers on the web only");
+  await expect(row.getByTestId("schedule-model")).toHaveText("· runs on Sonnet 5.6");
   await expect(row).toContainText("only if there's unread mail from dana@example.com");
   await expect(row.getByTestId("schedule-runs")).toHaveText(/^Next run \w{3} \d{1,2} \w{3}, 07:30 · Hasn't run yet$/);
   await expect(form.getByLabel("Task")).toHaveValue("");

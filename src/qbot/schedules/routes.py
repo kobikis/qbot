@@ -6,7 +6,10 @@ Where runs answer (qbot#43) is one word, `answersOn`: the web only, or Slack or 
 the Owner has set it up there. The app works out the place itself (the Owner's Slack DM or
 Telegram chat); the page never sends one. Making one without the word answers on the Owner's one
 Surface, if exactly one is set up; editing one without it, or with the word it has, keeps where
-it answers (one asked for in a Slack channel's thread keeps that thread)."""
+it answers (one asked for in a Slack channel's thread keeps that thread).
+
+Which Claude model runs use is `model`: one of Claude's, or null for the routine model. Editing one
+without the field keeps its model."""
 
 import sqlite3
 from collections.abc import Generator
@@ -17,6 +20,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from qbot.deps import ClockDep, DbDep
+from qbot.model import settings as model_settings
+from qbot.model.catalog import CLAUDE_MODELS, claude_label
 from qbot.schedules import service
 from qbot.schedules.rules import ScheduleError, check_rule, check_skip_check
 from qbot.schedules.service import AnswersOn, NoSuchSchedule, Schedule, ScheduleView
@@ -28,12 +33,21 @@ from qbot.time_zone import owner_time_zone
 router = APIRouter(prefix="/schedules")
 
 
+class ModelOption(BaseModel):
+    id: str
+    label: str
+
+
 class ScheduleList(BaseModel):
     timeZone: str
     schedules: list[ScheduleView]
     surfaces: list[Surface]
     """Where else a run may answer now: the Surfaces set up for the Owner."""
     defaultAnswersOn: AnswersOn
+    routineModel: str
+    """The routine model's name, which a Schedule with no model of its own runs on."""
+    models: list[ModelOption]
+    """The models one may be given; none while qbot runs on Ollama, which has one model."""
 
 
 class ScheduleFields(BaseModel):
@@ -44,6 +58,7 @@ class ScheduleFields(BaseModel):
     rule: dict[str, Any]
     skipIf: dict[str, Any] | None = None
     answersOn: AnswersOn | None = None
+    model: Annotated[str | None, Field(max_length=100)] = None
 
 
 class TrackedName(BaseModel):
@@ -94,11 +109,15 @@ def _thread(answers_on: AnswersOn, threads: dict[Surface, str]) -> str | None:
 @router.get("")
 def schedules(request: Request, db: DbDep) -> ScheduleList:
     threads = _owner_threads(request, db)
+    current = model_settings.load(db)
+    offered = CLAUDE_MODELS if current.provider == "anthropic" else ()
     return ScheduleList(
         timeZone=owner_time_zone(),
         schedules=service.views(db),
         surfaces=list(threads),
         defaultAnswersOn=_default(threads),
+        routineModel=claude_label(current.routine_model),
+        models=[ModelOption(id=model.id, label=model.label) for model in offered],
     )
 
 
@@ -115,6 +134,7 @@ def make(body: ScheduleFields, request: Request, db: DbDep, clock: ClockDep) -> 
             skip_if=check_skip_check(body.skipIf),
             made_in="page",
             thread=_thread(body.answersOn or _default(threads), threads),
+            model=body.model,
         )
         return service.view(db, made)
 
@@ -131,10 +151,13 @@ def edit(
         thread = _thread(answers_on, _owner_threads(request, db)) if moved else None
         text = service.check_text(body.text)
         rule, skip_if = check_rule(body.rule), check_skip_check(body.skipIf)
+        model = service.check_model(body.model) if "model" in body.model_fields_set else None
         now = clock()
         edited = service.edit(db, now, number, text=text, rule=rule, skip_if=skip_if)
         if moved:
             edited = service.answer_at(db, now, number, thread)
+        if "model" in body.model_fields_set:
+            edited = service.run_on(db, number, model)
         return service.view(db, edited)
 
 

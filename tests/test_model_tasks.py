@@ -348,6 +348,31 @@ def test_a_scheduled_task_runs_on_the_routine_model_without_the_question(
     assert anthropic_fake.classifications == []
 
 
+def _scheduled_run(client: TestClient, **fields: Any) -> dict[str, Any]:
+    """A daily Schedule's next run, ended."""
+    app: Any = client.app
+    made = client.post(
+        "/api/schedules",
+        json={"text": "My digest", "rule": {"kind": "daily", "time": "08:00"}} | fields,
+    )
+    assert made.status_code == 201, made.text
+    app.state.clock.advance(timedelta(days=1))
+    assert client.portal is not None
+    client.portal.call(app.state.timer.tick)
+    return _ended(client, client.get("/api/tasks").json()[-1]["id"])
+
+
+def test_a_schedule_runs_on_the_model_the_owner_picked_for_it(
+    owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
+) -> None:
+    view = _scheduled_run(owner_on_fakes, model="claude-sonnet-5-6")
+
+    assert view["status"] == "done", view["failure"]
+    assert view["model"] == "Sonnet 5.6"
+    assert anthropic_fake.bodies[-1]["model"] == "claude-sonnet-5-6"
+    assert anthropic_fake.classifications == []
+
+
 def test_a_task_over_its_budget_stops_with_a_clear_line(
     owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
 ) -> None:
@@ -483,6 +508,26 @@ def test_on_ollama_a_claude_model_named_for_a_request_is_refused(
         "qbot runs on Ollama now. Switch to Claude in Settings → Model to pick a Claude model."
     )
     assert ollama_fake.chats == []
+
+
+def test_on_ollama_a_schedule_with_a_claude_model_runs_on_the_local_one(
+    owner_on_fakes: TestClient, anthropic_fake: FakeAnthropic
+) -> None:
+    owner_on_fakes.put(
+        "/api/model",
+        json={
+            "provider": "ollama",
+            "ollamaUrl": "http://127.0.0.1:11434",
+            "ollamaModel": "qwen3:8b",
+        },
+    )
+
+    view = _scheduled_run(owner_on_fakes, model="claude-sonnet-5-6")
+
+    assert view["status"] == "done", view["failure"]
+    assert view["model"] == "qwen3:8b on Ollama"
+    assert anthropic_fake.bodies == []
+    assert owner_on_fakes.get("/api/schedules").json()["models"] == []
 
 
 def test_a_task_on_ollama_runs_on_the_local_model_with_its_context_size(

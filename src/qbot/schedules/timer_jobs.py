@@ -71,6 +71,7 @@ async def run_due(ctx: TimerContext) -> None:
             run.text,
             then=lambda db, task_id, run=run: service.record_ran(db, run, task_id),
             origin="schedule",
+            model=run.model,
         )
 
 

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from qbot.deps import timestamp
+from qbot.model.catalog import claude_label, claude_model_problem
 from qbot.schedules.rules import (
     TEXT_LIMIT,
     Rule,
@@ -87,6 +88,13 @@ def check_text(value: object) -> str:
     return text
 
 
+def check_model(model: str | None) -> str | None:
+    problem = None if model is None else claude_model_problem(model)
+    if problem is not None:
+        raise ScheduleError(problem)
+    return model
+
+
 @dataclass(frozen=True)
 class Schedule:
     number: int
@@ -101,6 +109,8 @@ class Schedule:
     created_at: str
     next_run_at: str | None
     last_run: dict[str, Any] | None
+    # The Claude model the Owner picked for its runs; None: the routine model.
+    model: str | None
 
 
 def _schedule(row: sqlite3.Row) -> Schedule:
@@ -118,6 +128,7 @@ def _schedule(row: sqlite3.Row) -> Schedule:
         created_at=row["created_at"],
         next_run_at=row["next_run_at"],
         last_run=json.loads(row["last_run"]) if row["last_run"] else None,
+        model=row["model"],
     )
 
 
@@ -159,10 +170,12 @@ def create(
     skip_if: SkipCheck | None,
     made_in: MadeIn,
     thread: str | None = None,
+    model: str | None = None,
 ) -> Schedule:
     """Made on the Schedules page: active at once. Asked for in chat: waiting for approval.
     `thread` is where its runs answer besides the web: `"<surface>:<place>"`, say
-    "telegram:<chat id>" or "slack:<channel and thread>"; each run from now on answers there."""
+    "telegram:<chat id>" or "slack:<channel and thread>"; each run from now on answers there.
+    `model` is as `run_on` takes it."""
     count = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
     if count >= MAX_SCHEDULES:
         raise ScheduleError(f"There are {MAX_SCHEDULES} schedules already. Delete one first.")
@@ -170,7 +183,7 @@ def create(
     waiting = made_in == "chat"
     cursor = db.execute(
         "INSERT INTO schedules (text, rule, time_zone, skip_if, status, made_in, created_at, "
-        "next_run_at, thread, thread_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "next_run_at, thread, thread_since, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             check_text(text),
             json.dumps(rule_json(rule)),
@@ -182,6 +195,7 @@ def create(
             None if waiting else next_at,
             thread,
             None if thread is None else timestamp(now),
+            check_model(model),
         ),
     )
     return get(db, cursor.lastrowid or 0)
@@ -306,6 +320,14 @@ def answer_at(db: sqlite3.Connection, now: datetime, number: int, thread: str | 
     return get(db, number)
 
 
+def run_on(db: sqlite3.Connection, number: int, model: str | None) -> Schedule:
+    """The Owner picked on the Schedules page which Claude model its runs use from now on, or
+    None for the routine model. A run in flight stays on the model it started on."""
+    _editable(get(db, number))
+    db.execute("UPDATE schedules SET model = ? WHERE number = ?", (check_model(model), number))
+    return get(db, number)
+
+
 def pause(db: sqlite3.Connection, number: int) -> Schedule:
     schedule = get(db, number)
     _editable(schedule)
@@ -378,6 +400,7 @@ class DueRun:
     time_zone: str
     at: datetime
     late: bool
+    model: str | None
 
 
 def take_due(db: sqlite3.Connection, now: datetime) -> list[DueRun]:
@@ -407,6 +430,7 @@ def take_due(db: sqlite3.Connection, now: datetime) -> list[DueRun]:
                 time_zone=schedule.time_zone,
                 at=now,
                 late=now - due_at > LATE_AFTER,
+                model=schedule.model,
             )
         )
     return due
@@ -667,6 +691,9 @@ class ScheduleView(BaseModel):
     madeIn: MadeIn
     answersOn: AnswersOn
     answersWhere: str
+    model: str | None
+    # "runs on Sonnet 5.6", for one the Owner picked a model for.
+    runsOn: str | None
     createdAt: str
     nextRunAt: str | None
     lastRun: LastRunView | None
@@ -687,6 +714,8 @@ def view(db: sqlite3.Connection, schedule: Schedule) -> ScheduleView:
         madeIn=schedule.made_in,
         answersOn=answers_on(schedule),
         answersWhere=ANSWERS_WHERE[answers_on(schedule)],
+        model=schedule.model,
+        runsOn=None if schedule.model is None else f"runs on {claude_label(schedule.model)}",
         createdAt=schedule.created_at,
         nextRunAt=schedule.next_run_at,
         lastRun=None if schedule.last_run is None else LastRunView(**schedule.last_run),
