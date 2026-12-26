@@ -56,12 +56,21 @@ from qbot.slack.api import (
     SlackApiError,
     SlackImage,
     SlackMessage,
+    not_the_message,
     with_rich_text,
 )
 from qbot.slack.files import FileRefused, SlackFile
 from qbot.surfaces import actions, owners, places, videos
 from qbot.surfaces.actions import ActionRefused
-from qbot.surfaces.delivery import AnswerOut, Delivery, OfferOut, Outgoing
+from qbot.surfaces.delivery import (
+    AnswerOut,
+    Delivery,
+    ElsewhereOut,
+    OfferOut,
+    Outgoing,
+    RunOut,
+    Unreached,
+)
 from qbot.surfaces.intake import (
     AnswerRefused,
     CommandAnswered,
@@ -336,7 +345,7 @@ class SlackSurface:
             sent=_FromSlack(self, files, where, key),
             has_files=bool(files),
             start_new_if_gone=True,
-            thread=places.schedule_thread("slack", self._schedule_place(where, direct).place),
+            thread=places.schedule_thread("slack", places.slack_schedule_place(where.place)),
             then=self._recorder(where, key),
         )
         happened = await self._intake.take(message)
@@ -403,12 +412,6 @@ class SlackSurface:
         if refused.code == "missing_scope":
             self.files_problem = slack_files.FILES_NEED_SCOPE
         log.warning("Slack: files weren't read (%s)", refused.code or "not ones qbot takes")
-
-    @staticmethod
-    def _schedule_place(where: Where, direct: bool) -> Where:
-        """Where a Schedule asked for here answers: a DM's runs each arrive as a new message at
-        its top level; a channel's keep the thread it was asked in."""
-        return Where(channel=where.channel) if direct else where
 
     async def _privately(self, where: Where, direct: bool, rendered: render.Rendered) -> None:
         """A command's reply: where it was asked in a DM, else by DM with a note in the thread,
@@ -483,8 +486,7 @@ class SlackSurface:
     ) -> None:
         """Says how the Task is getting on (at most every 10 seconds), and sends what is due
         (Proposals it waits on, then its answer). The progress message goes once the answer is
-        there. What Slack wouldn't take (the answer, or a Proposal) is said to be in qbot's own
-        chat or Inbox, so the thread never just goes quiet."""
+        there; one Slack couldn't be reached with comes later, and the message says it ended."""
         edited_at: datetime | None = None
         last: TaskView | None = None
         try:
@@ -496,9 +498,6 @@ class SlackSurface:
                     if status is not None:
                         await status.clear()
                     await self.deliver()
-                    lost = not self.delivery.reached(task_id)
-                else:
-                    lost = False
                 last = view
                 if view.status in ("done", "failed"):
                     break
@@ -508,9 +507,7 @@ class SlackSurface:
                 if turned or now - edited_at >= STATUS_EDIT_EVERY:
                     edited_at = now
                     line = status_line(view, now)
-                    if lost:
-                        posted = await self._say(where, posted, f"{line} {IN_INBOX}")
-                    elif posted is not None:
+                    if posted is not None:
                         await self._edit(posted, line)
                     if status is not None and view.status != "waiting":
                         await status.show(working_on(view))
@@ -520,11 +517,9 @@ class SlackSurface:
             final = self._tasks.get(task_id)
             if final is None or final.status not in ("done", "failed"):
                 return
-            line = status_line(final, self._clock())
-            if not self.delivery.reached(task_id):
-                await self._say(where, posted, f"{line}. {IN_CHAT}")
-            elif posted is not None and not await self._delete(posted):
-                await self._edit(posted, line)
+            if posted is None or (self.delivery.answered(task_id) and await self._delete(posted)):
+                return
+            await self._edit(posted, status_line(final, self._clock()))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -532,13 +527,6 @@ class SlackSurface:
         finally:
             if status is not None:
                 status.stop()
-
-    async def _say(self, where: Where, posted: Posted | None, line: str) -> Posted | None:
-        """Says `line` in the progress message, or in one of its own when there's none."""
-        if posted is None:
-            return await self._post(where, render.words(line))
-        await self._edit(posted, line)
-        return posted
 
     async def _delete(self, posted: Posted) -> bool:
         try:
@@ -567,7 +555,22 @@ class SlackSurface:
     # --- What delivery sends ---
 
     async def _send(self, item: Outgoing) -> str | None:
+        """Sends one thing the Owner is owed (`qbot.surfaces.delivery.Send`)."""
+        try:
+            return await self._write(item)
+        except SlackApiError as error:
+            if not_the_message(error.code):
+                raise Unreached(error.code) from None
+            raise
+
+    async def _write(self, item: Outgoing) -> str | None:
+        if isinstance(item, RunOut):
+            return None  # Slack says nothing until the run has something to show.
         where = Where.of(item.place)
+        if isinstance(item, ElsewhereOut):
+            return _message_id(
+                await self._slack.post_message(where.message(render.words(item.words)))
+            )
         if isinstance(item, AnswerOut):
             posted = await self._slack.post_message(where.message(render.answer(item.task)))
             await self._post_charts(item.task.charts, posted.channel, where.thread_ts)
@@ -778,10 +781,6 @@ class SlackSurface:
             SlackMessage(channel=clicked.channel, ts=clicked.ts, text=text, blocks=blocks)
         )
 
-
-# After a status line, when Slack wouldn't take a Proposal's message, or the answer.
-IN_INBOX = "in qbot's Inbox: Slack didn't take its message here."
-IN_CHAT = "Slack didn't take the answer: it's in qbot's own chat."
 
 # Slack drops a status after 2 minutes: it is said again well before.
 STATUS_AGAIN_SECONDS = 60.0

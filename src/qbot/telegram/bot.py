@@ -10,14 +10,16 @@ to-dos `qbot.todos`, lists `qbot.lists.chat`, decisions `qbot.inbox.store.decide
 
 It runs on the app's event loop; database work runs in worker threads. What it must remember
 across a restart (which of its messages is about which Task, which Tasks still need an answer,
-what it posted with buttons) is in the database (`qbot.telegram.store`)."""
+what it posted with buttons) is in the database: what every Surface keeps in
+`qbot.surfaces.places` and `qbot.surfaces.delivery`, which works out what the Owner is still owed
+and when to send it again, and the bot's own in `qbot.telegram.store`."""
 
 import asyncio
 import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Concatenate, Literal
 
@@ -37,7 +39,17 @@ from qbot.lists.items import (
 )
 from qbot.skills import proposals as skills
 from qbot.skills.drafts import SaveAsSkill
-from qbot.surfaces import videos
+from qbot.surfaces import places, videos
+from qbot.surfaces.delivery import (
+    AnswerOut,
+    Delivery,
+    ElsewhereOut,
+    OfferOut,
+    Outgoing,
+    ProposalOut,
+    RunOut,
+    Unreached,
+)
 from qbot.surfaces.intake import (
     AnswerRefused,
     CantRead,
@@ -82,8 +94,9 @@ log = logging.getLogger("qbot.telegram")
 ALBUM_WAIT = 1.5
 # How long the bot waits before sending a message again when Telegram couldn't be reached.
 RETRY_DELAY = 2.0
-# How long an answer that couldn't be sent waits before it is sent again.
-RESEND_AFTER = timedelta(minutes=1)
+# Telegram's errors that say nothing about the message: too many at once, or a bot it doesn't
+# take now (its token was refused, or the Owner blocked it).
+_NOT_THE_MESSAGE = (401, 403, 429)
 
 _PAIR = re.compile(r"/pair(?:@\w+)?(?:\s+(.*))?", re.I | re.S)
 _NEW = re.compile(r"\s*(?:/new(?:@\w+)?(?:\s+(.*))?|new\s*)", re.I | re.S)
@@ -98,7 +111,7 @@ def as_words(text: str) -> str:
 
 def place(chat_id: int) -> str:
     """Where a Schedule asked for in this chat answers (`schedules.thread`)."""
-    return f"telegram:{chat_id}"
+    return places.schedule_thread("telegram", str(chat_id))
 
 
 def _int(value: object) -> int | None:
@@ -152,6 +165,10 @@ def sent_file(message: dict[str, Any]) -> SentFileRef | None:
             recorded = field == "voice" and not any(key.startswith("forward_") for key in message)
             return SentFileRef(_dict(message.get(field)), name, mime, recorded=recorded)
     return None
+
+
+class TelegramRefusedMessage(Exception):
+    """Telegram was reached, and wouldn't take the message."""
 
 
 class _FromTelegram:
@@ -220,12 +237,17 @@ class TelegramBot:
         self._stopped = False
         self._jobs: set[asyncio.Task[Any]] = set()
         self._following: set[str] = set()
+        self._delivery = Delivery(
+            database=database,
+            tasks=tasks,
+            clock=clock,
+            surface="telegram",
+            send=self._deliver,
+            only_place=lambda: None if (chat := owner()) is None else str(chat),
+        )
         # Each followed Task's status message as last edited: its words, status, and when.
         self._shown: dict[str, tuple[str, str, datetime]] = {}
         self._albums: dict[str, tuple[list[dict[str, Any]], asyncio.TimerHandle]] = {}
-        # Each ended Task whose answer couldn't be sent, and when to send it again.
-        self._resend_at: dict[str, datetime] = {}
-        self._sweeping = asyncio.Lock()
 
     # --- Plumbing ---
 
@@ -300,32 +322,34 @@ class TelegramBot:
                 continue
             if sent.get("ok"):
                 return "sent", _int(_dict(sent.get("result")).get("message_id"))
+            code = _int(sent.get("error_code")) or 0
             log.warning(
                 "Telegram didn't take %s (%s): %s",
                 what,
-                sent.get("error_code"),
+                code,
                 without_tokens(str(sent.get("description") or "no reason given")),
             )
-            return "refused", None
+            later = code in _NOT_THE_MESSAGE or code >= 500
+            return "unreachable" if later else "refused", None
         return "unreachable", None
 
     async def edit(
         self, chat_id: int, message_id: int, text: str, keyboard: Keyboard | None = None
-    ) -> None:
+    ) -> bool:
+        """Rewrites a message. False when Telegram couldn't be reached."""
         if self._stopped:
-            return
+            return False
         try:
             edited = await self._client.edit_message_text(chat_id, message_id, text, keyboard)
         except TelegramUnreachable as unreachable:
             log.warning("Telegram didn't update a message: %s", unreachable)
-            return
+            return False
         description = str(edited.get("description") or "")
-        if not edited.get("ok") and "not modified" not in description:
-            log.warning(
-                "Telegram didn't update a message (%s): %s",
-                edited.get("error_code"),
-                without_tokens(description),
-            )
+        if edited.get("ok") or "not modified" in description:
+            return True
+        code = _int(edited.get("error_code")) or 0
+        log.warning("Telegram didn't update a message (%s): %s", code, without_tokens(description))
+        return not (code in _NOT_THE_MESSAGE or code >= 500)
 
     # --- Updates ---
 
@@ -422,7 +446,7 @@ class TelegramBot:
         now = self._clock()
 
         def followed(db: sqlite3.Connection, task_id: str) -> None:
-            store.add_task(db, task_id, chat_id, "asked", now)
+            places.record_task(db, "telegram", task_id, str(chat_id), now)
 
         message = OwnerMessage(
             text=text,
@@ -483,14 +507,7 @@ class TelegramBot:
                 conversation = conversations.of_task(db, replied)
             else:
                 conversation = None if fresh else store.continued(db, chat_id, now)
-            question = next(
-                (
-                    ref
-                    for ref, (chat, message, _) in store.posted(db, "proposal").items()
-                    if (chat, message) == (chat_id, reply_to)
-                ),
-                None,
-            )
+            question = None if reply_to is None else store.proposal_at(db, chat_id, reply_to)
             return InConversation(conversation, question)
 
         return await self._db(find)
@@ -569,7 +586,9 @@ class TelegramBot:
 
     async def _started_draft(self, chat_id: int, draft: TaskView) -> None:
         now = self._clock()
-        await self._db(lambda db: store.add_task(db, draft.id, chat_id, "draft", now))
+        await self._db(
+            lambda db: places.record_task(db, "telegram", draft.id, str(chat_id), now, "draft")
+        )
         await self._status_message(chat_id, draft)
 
     # --- Buttons ---
@@ -602,7 +621,7 @@ class TelegramBot:
             return
         now = self._clock()
         if (decision := words.proposal_press(data)) is not None:
-            await self._decide(decision, answer, edit)
+            await self._decide(decision, answer)
         elif (editing := words.edit_press(data)) is not None:
             await answer(words.EDIT_ANSWER)
             if chat_id is not None:
@@ -631,8 +650,7 @@ class TelegramBot:
                 await answer(str(refused))
                 return
             await answer(decided.offer.line)
-            await edit(decided.offer.line)
-            await self._db(lambda db: store.settle(db, "offer", offer_id))
+            await self.sweep()
             if decided.task is not None:
                 await self._started_draft(owner, decided.task)
         else:
@@ -642,7 +660,6 @@ class TelegramBot:
         self,
         press: words.ProposalPress,
         answer: Callable[[str], Awaitable[None]],
-        edit: Callable[[str], Awaitable[None]],
     ) -> None:
         proposal_id = press.proposal_id
         stamp = timestamp(self._clock())
@@ -668,10 +685,7 @@ class TelegramBot:
         if view.taskId is not None:
             await self._tasks.after_decision(view.taskId)
         await answer(words.pressed(view))
-        await edit(words.proposal_decided(view))
-        await self._db(lambda db: store.settle(db, "proposal", proposal_id))
-        if view.taskId is not None:
-            self.follow(view.taskId)
+        await self.sweep()  # Its message says how it was decided.
 
     async def _tick(
         self,
@@ -723,8 +737,8 @@ class TelegramBot:
     # --- Following Tasks ---
 
     def follow(self, task_id: str) -> None:
-        """Follows a Telegram Task until it ends or waits for the Owner: its status message
-        edited as it works, then its answer sent."""
+        """Follows a Task asked here until it ends: its status message is edited as it works, and
+        what it waits on, then its answer, are sent as soon as they're there."""
         if self._stopped or task_id in self._following:
             return
         self._following.add(task_id)
@@ -732,22 +746,21 @@ class TelegramBot:
 
     async def _follow(self, task_id: str) -> None:
         try:
-            async for view in self._tasks.watch(task_id):
-                await self._progress(view)
+            status = await self._db(store.status_message, task_id)
+            waiting = False
+            async for view in self._tasks.watch(task_id, through_waiting=True):
+                if view.status in ("done", "failed"):
+                    break
+                if status is not None:
+                    await self._progress(view, *status)
+                if view.status == "waiting" and not waiting:
+                    self._spawn(self.sweep())
+                waiting = view.status == "waiting"
         finally:
             self._following.discard(task_id)
+        await self.sweep()
 
-    async def _progress(self, view: TaskView) -> None:
-        followed = await self._db(lambda db: store.task(db, view.id))
-        if followed is None:
-            return
-        if view.status in ("done", "failed"):
-            await self._finish(followed, view)
-            return
-        if view.status == "waiting":
-            self._spawn(self.sweep())
-        if followed.status_message is None or followed.kind == "schedule":
-            return
+    async def _progress(self, view: TaskView, chat_id: int, message_id: int) -> None:
         now = self._clock()
         said = (
             QUEUED if view.status == "queued" and view.notice == QUEUED else status_line(view, now)
@@ -758,43 +771,84 @@ class TelegramBot:
         if said == last_said or (view.status == last_status and now - last_at < STATUS_EDIT_EVERY):
             return
         self._shown[view.id] = (said, view.status, now)
-        await self.edit(followed.chat_id, followed.status_message, said)
+        await self.edit(chat_id, message_id, said)
 
-    async def _finish(self, followed: store.TelegramTask, view: TaskView) -> None:
-        """Sends the ended Task's answer. One Telegram won't take is said to be in qbot's own
-        chat. If neither gets through, the Task stays unanswered, and a `sweep` tries again a
-        minute later, or once qbot has restarted (qbot#143)."""
-        now = self._clock()
-        self._shown.pop(view.id, None)
-        if followed.status_message is not None and followed.kind != "schedule":
-            await self.edit(followed.chat_id, followed.status_message, status_line(view, now))
-        outcome, message_id = await self._try_send(
-            followed.chat_id, words.task_ended(view), "qbot's answer"
-        )
-        taken = outcome == "sent"
-        if outcome == "refused":
-            said = f"{status_line(view, now)}. {words.IN_CHAT}"
-            outcome, message_id = await self._try_send(
-                followed.chat_id, said, "that an answer is in qbot's own chat"
+    # --- What delivery sends ---
+
+    async def _deliver(self, item: Outgoing) -> str | None:
+        """Sends one thing the Owner is owed (`qbot.surfaces.delivery.Send`)."""
+        chat_id = int(item.place)
+        if isinstance(item, ElsewhereOut):
+            about = item.item.task.id if isinstance(item.item, AnswerOut) else None
+            return await self._get_through(chat_id, item.words, "where a message is", about=about)
+        if isinstance(item, RunOut):
+            said = words.schedule_run_started(item.schedule, item.text, item.late)
+            return await self._get_through(chat_id, said, "a schedule's run", about=item.task_id)
+        if isinstance(item, AnswerOut):
+            return await self._answer(chat_id, item.task)
+        if item.message is not None:
+            now_says = (
+                item.offer.line
+                if isinstance(item, OfferOut)
+                else words.proposal_decided(item.proposal)
             )
-        if outcome != "sent":
-            self._resend_at[view.id] = self._clock() + RESEND_AFTER
-            return
-        self._resend_at.pop(view.id, None)
-        if taken:
-            await self._send_charts(followed.chat_id, view.charts)
-            for video in videos.video_ids(view.answer or ""):
-                # The one link Telegram previews: its address rebuilt by qbot from the video's id.
-                url = videos.video_url(video)
-                await self.send(followed.chat_id, url, "a video's link", preview=url)
+            if not await self.edit(chat_id, int(item.message), now_says):
+                raise Unreached("an edit didn't get through")
+            return item.message
+        if isinstance(item, OfferOut):
+            said, keyboard = words.offer(item.offer)
+            return await self._get_through(chat_id, said, "a Skill offer", keyboard)
+        return await self._propose(chat_id, item)
 
-        def answered(db: sqlite3.Connection) -> None:
-            if message_id is not None:
-                store.add_message(db, followed.chat_id, message_id, view.id)
-            store.mark_answered(db, view.id, now)
+    async def _get_through(
+        self,
+        chat_id: int,
+        text: str,
+        what: str,
+        keyboard: Keyboard | None = None,
+        *,
+        about: str | None = None,
+    ) -> str:
+        """Sends a message, or raises: `Unreached` when it may get through later. A reply to it
+        continues the Conversation of the Task it is `about`."""
+        outcome, message_id = await self._try_send(chat_id, text, what, keyboard)
+        if outcome == "unreachable":
+            raise Unreached(f"{what} didn't get through")
+        if outcome == "refused":
+            raise TelegramRefusedMessage(f"Telegram didn't take {what}")
+        if message_id is None:
+            return ""
+        if about is not None:
+            await self._db(store.add_message, chat_id, message_id, about)
+        return str(message_id)
 
-        await self._db(answered)
-        self._spawn(self.sweep())
+    async def _answer(self, chat_id: int, view: TaskView) -> str:
+        """The ended Task's answer, after its status message says that it ended; then its charts
+        and videos."""
+        self._shown.pop(view.id, None)
+        status = await self._db(store.status_message, view.id)
+        if status is not None:
+            await self.edit(*status, status_line(view, self._clock()))
+        sent = await self._get_through(
+            chat_id, words.task_ended(view), "qbot's answer", about=view.id
+        )
+        await self._send_charts(chat_id, view.charts)
+        for video in videos.video_ids(view.answer or ""):
+            # The one link Telegram previews: its address rebuilt by qbot from the video's id.
+            url = videos.video_url(video)
+            await self.send(chat_id, url, "a video's link", preview=url)
+        return sent
+
+    async def _propose(self, chat_id: int, item: ProposalOut) -> str:
+        proposal = item.proposal
+        if proposal.question is None:
+            said, keyboard = words.proposal(proposal)
+            return await self._get_through(chat_id, said, "a Proposal to decide", keyboard)
+        continued = await self._db(store.continued, chat_id, self._clock())
+        here = continued is not None and proposal.conversationId == continued
+        said, keyboard = words.question(proposal, here=here)
+        # A reply to it is the answer, wherever its Task was asked.
+        return await self._get_through(chat_id, said, "a Question", keyboard, about=proposal.taskId)
 
     async def _send_charts(self, chat_id: int, charts: list[Chart]) -> None:
         """Each chart the Task drew, as a photo right after its answer (qbot#86). One Telegram
@@ -819,85 +873,15 @@ class TelegramBot:
                 )
                 return
 
-    # --- What waits for the Owner ---
-
     async def sweep(self) -> None:
-        """Sends what Telegram hasn't shown yet: runs of Schedules made here, Proposals waiting
-        in the Inbox and Skill offers under answers given here, each with its buttons; takes the
-        buttons off what was decided elsewhere; follows Tasks still to be answered. Safe to call
-        any time: the timer calls it each tick."""
-        if self._stopped:
+        """Sends what the Owner is still owed here, and follows the Tasks asked here that still
+        work, as after a restart. Safe to call any time: the timer calls it each tick."""
+        owner = self._owner()
+        if self._stopped or owner is None:
             return
-        async with self._sweeping:
-            owner = self._owner()
-            if owner is None:
-                return
-            now = self._clock()
-            for run in await self._db(store.new_schedule_runs, place(owner), now):
-                await self._db(store.add_task, run.task_id, owner, "schedule", now)
-                said = words.schedule_run_started(run.schedule, run.text, run.late)
-                message_id = await self.send(owner, said, "a schedule's run")
-                if message_id is not None:
-                    await self._db(store.add_message, owner, message_id, run.task_id)
-            for followed in await self._db(store.unanswered):
-                if self._resend_at.get(followed.task_id, now) <= now:
-                    self.follow(followed.task_id)
-            await self._post_proposals(owner)
-            await self._post_offers(owner)
-
-    async def _post_proposals(self, owner: int) -> None:
-        def read(db: sqlite3.Connection):
-            posted = store.posted(db, "proposal")
-            waiting = [p for p in inbox.listing(db) if p.status == "waiting" and p.id not in posted]
-            settled = {ref: inbox.get(db, ref) for ref, (_, _, done) in posted.items() if not done}
-            return posted, waiting, settled, store.continued(db, owner, now)
-
-        now = self._clock()
-        posted, waiting, unsettled, continued = await self._db(read)
-        for proposal in waiting:
-            if proposal.question is not None:
-                here = continued is not None and proposal.conversationId == continued
-                said, keyboard = words.question(proposal, here=here)
-            else:
-                said, keyboard = words.proposal(proposal)
-            message_id = await self.send(owner, said, "a Proposal to decide", keyboard)
-            await self._db(store.add_post, "proposal", proposal.id, owner, message_id)
-            if proposal.question is not None and message_id is not None and proposal.taskId:
-                # A reply to it is the answer, wherever its Task was asked.
-                await self._db(store.add_message, owner, message_id, proposal.taskId)
-        for ref, view in unsettled.items():
-            if view is not None and view.status == "waiting":
-                continue
-            chat_id, message_id, _ = posted[ref]
-            if view is not None and message_id is not None:
-                await self.edit(chat_id, message_id, words.proposal_decided(view))
-            await self._db(store.settle, "proposal", ref)
-
-    async def _post_offers(self, owner: int) -> None:
-        def read(db: sqlite3.Connection):
-            posted = store.posted(db, "offer")
-            waiting = [
-                view
-                for offer_id in store.waiting_offers_under_telegram(db)
-                if offer_id not in posted and (view := skills.offer_view(db, offer_id)) is not None
-            ]
-            unsettled = {
-                ref: skills.offer_view(db, ref) for ref, (_, _, done) in posted.items() if not done
-            }
-            return posted, waiting, unsettled
-
-        posted, waiting, unsettled = await self._db(read)
-        for offer in waiting:
-            said, keyboard = words.offer(offer)
-            message_id = await self.send(owner, said, "a Skill offer", keyboard)
-            await self._db(store.add_post, "offer", offer.id, owner, message_id)
-        for ref, view in unsettled.items():
-            if view is not None and view.status == "waiting":
-                continue
-            chat_id, message_id, _ = posted[ref]
-            if view is not None and message_id is not None:
-                await self.edit(chat_id, message_id, view.line)
-            await self._db(store.settle, "offer", ref)
+        for task_id in await self._db(store.with_status, owner):
+            self.follow(task_id)
+        await self._delivery.deliver()
 
     async def stop(self) -> None:
         """Stops writing to Telegram. An album still arriving is handled as it stands first."""
@@ -908,3 +892,4 @@ class TelegramBot:
         for job in pending:
             job.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        await self._delivery.aclose()

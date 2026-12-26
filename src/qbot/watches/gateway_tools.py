@@ -94,10 +94,7 @@ def _key_of(words: str, _proposed_at: datetime) -> str | None:
 def _where(ctx: ToolContext) -> tuple[service.Surface, str | None]:
     """Where the proposing Task answers: a watch made from it answers there."""
     thread = places.task_thread(ctx.db, ctx.task_id)
-    surface = (thread or "").partition(":")[0]
-    if surface == "slack" or surface == "telegram":
-        return surface, thread
-    return "web", None
+    return places.thread_surface(thread), thread
 
 
 def _already(watch: service.Watch) -> str:

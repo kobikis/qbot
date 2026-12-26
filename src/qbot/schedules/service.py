@@ -50,6 +50,7 @@ from qbot.schedules.tracked import (
     tracked_line,
     tracked_value_text,
 )
+from qbot.surfaces import places
 
 MAX_SCHEDULES = 50
 LATE_AFTER = timedelta(seconds=60)
@@ -297,13 +298,7 @@ def answers_on(schedule: Schedule) -> AnswersOn:
 
 def answers_on_thread(thread: str | None) -> AnswersOn:
     """The Surface a Schedule's `thread` names, or the web for none."""
-    match (thread or "").partition(":")[0]:
-        case "slack":
-            return "slack"
-        case "telegram":
-            return "telegram"
-        case _:
-            return "web"
+    return places.thread_surface(thread)
 
 
 def answer_at(db: sqlite3.Connection, now: datetime, number: int, thread: str | None) -> Schedule:

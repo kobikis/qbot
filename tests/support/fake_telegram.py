@@ -82,6 +82,10 @@ class _State:
         default_factory=list[Literal["network", "timeout"]]
     )
     refused_sends: int = 0
+    # Telegram can't be reached with any message or edit.
+    down: bool = False
+    # Words no message may hold: one that does is refused, the rest go through.
+    refused_words: str | None = None
     polls: int = 0
     next_update: int = 5000
     next_message: int = 100
@@ -214,6 +218,14 @@ class FakeTelegram:
         with self._lock:
             self._s.refused_sends += count
 
+    def set_down(self, down: bool) -> None:
+        with self._lock:
+            self._s.down = down
+
+    def refuse_words(self, words: str | None) -> None:
+        with self._lock:
+            self._s.refused_words = words
+
     # --- What tests read ---
 
     def messages(self, chat_id: int | None = None) -> list[Sent]:
@@ -272,7 +284,11 @@ class FakeTelegram:
         if method == "getUpdates":
             return await self._get_updates(params)
         with self._lock:
+            if self._s.down:
+                raise TelegramUnreachable("network")
             if method == "sendMessage":
+                if self._s.refused_words and self._s.refused_words in params["text"]:
+                    return _bad("message is not one Telegram takes")
                 if self._s.unreachable_sends:
                     raise TelegramUnreachable(self._s.unreachable_sends.pop(0))
                 if self._s.refused_sends:

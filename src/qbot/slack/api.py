@@ -31,6 +31,30 @@ class SlackApiError(Exception):
         self.code = code
 
 
+# Slack's errors that say nothing about the message: it couldn't be reached or answer, there were
+# too many at once, or it takes nothing from qbot's app now (its token is no longer good).
+_NOT_THE_MESSAGE = {
+    "timeout",
+    "unreachable",
+    "ratelimited",
+    "not_json",
+    "internal_error",
+    "fatal_error",
+    "request_timeout",
+    "service_unavailable",
+    "invalid_auth",
+    "not_authed",
+    "token_expired",
+    "token_revoked",
+    "account_inactive",
+}
+
+
+def not_the_message(code: str) -> bool:
+    """Whether the same message may get through later."""
+    return code in _NOT_THE_MESSAGE or code.startswith("http_5")
+
+
 @dataclass(frozen=True)
 class SlackMessage:
     """A message to post (in a thread when `thread_ts` is set), or, with `ts`, the new text and
