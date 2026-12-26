@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from httpx import AsyncBaseTransport
 from starlette.datastructures import State
 
+from qbot.access_log import log_paths_only
 from qbot.auth.ceremonies import Ceremonies
 from qbot.auth.guard import local_only
 from qbot.browser.driver import BrowserDriver
@@ -212,6 +213,7 @@ def create_app(
         await github_api.aclose()
         await railways.aclose()
 
+    log_paths_only()
     app = FastAPI(title="qbot", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state = state
     app.state.settings = settings

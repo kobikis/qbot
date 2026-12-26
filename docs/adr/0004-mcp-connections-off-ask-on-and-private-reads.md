@@ -77,8 +77,9 @@ any other. There is no MCP client on the agent's side (no LangChain MCP adapter)
   connection and to the definition the Owner reviewed, so it doesn't carry to a connection added
   again under the same name, or to a tool the server changed since.
 - **Untrusted text.** A tool's description (cut to 1,000 characters), its schema and every answer
-  are the server's own words: the agent gets them marked as such, the answer capped; the Owner
-  sees them as plain text. Content that isn't text is named, not passed on.
+  are the server's own words: the agent gets them marked as such, the answer capped (a JSON
+  answer first loses the blank space between its values, never a value); the Owner sees them as
+  plain text. Content that isn't text is named, not passed on.
 - **Closing.** Every MCP tool is a private read held by its connection's operator, and marks the
   Task as having read external content; each is an outbound tool of that operator, open after
   another operator's read only if the Owner let the connection receive what qbot read.

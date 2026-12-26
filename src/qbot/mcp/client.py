@@ -99,6 +99,23 @@ class CallResult:
     structured: Any = None
 
 
+# A JSON string, kept as it is, or the blank space between two values.
+_STRING_OR_GAP = re.compile(r'("[^"\\]*(?:\\.[^"\\]*)*")|[ \t\r\n]+')
+
+
+def _without_gaps(text: str) -> str:
+    """A JSON answer without the blank space it was laid out with, over a quarter of Gmail's:
+    an answer is cut to a length for the model, so more of it fits. Every value stays letter for
+    letter as the server sent it, and so does text that isn't one JSON object or list."""
+    if not text.lstrip().startswith(("{", "[")):
+        return text
+    try:
+        json.loads(text)
+    except ValueError, RecursionError:
+        return text
+    return _STRING_OR_GAP.sub(r"\1", text)
+
+
 def _content_text(content: list[Any]) -> str:
     parts: list[str] = []
     for part in content:
@@ -106,7 +123,7 @@ def _content_text(content: list[Any]) -> str:
         kind: Any = item.get("type")
         text: Any = item.get("text")
         if kind == "text" and isinstance(text, str):
-            parts.append(text)
+            parts.append(_without_gaps(text))
         else:
             shown = (
                 kind if isinstance(kind, str) and re.match(r"^[\x21-\x7e]{1,40}$", kind) else "?"

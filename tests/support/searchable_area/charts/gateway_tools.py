@@ -36,7 +36,10 @@ def _describe(_: ToolContext, args: Text) -> ProposalText:
     return ProposalText(title="Rate a share", detail=args.text)
 
 
-def _tool(name: str, description: str, **extra: object) -> GatewayTool[Text]:
+ASKS = ProposalKind(id="mcp_call", label="MCP call", describe=_describe)
+
+
+def fake_tool(name: str, description: str, **extra: object) -> GatewayTool[Text]:
     return GatewayTool(
         name=name,
         description=description,
@@ -49,18 +52,18 @@ def _tool(name: str, description: str, **extra: object) -> GatewayTool[Text]:
 
 
 tools = [
-    _tool("read_notes", "Reads the Owner's notes.", private_read=True),
-    _tool(
+    fake_tool("read_notes", "Reads the Owner's notes.", private_read=True),
+    fake_tool(
         "charts__get_quote",
         "The current price of a share, by its ticker.",
         outbound=CHARTS,
         searchable=True,
     ),
-    _tool(
+    fake_tool(
         "charts__get_rating",
         "Analysts' rating of a share.",
         outbound=CHARTS,
         searchable=True,
-        proposal=ProposalKind(id="mcp_call", label="MCP call", describe=_describe),
+        proposal=ASKS,
     ),
 ]
