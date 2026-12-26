@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from qbot.conversations import store as conversations
 from qbot.lists.web_reply import page_of
 from qbot.model.catalog import claude_model_problem
+from qbot.notes.pages import note_page
 from qbot.surfaces.intake import (
     AnswerRefused,
     CommandAnswered,
@@ -23,6 +24,7 @@ from qbot.surfaces.intake import (
     InConversation,
     Intake,
     ListAnswered,
+    NoteSaved,
     OwnerMessage,
     QuestionAnswered,
     SkillAsked,
@@ -104,9 +106,10 @@ class _FromWeb:
 async def ask(
     body: Ask, tasks: TasksDep, request: Request, response: Response
 ) -> TaskView | CommandReply:
-    """Answers a chat command itself (200, no Task). In a Conversation whose Task waits on a
-    Question, a message with no files is its answer (200, that Task). Otherwise starts a Task, in
-    the named Conversation or a new one, or queues it behind the Conversation's Task at work."""
+    """Saves a Note (`note …`) or answers a chat command itself (200, no Task). In a Conversation
+    whose Task waits on a Question, a message with no files is its answer (200, that Task).
+    Otherwise starts a Task, in the named Conversation or a new one, or queues it behind the
+    Conversation's Task at work."""
     text = body.text.strip()
     if text == "":
         raise HTTPException(status_code=400, detail=EMPTY)
@@ -158,11 +161,14 @@ def _reply(happened: Happened) -> CommandReply:
             return CommandReply(reply=list_words(open_), open=TODOS)
         case ListAnswered(_, reply) if not reply.refused:
             return CommandReply(reply=reply.text, open=page_of(reply))
+        case NoteSaved(words, note_id) if note_id is not None:
+            saved, _, not_held = words.partition("\n")
+            return CommandReply(reply=saved, open=note_page(note_id), notice=not_held or None)
         case SkillAsked():
             return CommandReply(reply=SAVE_AS_SKILL, open=None)
         case ListAnswered(_, reply):
             raise HTTPException(status_code=400, detail=reply.text)
-        case CommandRefused(words) | AnswerRefused(words):
+        case NoteSaved(words) | CommandRefused(words) | AnswerRefused(words):
             raise HTTPException(status_code=400, detail=words)
         case FilesNotTaken(words, _, status):
             raise HTTPException(status_code=status, detail=words)

@@ -178,6 +178,33 @@ def test_a_command_says_the_files_sent_with_it_werent_used(owner: TestClient) ->
     assert owner.get("/api/tasks").json() == []
 
 
+def test_note_saves_a_note_with_its_files_and_links_to_it(owner: TestClient) -> None:
+    files = [
+        _file("receipt.png", "image/png", PHOTO),
+        _file("bill.pdf", "application/pdf", b"%PDF-1.7"),
+    ]
+
+    response = owner.post(
+        "/api/tasks", json={"text": "Note Receipt\nfrom the shop", "files": files}
+    )
+
+    [note] = owner.get("/api/notes").json()["notes"]
+    assert (note["title"], note["text"]) == ("Receipt", "Receipt\nfrom the shop")
+    assert [a["name"] for a in note["attachments"]] == ["receipt.png"]
+    assert response.status_code == 200
+    reply = response.json()
+    assert (reply["reply"], reply["open"]) == ("Saved note: Receipt", f"/notes?note={note['id']}")
+    assert reply["notice"].startswith("It doesn't hold bill.pdf: ")
+    assert owner.get("/api/tasks").json() == []
+
+
+def test_a_message_about_notes_is_still_a_question(owner: TestClient) -> None:
+    response = owner.post("/api/tasks", json={"text": "notes about Lisbon?"})
+
+    assert response.status_code == 201
+    assert owner.get("/api/notes").json()["notes"] == []
+
+
 def test_an_image_too_large_for_the_model_is_refused(owner: TestClient) -> None:
     files = [_file("scan.png", "image/png", PNG + bytes(5 * 1024 * 1024))]
 

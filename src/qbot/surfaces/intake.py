@@ -5,7 +5,7 @@ own way, with its own buttons.
 
 The order, which is the rule:
 
-1. **`note …`**, on Slack and Telegram, saves a Note with the message's files.
+1. **`note …`** saves a Note with the message's files.
 2. **A chat command** is answered by the app, with no model. No file is read for one.
 3. **What the Owner recorded** is heard, and its words are the question. They are never a command
    or a Note: a word heard wrong mustn't change anything by itself.
@@ -46,8 +46,8 @@ from qbot.tasks.service import TaskService, TaskView, UnknownConversation
 from qbot.todos.store import TodoView
 from qbot.todos.words import is_todo_list
 
-# The Surfaces where `note …` saves a Note, as its title names them.
-SURFACE_NAMES = {"slack": "Slack", "telegram": "Telegram"}
+# As the title of a Note with no words names them.
+SURFACE_NAMES = {"web": "web chat", "slack": "Slack", "telegram": "Telegram"}
 
 
 # --- What a Surface hands over ---
@@ -123,6 +123,8 @@ class NoteSaved:
     """`note …`: `words` say how it went."""
 
     words: str
+    note_id: str | None
+    """None when it couldn't be saved."""
 
 
 @dataclass(frozen=True)
@@ -238,8 +240,7 @@ class Intake:
 
     async def take(self, message: OwnerMessage) -> Happened:
         """Does what the Owner's message asks. Its words, or its files, aren't both missing."""
-        named = SURFACE_NAMES.get(message.surface)
-        note = None if named is None else parse_chat_note(message.text, named, self._clock())
+        note = parse_chat_note(message.text, SURFACE_NAMES[message.surface], self._clock())
         try:
             if note is not None:
                 return await self._save_note(message, note)
@@ -258,9 +259,8 @@ class Intake:
         """A file that can't be read stops the Note; one a Note can't hold is named."""
         read = await self._read(await self._files(message))
         held = [(file.name, file.mime_type, file.data) for file in read]
-        return NoteSaved(
-            await actions.save_note(self._database, self._data_dir, self._clock, note, held)
-        )
+        saved = await actions.save_note(self._database, self._data_dir, self._clock, note, held)
+        return NoteSaved(saved.words, saved.id)
 
     async def _command(self, message: OwnerMessage) -> CommandDone | None:
         text = message.text

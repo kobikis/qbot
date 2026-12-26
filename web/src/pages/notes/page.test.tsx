@@ -132,6 +132,21 @@ test("a List shows its entries in a table, its open items, and its ticked ones u
   expect(calls.find((call) => call.key === "PATCH /api/lists/l1")?.body).toEqual({ change: { type: "clear" } });
 });
 
+test("?note= opens the Note the chat saved", async () => {
+  const saved = { ...groceries, id: "n9", title: "Dentist on Friday", text: "Dentist on Friday\nbring the forms", items: null };
+  serve({
+    "GET /api/notes": () => [200, { notes: [], total: 0 }],
+    "GET /api/notes/n9": () => [200, saved],
+  });
+  render(
+    <MemoryRouter initialEntries={["/notes?note=n9"]}>
+      <NotesPage />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Dentist on Friday" })).toBeTruthy();
+});
+
 test("?list= opens a List, and &delete=1 asks Delete or Keep at once", async () => {
   serve({
     "GET /api/notes": () => [200, { notes: [groceries], total: 1 }],

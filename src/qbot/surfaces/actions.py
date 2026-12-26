@@ -210,26 +210,34 @@ async def save_as_skill(
         raise ActionRefused(str(refused)) from None
 
 
+@dataclass(frozen=True)
+class SavedNote:
+    words: str
+    """What to answer."""
+    id: str | None
+    """The Note; None when it couldn't be saved."""
+
+
 async def save_note(
     database: Database,
     data_dir: Path,
     clock: Clock,
     note: tuple[str, str],
     files: Sequence[tuple[str, str, bytes]] = (),
-) -> str:
+) -> SavedNote:
     """`note …` (`qbot.surfaces.words.parse_chat_note`): saves the Note with the message's files
-    (each a name, a type and its bytes), starting no Task. Returns what to answer, naming each
-    file the Note doesn't hold."""
+    (each a name, a type and its bytes), starting no Task. What to answer names each file the
+    Note doesn't hold."""
     notes = Notes(database, data_dir, clock)
     title, text = note
     try:
         saved = await asyncio.to_thread(notes.create, title, text)
     except NoteError as refused:
-        return f"Couldn't save the note: {refused.words}"
+        return SavedNote(f"Couldn't save the note: {refused.words}", None)
     reply = note_saved(saved.title)
     for name, mime_type, data in files:
         try:
             await asyncio.to_thread(notes.attach, saved.id, name, mime_type, data)
         except NoteError as refused:
             reply += f"\nIt doesn't hold {name}: {refused.words}"
-    return reply
+    return SavedNote(reply, saved.id)
