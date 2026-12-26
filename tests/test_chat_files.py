@@ -15,6 +15,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from qbot.agent.protocol import TaskRequest
 from qbot.db import Database
 from qbot.settings import Settings
+from qbot.surfaces.words import FILES_UNUSED
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
 from support.clients import local_client, register_owner
@@ -162,6 +163,46 @@ def test_files_a_message_cant_carry_are_refused_in_words_and_start_no_task(
     assert response.status_code in (413, 415, 422)
     assert response.json() == {"detail": detail}
     assert owner.get("/api/tasks").json() == []
+
+
+def test_a_command_says_the_files_sent_with_it_werent_used(owner: TestClient) -> None:
+    files = [_file("router.png", "image/png", PHOTO)]
+
+    with_files = owner.post("/api/tasks", json={"text": "todo pay rent", "files": files})
+    without = owner.post("/api/tasks", json={"text": "todos"})
+
+    assert with_files.status_code == 200
+    assert with_files.json()["reply"] == "Added to-do #1: pay rent"
+    assert with_files.json()["notice"] == FILES_UNUSED
+    assert "notice" not in without.json()
+    assert owner.get("/api/tasks").json() == []
+
+
+def test_note_saves_a_note_with_its_files_and_links_to_it(owner: TestClient) -> None:
+    files = [
+        _file("receipt.png", "image/png", PHOTO),
+        _file("bill.pdf", "application/pdf", b"%PDF-1.7"),
+    ]
+
+    response = owner.post(
+        "/api/tasks", json={"text": "Note Receipt\nfrom the shop", "files": files}
+    )
+
+    [note] = owner.get("/api/notes").json()["notes"]
+    assert (note["title"], note["text"]) == ("Receipt", "Receipt\nfrom the shop")
+    assert [a["name"] for a in note["attachments"]] == ["receipt.png"]
+    assert response.status_code == 200
+    reply = response.json()
+    assert (reply["reply"], reply["open"]) == ("Saved note: Receipt", f"/notes?note={note['id']}")
+    assert reply["notice"].startswith("It doesn't hold bill.pdf: ")
+    assert owner.get("/api/tasks").json() == []
+
+
+def test_a_message_about_notes_is_still_a_question(owner: TestClient) -> None:
+    response = owner.post("/api/tasks", json={"text": "notes about Lisbon?"})
+
+    assert response.status_code == 201
+    assert owner.get("/api/notes").json()["notes"] == []
 
 
 def test_an_image_too_large_for_the_model_is_refused(owner: TestClient) -> None:
