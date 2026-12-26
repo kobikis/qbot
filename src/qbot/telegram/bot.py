@@ -395,13 +395,13 @@ class TelegramBot:
             await self.send(chat_id, words.TEXT_ONLY, "the text-only reply")
             return
         fresh = _NEW.fullmatch(said)
-        text = said if fresh is None else (fresh[1] or "").strip()
+        typed = said if fresh is None else (fresh[1] or "").strip()
         if fresh is not None:
             await self._db(lambda db: store.set_fresh(db, chat_id, True))
-            if not text and not files:
+            if not typed and not files:
                 await self.send(chat_id, words.NEW_CONVERSATION, "the new-conversation reply")
                 return
-        text = as_words(text)
+        text = as_words(typed)
         if text.strip().lower() in ("start", "help"):
             await self.send(chat_id, words.HELP, "the help reply")
             return
@@ -417,7 +417,7 @@ class TelegramBot:
             has_files=bool(files),
             start_new_if_gone=True,
             thread=place(chat_id),
-            only_a_command=said.startswith("/"),
+            only_a_command=typed.startswith("/"),
             then=followed,
         )
         happened = await self._intake.take(message)
