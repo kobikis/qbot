@@ -5,6 +5,7 @@ test (`support.agents.DyingAgent`); Docker is never run."""
 
 import asyncio
 import json
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from qbot.agent.fake_model import plan_call, scripted
 from qbot.agent.gateway_client import GatewayClient
@@ -23,6 +24,7 @@ from qbot.agent.run import run_task
 from qbot.container.docker import DOCKER_NOT_RUNNING
 from qbot.db import Database
 from qbot.gateway import Gateway
+from qbot.gateway.tools import GatewayTool, ToolContext, ToolInput, ToolRegistry, ToolResult
 from qbot.settings import Settings
 from qbot.tasks.runner import AgentUnavailable
 from qbot.tasks.service import STOPPED_TWICE, WAITING
@@ -47,7 +49,12 @@ def _script(*, die_at: tuple[int, ...] = ()) -> Script:
 
 @contextmanager
 def _qbot(
-    settings: Settings, authenticator: SoftAuthenticator, script: Script, *, register: bool = True
+    settings: Settings,
+    authenticator: SoftAuthenticator,
+    script: Script,
+    *,
+    register: bool = True,
+    gateway_tools: ToolRegistry | None = None,
 ) -> Generator[tuple[TestClient, DyingAgent]]:
     made: list[DyingAgent] = []
 
@@ -55,7 +62,7 @@ def _qbot(
         made.append(DyingAgent(gateway, script))
         return made[0]
 
-    with local_client(settings, agent_runner=runner) as client:
+    with local_client(settings, agent_runner=runner, gateway_tools=gateway_tools) as client:
         _app(client).state.tasks.agent.retry_every = FAST_RETRY
         if register:
             register_owner(client, authenticator)
@@ -132,6 +139,52 @@ def test_a_task_whose_agent_dies_twice_fails_saying_so(
     assert STOPPED_TWICE == "Couldn't finish: qbot's agent stopped twice. Ask again."
     assert view["answer"] is None
     assert len(agent.requests) == 2
+
+
+class _Nothing(ToolInput):
+    pass
+
+
+def _packed(ctx: ToolContext, _: _Nothing) -> ToolResult:
+    ctx.add_answer_line("Packed 1 bag.")
+    return ToolResult(text="Packed.")
+
+
+def _once_a_task() -> ToolRegistry:
+    """A tool a Task may call once, which says so under the answer."""
+    return ToolRegistry(
+        [
+            GatewayTool(
+                name="pack",
+                description="Packs the bag.",
+                step="Packing the bag",
+                input=_Nothing,
+                run=_packed,
+                max_calls_per_task=1,
+            )
+        ]
+    )
+
+
+def _pack(call_id: str) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": "pack", "args": {}, "id": call_id}])
+
+
+def test_a_resumed_task_keeps_its_answers_lines_and_its_count_of_tool_calls(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    script = Script(_pack("c1"), _pack("c2"), "All packed.", die_at=(2,))
+    with _qbot(settings, authenticator, script, gateway_tools=_once_a_task()) as (client, agent):
+        view = _ended(client, _ask(client)["id"])
+
+    assert [request.resume for request in agent.requests] == [False, True]
+    assert view["answer"] == "All packed."
+    # Only the run that died packed the bag: its line is still under the answer.
+    assert view["lines"] == ["Packed 1 bag."]
+    # And its call still counts: the resumed run's own is one too many.
+    refused = script.seen[-1][-1]
+    assert isinstance(refused, ToolMessage)
+    assert "pack has been called its 1 times for this Task" in str(refused.content)
 
 
 def test_while_the_agent_cant_start_tasks_queue_then_run_in_order_once_its_back(
@@ -334,6 +387,69 @@ def test_tasks_still_queued_when_qbot_stops_mid_drain_arent_charged_a_stop(
     # "second" never ran before qbot stopped: its first run isn't a resume.
     assert after["answer"] == "Answered second."
     assert "second" not in agent.resumed
+
+
+class PlayedAgent:
+    """Each run plays the next of `plays`: "hangs" (until it is cancelled), "stops" (as a killed
+    container does), or an answer. Until `ready` is set it is still being prepared."""
+
+    def __init__(self, *plays: str) -> None:
+        self.plays = list(plays)
+        self.ready = threading.Event()
+        self.ready.set()
+        self.hanging = threading.Event()
+
+    async def prepare(self) -> None:
+        while not self.ready.is_set():
+            await asyncio.sleep(0.01)
+
+    async def run(self, request: TaskRequest) -> AsyncIterator[str]:
+        play = self.plays.pop(0)
+        if play == "hangs":
+            self.hanging.set()
+            await asyncio.Event().wait()
+        if play != "stops":
+            yield json.dumps({"type": "answer", "text": play})
+
+
+def test_a_task_running_when_qbot_shuts_down_resumes_and_isnt_charged_a_stop(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    agent = PlayedAgent("hangs", "stops", "Fly Tuesday.")
+    with local_client(settings, agent_runner=lambda _: agent) as client:
+        register_owner(client, authenticator)
+        task = _ask(client)
+        assert agent.hanging.wait(5)
+
+    with local_client(settings, agent_runner=lambda _: agent) as client:
+        sign_in(client, authenticator)
+        view = _ended(client, task["id"])
+
+    # The agent stopped under it once since, which it may: qbot's own restart wasn't the first.
+    assert (view["status"], view["answer"]) == ("done", "Fly Tuesday.")
+    assert agent.plays == []
+
+
+def test_while_qbot_starts_with_tasks_left_the_agent_is_restarting_and_new_ones_queue(
+    settings: Settings, authenticator: SoftAuthenticator
+) -> None:
+    agent = PlayedAgent("hangs", "First answer.", "Second answer.")
+    with local_client(settings, agent_runner=lambda _: agent) as client:
+        register_owner(client, authenticator)
+        left = _ask(client, "first")
+        assert agent.hanging.wait(5)
+
+    agent.ready.clear()
+    with local_client(settings, agent_runner=lambda _: agent) as client:
+        sign_in(client, authenticator)
+        assert _agent_status(client) == {"state": "restarting", "problem": None, "waiting": 1}
+        new = _ask(client, "second")
+        assert (new["status"], new["notice"]) == ("queued", WAITING)
+
+        agent.ready.set()
+        first, second = _ended(client, left["id"]), _ended(client, new["id"])
+
+    assert (first["answer"], second["answer"]) == ("First answer.", "Second answer.")
 
 
 def _leave_working(client: TestClient, task_id: str, *, stops: int) -> None:
