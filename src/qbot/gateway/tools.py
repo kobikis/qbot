@@ -120,7 +120,6 @@ from starlette.datastructures import State
 
 from qbot.db import Database
 from qbot.deps import Clock
-from qbot.gateway.anthropic import Refused
 
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 MAX_CALLS_LIMIT = 100
@@ -204,12 +203,27 @@ class ToolContext:
     call_id: str | None = None
 
 
-class ToolRefused(Refused):
+type RefusalKind = Literal[
+    "unknown", "over-cap", "bad-arguments", "closed", "not-approved", "by-the-tool", "failed"
+]
+"""Why a call got no result (`qbot.gateway.tool_call`)."""
+
+
+class CallRefused(Exception):
+    """A tool call got no result: `words` go to the model as the call's error."""
+
+    def __init__(self, kind: RefusalKind, words: str) -> None:
+        super().__init__(words)
+        self.kind: RefusalKind = kind
+        self.words = words
+
+
+class ToolRefused(CallRefused):
     """A tool couldn't do what was asked (GitHub isn't connected, or answered 404): `words` go to
     the model as the call's error. Nothing is recorded for the call: no private read."""
 
     def __init__(self, words: str) -> None:
-        super().__init__(502, words)
+        super().__init__("by-the-tool", words)
 
 
 type ToolRun[I] = Callable[[ToolContext, I], ToolResult | Awaitable[ToolResult]]
