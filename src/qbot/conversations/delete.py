@@ -38,8 +38,6 @@ BY_TASK = {
     "task_private_reads": "task_id",
     "telegram_messages": "task_id",
     "telegram_status": "task_id",
-    # Unused since qbot#152, with `telegram_posts` below, until qbot#154 drops them.
-    "telegram_tasks": "task_id",
     "watch_firings": "task_id",
 }
 # Rows that go with the Conversation. `agent_checkpoint_writes.task_id` is LangGraph's own.
@@ -82,13 +80,12 @@ def delete(db: sqlite3.Connection, conversation_id: str) -> None:
     )
     forget_conversation(db, conversation_id)
     # Which messages showed its Proposals and offers, on Slack and Telegram.
-    for table in ("surface_messages", "telegram_posts"):
-        for kind, source in (("proposal", "proposals"), ("offer", "skill_offers")):
-            db.execute(
-                f"DELETE FROM {table} WHERE kind = ? AND ref IN "  # noqa: S608 - names above
-                f"(SELECT id FROM {source} WHERE task_id IN ({tasks}))",
-                (kind, conversation_id),
-            )
+    for kind, source in (("proposal", "proposals"), ("offer", "skill_offers")):
+        db.execute(
+            "DELETE FROM surface_messages WHERE kind = ? AND ref IN "  # noqa: S608 - names above
+            f"(SELECT id FROM {source} WHERE task_id IN ({tasks}))",
+            (kind, conversation_id),
+        )
     # A Skill drafted from it, in a Conversation of its own, holds the request it came from.
     db.execute(f"DELETE FROM skill_drafts WHERE source_task_id IN ({tasks})", mine)  # noqa: S608
     db.execute(

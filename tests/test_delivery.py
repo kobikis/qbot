@@ -16,6 +16,7 @@ from qbot.db import Database
 from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
 from qbot.tasks.runner import InProcessAgentRunner
+from qbot.telegram import store as telegram
 from support.approval_area.demo_send.gateway_tools import SENT
 from support.authenticator import SoftAuthenticator
 from support.clients import FakeClock, local_client, register_owner
@@ -292,23 +293,27 @@ def _tick(phone: Phone) -> None:
 THE_MOVE = "0029_one_delivery.sql"
 
 
+def _add_migrations(folder: Path, wanted: Callable[[str], bool]) -> None:
+    for source in files("qbot").joinpath("migrations").iterdir():
+        if source.name.endswith(".sql") and wanted(source.name):
+            (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 @pytest.fixture
 def before(tmp_path: Path) -> tuple[Database, Path]:
     """A database as it was before Telegram's rows moved, and its folder of migrations."""
     folder = tmp_path / "migrations"
     folder.mkdir()
-    for source in files("qbot").joinpath("migrations").iterdir():
-        if source.name.endswith(".sql") and source.name < THE_MOVE:
-            (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    _add_migrations(folder, lambda name: name < THE_MOVE)
     database = Database(tmp_path / "qbot.db", migrations=folder)
     database.migrate()
     return database, folder
 
 
 def _upgrade(database: Database, folder: Path) -> None:
-    source = files("qbot").joinpath("migrations", THE_MOVE)
-    (folder / THE_MOVE).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-    assert database.migrate() == [THE_MOVE]
+    """Every migration since, as an install that skipped some versions runs them."""
+    _add_migrations(folder, lambda name: name >= THE_MOVE)
+    assert database.migrate()[0] == THE_MOVE
 
 
 def _insert(db: sqlite3.Connection, table: str, **values: Any) -> None:
@@ -348,6 +353,7 @@ def test_the_upgrade_carries_over_what_telegram_sent(before: tuple[Database, Pat
             status_message=8,
             asked_at=at,
         )
+        _insert(db, "telegram_messages", chat_id=42, message_id=6, task_id="old")
         _insert(
             db,
             "schedules",
@@ -397,4 +403,7 @@ def test_the_upgrade_carries_over_what_telegram_sent(before: tuple[Database, Pat
             "p-done": ("10", "approved"),
             "p-lost": ("", "waiting"),
         }
-        assert db.execute("SELECT count(*) FROM telegram_tasks").fetchone()[0] == 2
+        # The old tables are gone (qbot#154); a reply to an earlier message still finds its Task.
+        old = "SELECT name FROM sqlite_master WHERE name IN ('telegram_tasks', 'telegram_posts')"
+        assert db.execute(old).fetchall() == []
+        assert telegram.task_of_message(db, 42, 6) == "old"
