@@ -47,7 +47,6 @@ from qbot.conversations import store as conversations
 from qbot.db import Database
 from qbot.deps import Clock, timestamp
 from qbot.hearing.hearing import Ears
-from qbot.lists.items import ShowList
 from qbot.skills.drafts import SaveAsSkill
 from qbot.slack import files as slack_files
 from qbot.slack import render
@@ -355,10 +354,10 @@ class SlackSurface:
                 await self._save_as_skill(asked, where, in_thread)
             case TodosListed(open_):
                 await self._privately(where, direct, render.todos(open_))
-            case ListAnswered(command, reply):
+            case ListAnswered(reply):
                 if reply.confirm_delete is not None:
                     rendered = render.confirm_delete(reply.text, reply.confirm_delete.list_id)
-                elif reply.shown is not None and isinstance(command, ShowList):
+                elif reply.shown is not None and reply.whole:
                     rendered = render.a_list(reply.shown)
                 else:
                     rendered = render.words(reply.text)

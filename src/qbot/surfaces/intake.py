@@ -143,7 +143,6 @@ class TodosListed:
 class ListAnswered:
     """A List command: what it did, was refused, or asks (`reply.confirm_delete`)."""
 
-    command: ListCommand
     reply: list_chat.ListReply
 
 
@@ -269,7 +268,7 @@ class Intake:
         if is_todo_list(text):
             return TodosListed(await actions.open_todos(self._database, self._clock))
         if (command := parse_list_command(text)) is not None:
-            return ListAnswered(command, await asyncio.to_thread(self._list, command))
+            return ListAnswered(await asyncio.to_thread(self._list, command))
         try:
             # In a worker thread: a command's writes may wait for SQLite's lock (`qbot.db`).
             reply = await asyncio.to_thread(

@@ -21,7 +21,7 @@ from qbot.tasks.external_reads import PROPOSED_AFTER
 from qbot.tasks.runner import InProcessAgentRunner
 from qbot.telegram.api import MAX_MESSAGE_LENGTH
 from qbot.telegram.service import OWNER_SECRET, TOKEN_SECRET
-from qbot.telegram.words import IN_CHAT
+from qbot.telegram.words import HELP, IN_CHAT
 from support.agents import TalkingModels
 from support.approval_area.demo_reply.gateway_tools import REPLIES
 from support.approval_area.demo_send.gateway_tools import SENT
@@ -385,6 +385,54 @@ class TestConversations:
         assert self._conversation(phone, "Flights to Rome?") != self._conversation(
             phone, "Best ramen in Tel Aviv?"
         )
+
+    def test_words_after_slash_new_are_the_fresh_conversations_first_message(
+        self, phone: Phone
+    ) -> None:
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+
+        phone.telegram.message(OWNER, "/new Flights to Rome?")
+        eventually(
+            lambda: any(t.startswith("Answer to Flights to Rome?") for t in phone.to_owner())
+        )
+
+        assert self._conversation(phone, "Flights to Rome?") != self._conversation(
+            phone, "Best ramen in Tel Aviv?"
+        )
+
+    def test_slash_new_in_a_reply_still_starts_a_fresh_conversation(self, phone: Phone) -> None:
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+
+        phone.telegram.reply(OWNER, "/new Flights to Rome?", phone.last().message_id)
+        eventually(
+            lambda: any(t.startswith("Answer to Flights to Rome?") for t in phone.to_owner())
+        )
+
+        assert self._conversation(phone, "Flights to Rome?") != self._conversation(
+            phone, "Best ramen in Tel Aviv?"
+        )
+
+    def test_a_photo_captioned_slash_new_starts_a_fresh_conversation(self, phone: Phone) -> None:
+        self._exchange(phone, "Best ramen in Tel Aviv?")
+
+        phone.telegram.file(OWNER, FakeFile("photo", JPEG, caption="/new"))
+        eventually(
+            lambda: any(t.startswith("Answer to Here are some files.") for t in phone.to_owner())
+        )
+
+        assert self._conversation(phone, "Here are some files.") != self._conversation(
+            phone, "Best ramen in Tel Aviv?"
+        )
+
+    def test_an_unknown_slash_command_gets_the_help_even_after_slash_new(
+        self, phone: Phone
+    ) -> None:
+        phone.telegram.message(OWNER, "/nonsense")
+        eventually(lambda: phone.to_owner() == [HELP])
+        phone.telegram.message(OWNER, "/new /nonsense")
+        eventually(lambda: phone.to_owner() == [HELP, HELP])
+
+        assert phone.client.get("/api/tasks").json() == []
 
     def test_a_message_while_the_task_works_is_queued_then_answered(
         self, phone: Phone, models: TalkingModels
