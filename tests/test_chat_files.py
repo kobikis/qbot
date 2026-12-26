@@ -174,7 +174,7 @@ def test_a_command_says_the_files_sent_with_it_werent_used(owner: TestClient) ->
     assert with_files.status_code == 200
     assert with_files.json()["reply"] == "Added to-do #1: pay rent"
     assert with_files.json()["notice"] == FILES_UNUSED
-    assert without.json()["notice"] is None
+    assert "notice" not in without.json()
     assert owner.get("/api/tasks").json() == []
 
 

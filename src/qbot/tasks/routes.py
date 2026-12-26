@@ -73,8 +73,8 @@ class CommandReply(BaseModel):
 
     reply: str
     open: str | None
-    # What else to say of it: the message's files weren't used, say.
-    notice: str | None = None
+    # What else to say of it, if anything: the message's files weren't used, say.
+    notice: str | None = Field(default=None, exclude_if=lambda notice: notice is None)
 
 
 class _FromWeb:
