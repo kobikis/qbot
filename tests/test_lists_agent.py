@@ -1,7 +1,7 @@
 """The agent and the Owner's Lists (qbot#10): it adds items straight to a List, capped and tagged
 as its own, and says so under the answer; a changed value is a Proposal the Owner approves in the
-Inbox; it never ticks, removes or deletes. A List holding its items counts as external content
-for a Task that reads it."""
+Inbox; it ticks and unticks items, and never removes or deletes. A List holding its items
+counts as external content for a Task that reads it."""
 
 import time
 from collections.abc import Iterator
@@ -52,7 +52,7 @@ def _say(gateway: Gateway, text: str) -> str:
     return answered.text
 
 
-def test_the_agent_gets_add_and_a_value_change_to_propose_and_nothing_to_tick_or_remove(
+def test_the_agent_gets_add_tick_and_a_value_change_to_propose_and_nothing_to_remove(
     gateway: Gateway,
 ) -> None:
     tools = {tool.name: tool for tool in gateway.tools.all()}
@@ -64,7 +64,7 @@ def test_the_agent_gets_add_and_a_value_change_to_propose_and_nothing_to_tick_or
     assert change.proposal is not None
     assert change.proposal.label == "List value"
     assert not [name for name in tools if "list" in name and name not in {
-        "add_list_items", "change_list_value"}]  # fmt: skip
+        "add_list_items", "tick_list_items", "change_list_value"}]  # fmt: skip
 
 
 def test_adds_items_and_entries_to_a_new_list_tagged_as_the_agents(gateway: Gateway) -> None:
@@ -112,6 +112,78 @@ def test_a_resumed_task_adding_again_adds_and_says_nothing_more(gateway: Gateway
     assert again == "Added to packing: passport."
     assert grant.answer_lines == ["Added 1 item to packing."]
     assert _say(gateway, "list packing") == "packing (1 open)\n☐ passport"
+
+
+def _tick(gateway: Gateway, grant: Grant, name: str, *items: str, **more: Any) -> str:
+    status, text = _call(gateway, grant, "tick_list_items", list=name, items=list(items), **more)
+    assert status == 200, text
+    return text
+
+
+def test_ticks_items_by_their_words_and_says_so_under_the_answer(gateway: Gateway) -> None:
+    _say(gateway, "list קניה: חלב, לחם, Eggs")
+    grant = open_task(gateway)
+
+    text = _tick(gateway, grant, "קניה", "לחם", "eggs")
+
+    assert text == "Ticked on קניה: לחם, Eggs."
+    assert grant.answer_lines == ["Ticked לחם, Eggs on קניה."]
+    assert _say(gateway, "list קניה") == "קניה (1 open)\n☐ חלב\n☑ לחם\n☑ Eggs"
+
+
+def test_ticking_again_changes_nothing_and_unticking_opens_it(gateway: Gateway) -> None:
+    _say(gateway, "list groceries: milk")
+    grant = open_task(gateway)
+    _tick(gateway, grant, "groceries", "milk")
+
+    # A Task resumed after the agent stopped runs its last step again.
+    assert _tick(gateway, grant, "groceries", "milk") == "Ticked already on groceries: milk."
+    assert _say(gateway, "list groceries") == "groceries (0 open)\n☑ milk"
+
+    assert _tick(gateway, grant, "groceries", "milk", done=False) == "Unticked on groceries: milk."
+    assert _say(gateway, "list groceries") == "groceries (1 open)\n☐ milk"
+    assert grant.answer_lines == ["Ticked milk on groceries.", "Unticked milk on groceries."]
+
+
+def test_says_what_is_there_when_the_list_or_an_item_isnt(gateway: Gateway) -> None:
+    _say(gateway, "list קניה: חלב")
+    _say(gateway, "list phones: bub: 1234")
+    grant = open_task(gateway)
+
+    no_list = _tick(gateway, grant, "קנייה", "חלב")
+    no_item = _tick(gateway, grant, "קניה", "לחם")
+    entry = _tick(gateway, grant, "phones", "bub")
+
+    assert no_list == (
+        "There's no list named קנייה. Nothing was changed. The Owner's lists: קניה, phones."
+    )
+    assert no_item == "Not on קניה: לחם. Its items: חלב."
+    assert entry == "Not on phones: bub. It has no items to tick."
+    assert grant.answer_lines == []
+    assert _say(gateway, "list קניה") == "קניה (1 open)\n☐ חלב"
+
+
+def test_many_ticked_items_are_counted_in_the_line(gateway: Gateway) -> None:
+    names = [f"item number {n} of the packing list" for n in range(5)]
+    _say(gateway, f"list packing: {', '.join(names)}")
+    grant = open_task(gateway)
+
+    _tick(gateway, grant, "packing", *names)
+
+    assert grant.answer_lines == ["Ticked 5 items on packing."]
+
+
+def test_ticking_a_list_with_the_agents_items_is_reading_external_content(
+    gateway: Gateway,
+) -> None:
+    _add(gateway, open_task(gateway, "task-0"), "packing", {"text": "passport"})
+    grant = open_task(gateway)
+
+    _tick(gateway, grant, "packing", "passport")
+
+    assert grant.read_private
+    with gateway.database.connect() as db:
+        assert has_read(db, grant.task_id)
 
 
 def test_says_which_limit_stopped_it(gateway: Gateway) -> None:

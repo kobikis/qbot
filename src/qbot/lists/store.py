@@ -6,14 +6,14 @@ its case, 200 items, 200 characters an item or value, 40 a key or name.
 
 Every function that writes begins with a write, so it takes the write lock first and waits for
 another writer rather than failing "database is locked" after a read. A route runs it inside
-`qbot.deps.writing`. The agent reaches only `add` (tagged `by="agent"`, values never changed) and,
-once the Owner approves its Proposal, `set_value` (`qbot.lists.gateway_tools`).
+`qbot.deps.writing`. The agent reaches only `add` (tagged `by="agent"`, values never changed),
+`tick` and, once the Owner approves its Proposal, `set_value` (`qbot.lists.gateway_tools`).
 """
 
 import sqlite3
 import uuid
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from qbot.deps import timestamp
@@ -237,6 +237,49 @@ def change(db: sqlite3.Connection, now: datetime, list_id: str, what: ListChange
             at = _at(note, what.item_id)
             items[at] = _edited(items[at], what)
     return _save(db, now, Contents(note.title, tuple(items)), note.id)
+
+
+@dataclass(frozen=True)
+class Ticked:
+    """What ticking (or unticking) items by their words did, each as the List has it."""
+
+    changed: list[str]
+    already: list[str]
+    """Those that were so already."""
+    missing: list[str]
+    """Words no plain item has, as given."""
+
+
+def tick(
+    db: sqlite3.Connection, now: datetime, name: str, texts: Sequence[str], *, done: bool
+) -> tuple[Ticked, Note]:
+    """Ticks the plain items with these words on the List of that name, or unticks them. It sets
+    rather than toggles, so doing it twice does nothing more. Raises ListRefused when there is no
+    such List."""
+    write_first(db)
+    found = named(db, name)
+    if found is None:
+        raise ListRefused(f"There's no list named {name}.", 404)
+    items = list(found.items or ())
+    changed: list[str] = []
+    already: list[str] = []
+    missing: list[str] = []
+    for text in texts:
+        at = [
+            position
+            for position, item in enumerate(items)
+            if isinstance(item, PlainItem) and list_words(item.text) == list_words(text)
+        ]
+        if not at:
+            missing.append(text)
+        for position in at:
+            item = items[position]
+            if not isinstance(item, PlainItem):
+                continue
+            (already if item.done == done else changed).append(item.text)
+            items[position] = replace(item, done=done)
+    saved = _save(db, now, Contents(found.title, tuple(items)), found.id) if changed else found
+    return Ticked(changed, already, missing), saved
 
 
 def set_value(
