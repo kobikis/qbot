@@ -163,5 +163,5 @@ Lists are Notes with items, on the Notes page or in any chat with no model: `lis
 `list phones: kobi: 054…` (a `key: value` entry; the same key again changes its value), `list groceries`,
 `list phones kobi`, `lists`, `list groceries remove eggs`, `list clear groceries` (the ticked ones) and
 `list delete groceries` (asks Delete or Keep). qbot may add items, tagged as its own; it changes a value
-only once you approve it in the Inbox, and never ticks, removes or deletes. At most 50 lists, 200 items a
-list, 200 characters an item, 40 a key or name.
+only once you approve it in the Inbox, ticks or unticks items when you say so ("I bought milk"), and
+never removes or deletes. At most 50 lists, 200 items a list, 200 characters an item, 40 a key or name.
