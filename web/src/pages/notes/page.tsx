@@ -38,7 +38,7 @@ interface Picked {
 
 const untitled = (note: Note) => note.title || "Untitled";
 
-/** The Notes page (only the Owner adds or changes a Note): newest first, with search; a Note's text and files; creating, editing and deleting one. Lists too (qbot#10): `?list=<id>` opens one, `&delete=1` with its Delete / Keep question (the chat's `list …` comes here). */
+/** The Notes page (only the Owner adds or changes a Note): newest first, with search; a Note's text and files; creating, editing and deleting one. Lists too (qbot#10): `?list=<id>` opens one, `&delete=1` with its Delete / Keep question (the chat's `list …` comes here); `?note=<id>` opens a Note (the chat's `note …`). */
 export default function NotesPage() {
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState<Loaded>(undefined);
@@ -47,10 +47,10 @@ export default function NotesPage() {
   const reload = useCallback(() => setReloads((count) => count + 1), []);
   const newNote = useRef<HTMLButtonElement>(null);
   const [params, setParams] = useSearchParams();
-  const asked = params.get("list");
+  const asked = params.get("list") ?? params.get("note");
   const askedDelete = params.get("delete") === "1";
 
-  // A List the chat named: opened once, then the address goes back to plain /notes.
+  // A List or a Note the chat named: opened once, then the address goes back to plain /notes.
   useEffect(() => {
     if (asked === null) return;
     getNote(asked).then(

@@ -63,6 +63,8 @@ export interface CommandReply {
   readonly reply: string;
   /** The page that shows what the command did, e.g. "/schedules". */
   readonly open: string | null;
+  /** What else to say of it: the message's files weren't used, say. */
+  readonly notice?: string | null;
 }
 
 export function isCommandReply(sent: Task | CommandReply): sent is CommandReply {

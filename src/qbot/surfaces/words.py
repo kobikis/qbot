@@ -102,6 +102,10 @@ LISTENING = "Listening…"
 HEARD_LENGTH = 1500
 FILES_ONLY = "Here are some files."
 """What a message with files and no words asks."""
+FILES_UNUSED = (
+    "I did that without the files on your message: only a question or `note` takes files."
+)
+"""Said after a chat command's reply, when the message had files (`qbot.surfaces.intake`)."""
 NOTE_TITLE_LENGTH = 80
 _NOTE = re.compile(r"note(?:\s|$)", re.I)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
