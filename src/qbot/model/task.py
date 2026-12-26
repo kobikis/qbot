@@ -96,7 +96,7 @@ class TaskModels:
             current = stored.load(db)
             spent = monthly.spent_usd(db, now, zone)
         if current.provider == "ollama":
-            if named is not None:
+            if named is not None and origin == "owner":
                 raise ModelUnavailable(routing.OLLAMA_REFUSAL)
             return ChosenModel(await self._on_ollama(current))
         if spent >= current.monthly_limit_usd:

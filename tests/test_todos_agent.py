@@ -15,6 +15,7 @@ from qbot.gateway import Gateway
 from qbot.gateway.grants import Grant
 from qbot.gateway.tools import discover_tools
 from qbot.settings import Settings
+from qbot.tasks import external_reads
 from qbot.tasks.prompt import area_prompt_parts
 from qbot.tasks.runner import InProcessAgentRunner
 from support.authenticator import SoftAuthenticator
@@ -157,6 +158,40 @@ def test_adds_none_once_the_list_holds_200_open(gateway: Gateway) -> None:
 
     assert text == "The Owner's to-do list is full (200 open), so it wasn't added. Tell the Owner."
     assert grant.answer_lines == ["The to-do list is full (200 open), so 1 wasn't added."]
+
+
+def _read(gateway: Gateway, grant: Grant) -> str:
+    with agent_client(gateway, grant) as client:
+        response = client.post("/tools/call", json={"name": "read_todos", "arguments": {}})
+    assert response.status_code == 200, response.text
+    return response.json()["content"][0]["text"]
+
+
+def test_reads_the_list_and_what_was_done_lately_so_nothing_is_added_twice(
+    gateway: Gateway,
+) -> None:
+    earlier = open_task(gateway, "task-0")
+    _call(gateway, earlier, text="Check the security alert", due="2027-01-15")
+    _call(gateway, earlier, text="Pay the electricity bill")
+    with gateway.database.connect() as db:
+        db.execute("UPDATE todos SET status = 'done', done_at = created_at WHERE text LIKE 'Pay%'")
+    grant = open_task(gateway)
+
+    text = _read(gateway, grant)
+
+    assert "Open:\n#1 Check the security alert (due 2027-01-15)" in text
+    assert "Done in the last 7 days:\n#2 Pay the electricity bill" in text
+    assert grant.read_private
+    # qbot wrote them, perhaps from a mail's words.
+    with gateway.database.connect() as db:
+        assert external_reads.has_read(db, grant.task_id)
+
+
+def test_an_empty_list_is_no_private_read(gateway: Gateway) -> None:
+    grant = open_task(gateway)
+
+    assert _read(gateway, grant) == "The Owner's to-do list is empty."
+    assert not grant.read_private
 
 
 def test_every_tasks_prompt_says_a_dated_to_do_is_how_the_owner_is_reminded(

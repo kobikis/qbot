@@ -14,10 +14,12 @@ import { textDirection } from "@/lib/text-direction";
 import {
   answersOnChoices,
   EMPTY_SCHEDULE_DRAFT,
+  modelChoices,
   scheduleBody,
   scheduleDraft,
   WEEKDAYS,
   type AnswersOn,
+  type ModelOption,
   type Schedule,
   type ScheduleDraft,
   type ScheduleList,
@@ -101,7 +103,7 @@ export default function SchedulesPage() {
           ) : (
             <ul aria-label="Schedules" className="m-0 flex list-none flex-col gap-2 p-0">
               {list.schedules.map((schedule) => (
-                <ScheduleRow key={schedule.number} schedule={schedule} surfaces={list.surfaces} onChanged={load} />
+                <ScheduleRow key={schedule.number} schedule={schedule} surfaces={list.surfaces} models={modelChoices(list)} onChanged={load} />
               ))}
             </ul>
           ))}
@@ -111,6 +113,7 @@ export default function SchedulesPage() {
           label="New schedule"
           initial={{ ...EMPTY_SCHEDULE_DRAFT, answersOn: list?.defaultAnswersOn ?? "web" }}
           surfaces={list?.surfaces ?? []}
+          models={modelChoices(list)}
           submitLabel="Add schedule"
           send={(draft) => api<Schedule>("/api/schedules", { body: scheduleBody(draft) })}
           onSaved={load}
@@ -124,10 +127,12 @@ export default function SchedulesPage() {
 function ScheduleRow({
   schedule,
   surfaces,
+  models,
   onChanged,
 }: {
   schedule: Schedule;
   surfaces: readonly Surface[];
+  models: readonly ModelOption[];
   onChanged: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -159,12 +164,14 @@ function ScheduleRow({
         <span>· {STATUS_WORDS[schedule.status]}</span>
         {schedule.madeIn === "chat" && <span>· asked for in chat</span>}
         <span data-testid="schedule-answers">· {schedule.answersWhere}</span>
+        {schedule.runsOn !== null && <span data-testid="schedule-model">· {schedule.runsOn}</span>}
       </span>
       {editing && editable ? (
         <ScheduleForm
           label={`Edit ${name}`}
           initial={scheduleDraft(schedule)}
           surfaces={surfaces}
+          models={models}
           submitLabel="Save"
           send={(draft) => api<Schedule>(path, { method: "PUT", body: scheduleBody(draft) })}
           onSaved={async () => {
@@ -333,6 +340,7 @@ function ScheduleForm({
   label,
   initial,
   surfaces,
+  models,
   submitLabel,
   send,
   onSaved,
@@ -343,6 +351,8 @@ function ScheduleForm({
   initial: ScheduleDraft;
   /** The Surfaces set up for the Owner, offered under "Answers on". */
   surfaces: readonly Surface[];
+  /** What "Model" offers; nothing on Ollama, where the field is hidden. */
+  models: readonly ModelOption[];
   submitLabel: string;
   send: (draft: ScheduleDraft) => Promise<Schedule>;
   onSaved: () => Promise<void>;
@@ -464,6 +474,23 @@ function ScheduleForm({
         Each run&apos;s answer, and anything it asks you to approve, comes there as well as here.
         {surfaces.length === 0 && " Set up Slack or Telegram in Settings to get them there."}
       </p>
+      {models.length > 0 && (
+        <>
+          <Label>
+            Model
+            <select value={draft.model} onChange={(e) => edit({ model: e.target.value })} className={SELECT_CLASSES} aria-describedby={`${ids}-model`}>
+              {models.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.label}
+                </option>
+              ))}
+            </select>
+          </Label>
+          <p id={`${ids}-model`} className="m-0 text-xs text-muted-foreground">
+            A stronger model follows long instructions better, and each run costs more.
+          </p>
+        </>
+      )}
       {error !== undefined && (
         <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
           <CircleAlert aria-hidden className="size-4 shrink-0" />

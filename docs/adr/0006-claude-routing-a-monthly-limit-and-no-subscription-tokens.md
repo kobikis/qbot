@@ -26,3 +26,9 @@ The Owner pays for Claude through an Anthropic API key. To keep that bill small 
 - A Subagent is a thread of its own, so no thinking crosses between the two models (qbot#47).
 
 **Not done:** a button to answer again with the stronger model; it may follow.
+
+**Amendment (2026-12-26): a Schedule may have a model of its own.** The morning digest needs a model that follows long rules, and the other Schedules don't: one routine model for all made the Owner choose between a weak digest and paying the stronger model's price for everything.
+- The Owner picks it on the Schedules page: one of Claude's models, or the routine model, which stays the default. Neither qbot nor words in chat can set it.
+- It counts as naming the model: the run and its Subagents are on it, at full effort, and the routing question isn't asked.
+- A change takes effect on the next run. On Ollama the pick waits: runs use the local model, rather than fail as a request naming a Claude model does, since nobody is there to ask again.
+- The Task budget and the monthly limit hold it like any other Task.

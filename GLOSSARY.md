@@ -57,7 +57,7 @@ A folder of instructions qbot loads when its description fits the request. Only 
 _Avoid_: Plugin, tool, prompt
 
 **Routine model**:
-The Claude model most of qbot's work runs on: every Schedule and Watch, and the Owner's requests that don't need more reasoning. Harder requests run on the **model for harder requests**, with their **Subagents** on the routine model. The Owner can name either for one request, Subagents included.
+The Claude model most of qbot's work runs on: every Watch, every Schedule the Owner gave no model of its own, and the Owner's requests that don't need more reasoning. Harder requests run on the **model for harder requests**, with their **Subagents** on the routine model. The Owner can name either for one request, Subagents included.
 _Avoid_: Default model, cheap model
 
 **Monthly limit**:
