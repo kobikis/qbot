@@ -462,12 +462,7 @@ class TaskService:
             ).fetchone()
             if row is None:
                 return False
-            rejected = db.execute(
-                "UPDATE proposals SET status = 'rejected', decided_at = ?, decided_by = 'app' "
-                "WHERE task_id = ? AND status = 'waiting'",
-                (now, task_id),
-            ).rowcount
-            if rejected == 0:
+            if inbox.reject_waiting(db, task_id, now) == 0:
                 return False  # Every decision is made: it resumes.
             # No decision resumes it now (`after_decision` needs it paused).
             db.execute("UPDATE tasks SET paused_at = NULL WHERE id = ?", (task_id,))
