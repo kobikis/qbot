@@ -13,7 +13,7 @@ qbot's agent is built with LangChain **deepagents**, pinned to an exact version 
 - the StateBackend as per-Conversation scratch space, where large tool results are offloaded too.
 
 **qbot does NOT use:**
-- **MemoryMiddleware.** It lets the model write its own memory file, which is pasted verbatim and uncapped into every later prompt. That's a way for one injected email to plant a lasting instruction. It also goes stale on checkpointed threads (deepagents #6122). qbot's Facts are written by the Owner, and the agent can only propose one. Memory recall is qbot's own search over past Tasks.
+- **MemoryMiddleware.** It lets the model write its own memory file, which is pasted verbatim and uncapped into every later prompt. That's a way for one injected email to plant a lasting instruction. It also goes stale on checkpointed threads (deepagents #6122). qbot's Facts are written by the Owner, and the agent can only propose one, or a change to one. Memory recall is qbot's own search over past Tasks.
 - **The Filesystem and shell backends**, so the model never writes the real disk or runs a program.
 - **A custom HumanInTheLoopMiddleware**, which silently drops file-permission interrupt rules (#8471).
 
